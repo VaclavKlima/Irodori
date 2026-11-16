@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "id": "masked-clarity-llf-residual-v1",
+  "issue": 81,
+  "scope": "One fixed candidate. Numerical and photographic qualification precede application enablement.",
+  "sourcePin": {
+    "repository": "halide/Halide",
+    "commit": "8cfbcdb0a6e718eff70f6dfd04f37dcc78ede5ca",
+    "path": "apps/local_laplacian/local_laplacian_generator.cpp",
+    "sourceSha256": "36481ce3d3a0bf2e5346303e85857f265d98bc0816cf903f6610bf6339fdea74",
+    "notice": "assets/app/licenses/halide-texture-LICENSE.txt",
+    "basis": "Existing signed local-Laplacian adaptation; no Halide runtime/compiler dependency. Clarity is not another editor's proprietary operator."
+  },
+  "algorithm": {
+    "pyramidLevels": 6,
+    "modifiedBands": [3, 4],
+    "boundary": "Clamp each finite intermediate level; ceil-half dimensions.",
+    "downsample": "Separable Y then X, [1,3,3,1]/8 at 2p+[-1,0,1,2]; centered differences preserve constants.",
+    "upsample": "a+(b-a)*t, a=floor((p+1)/2), b=floor((p-1)/2), t=((p%2)*2+1)/4, X then Y, clamped reads.",
+    "feature": "L=asinh(Y/0.18), actual sRGB/Rec.2020 primary-derived luminance; visible source |L|<=6 or explicit refusal. Same rule across tones, no added midtone weighting, clipping or exposure normalization.",
+    "alpha": "Pyramid pairs store alpha-weighted numerator and alpha weight. Normalize at coefficient/upsample reads; empty weight gives zero. Transparent inputs are ignored; original alpha and hidden RGB words are retained.",
+    "anchors": { "minimum": -6, "maximum": 6, "step": 0.125, "count": 97 },
+    "remapResidual": "F_g(L)=(L-g)*exp(-0.5*((L-g)/0.2)^2).",
+    "coefficient": "For bands 3/4 only: norm(F_j)-norm(U(F_j+1)), interpolate neighboring anchors using normalized source G_j; store weighted delta numerator and G_j alpha weight.",
+    "reconstruct": "R3=(norm(D3)+norm(U(D4)))*G3.alphaWeight. Expand R3 to level2, normalize and reweight by G2 alpha; expand to level1, normalize and reweight by G1 alpha; normalize final expansion to full grid. Unmodified bands add no residual.",
+    "amount": "a=integerAmount/100, -100..100; d=a*fullDelta.",
+    "luminanceDelta": "2*Y*sinh(d/2)^2+hypot(Y,0.18)*sinh(d).",
+    "composite": "RGBout=RGBsource+coverage*luminanceDelta. Coverage is applied after nonlinear reconstruction, once. Amount0/mask0/alpha0 copy exact source words.",
+    "applicationOrder": "Global Detail and committed native crop, global point edits, bottom-to-top roots. Each root consumes the complete preceding Float32 result: Texture -> Clarity -> Balance -> Light -> Saturation -> one final coverage blend.",
+    "nativeScale": "Authoritative committed native crop grid, independent of zoom, Fit and display sampling.",
+    "fullNativeSupportBoundPx": 128,
+    "tiling": "Complete admitted native frames only; no tiled or composed-halo qualification is inferred."
+  },
+  "gates": {
+    "absoluteRgb": 0.000002,
+    "relativeRgb": 0.00002,
+    "exact": ["neutral words", "zero-coverage words", "alpha words", "hidden RGB words", "constant source words"],
+    "procedural": {
+      "period16And32Positive25MinFeatureRmsGain": 1.02,
+      "period16And32Negative25MaxFeatureRmsGain": 0.98,
+      "period2And4And8FeatureRmsGainRange": [0.95, 1.05],
+      "flatNoisePositive25MaxFeatureRmsGain": 1.1,
+      "stepMaxOvershootFraction": 0.05,
+      "maximumSupportPx": 128,
+      "responseSampling": "Frequency/noise response uses native procedural strips, excluding 128 pixels at both long-axis boundaries before centered feature RMS. Small edge cases are separate. Test both signs on frequency strips."
+    },
+    "photo": "User review of native and Fit results must establish useful restrained treatment, independent reflection strength, preserved fine detail, and no objectionable new halo/grain/mask seam. Unmasked native working/output identity is checked separately from resize and JPEG encoding."
+  },
+  "references": {
+    "generator": "scripts/research/masked-clarity/reference.py",
+    "numeric": "assets/tests/references/masked-clarity/reference.json",
+    "photographs": "assets/tests/references/masked-clarity/photo-cases.json",
+    "lock": "assets/tests/references/masked-clarity/frozen-lock.json",
+    "freeze": "Lock exact method, generator, independent reference and source-only photo manifest bytes before any candidate GPU execution. Retain every attempt."
+  },
+  "variants": {
+    "moderate": [-25, 0, 25],
+    "stress": [-100, 100],
+    "independentAmounts": { "plumage": 25, "reflected-legs": 10, "ripples": -25 },
+    "comparators": ["Neutral", "Texture +25", "Texture +25 then Clarity +25"],
+    "pointContext": "Include independently frozen active Light/Color settings and neutral point settings; do not select context after seeing Clarity output."
+  },
+  "runtime": {
+    "backend": "Existing common isolated native Dawn owner; no CPU feature fallback or precision repair.",
+    "maxNativePixels": 24000000,
+    "budget": "Unchanged Automatic RAM, conservative unmatched-adapter 2 GiB VRAM and actual device limits. Account for all simultaneous source/pyramid/prefix/coverage/readback/renderer owners.",
+    "maxSecondsPerOwnedRun": 600,
+    "resourceFailure": "Explicit refusal; preserve inputs and authored edits, no reduced-resolution retry.",
+    "foreground": false
+  },
+  "stop": "Stop on first numerical/resource failure or objectionable photographic result. Correct implementation defects against this frozen contract only. No result-driven method/parameter/strength/mask/source tuning. User photographic approval precedes application enablement."
+}

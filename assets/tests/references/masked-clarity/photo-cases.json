@@ -1,0 +1,444 @@
+{
+  "version": 1,
+  "id": "masked-clarity-source-cases-v1",
+  "issue": 81,
+  "status": "source-only-frozen-before-clarity-candidate-rendering",
+  "coordinateSystem": {
+    "grid": "authoritative oriented native source pixel edges",
+    "samplePosition": "pixel center: (x + 0.5, y + 0.5)",
+    "cropBounds": "integer left/top inclusive; right/bottom exclusive; no resampling",
+    "radialCoverage": "Let q be the source-pixel delta rotated by minus rotationDegrees, divided componentwise by radiusPx. For d=length(q), coverage is 1-smoothstep(1-featherPercent/100,1,d). Zero feather selects d<=1 exactly.",
+    "applicationMapping": "Existing radial MaskGradient: center.x=centerPx.x/width, center.y=centerPx.y/height, radiusX=radiusPx.x/width, radiusY=radiusPx.y/height, rotation=rotationDegrees, feather=featherPercent. No additional Feather/Expand, strokes, inversion or operands.",
+    "partialManualRegions": "These deliberately partial analytic regions are not object segmentations, recovered feather coverage, physical alpha or full subject masks. Neighborhood filtering may read outside them; final blending uses their coverage."
+  },
+  "selectionPolicy": {
+    "basis": "Unchanged original and neutral production prepared views only; no Clarity output viewed. Existing flamingo selections are copied without moving them.",
+    "afterOutputChanges": "No crop, mask, feather, strength, source or unfavorable control substitution after Clarity output. A changed study requires a separate version and retained original evidence.",
+    "unaffectedControlStage": "Exact comparisons apply to native linear working pixels before rendition, resize and lossy encoding, against the matching neutral/existing pipeline. Final resized/JPEG pixels are not an exact-zero-coverage oracle.",
+    "amounts": "Prospectively declared in the separate Clarity numeric/photographic protocol; no result-driven strength search.",
+    "sourcePreparation": "NoLens, AsShot, neutral global/local point edits and no noise reduction or sharpening. Raster linear-sRGB and verified single-RAW scene-linear Rec2020 use existing production preparation and GPU SDR proof."
+  },
+  "cases": [
+    {
+      "id": "flamingo-plumage-ripples-reflected-legs",
+      "enabled": true,
+      "kind": "raster",
+      "source": "assets/tests/images/raster/wikimedia/flamingo-reflection/originals/Flamant_rose_Salines_de_Thyna.jpg",
+      "sha256": "3b87780172e91a6986610d6632babda98bf6ab24ab6e03cdff50bd70e33db5c6",
+      "bytes": 3540698,
+      "width": 2344,
+      "height": 2708,
+      "domain": "authored SDR sRGB JPEG; native decoding/color management determines linear working samples",
+      "notice": "assets/tests/images/raster/wikimedia/flamingo-reflection/manifest.json",
+      "licenseNotice": "assets/tests/images/raster/wikimedia/flamingo-reflection/LICENSE.md",
+      "credit": "Elgollimoh, Flamant rose Salines de Thyna.jpg, Wikimedia Commons, CC BY-SA 3.0.",
+      "sourceUrl": "https://commons.wikimedia.org/w/index.php?title=File:Flamant_rose_Salines_de_Thyna.jpg&oldid=1279790151",
+      "license": "CC BY-SA 3.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "derivedOutputNotice": "Retain Elgollimoh credit, source/license links, a description of filtering/cropping/annotations and applicable CC BY-SA 3.0 terms. Keep generated images outside Git.",
+      "privacyReview": "Retained fixture manifest records complete original, both embedded previews and all 278 metadata tags reviewed on 2026-11-10; no personal information found. Source bytes remain unchanged.",
+      "limitations": [
+        "Processed published SDR JPEG; not camera-original RAW, radiometric truth or true HDR acceptance.",
+        "Reflected legs are visible; a complete reflected bird, human skin and foliage are absent.",
+        "The local crop of ripples includes existing soft horizontal reflected color, visible grain and small floating dark objects; these are source content, not candidate artifacts.",
+        "Manual regions are intentionally partial and do not qualify automatic selection, image-guided Refine Edge or complete subject isolation.",
+        "Existing Texture study selections are source geometry only; they do not establish useful Clarity."
+      ],
+      "maskOrder": ["ripples", "reflected-legs", "plumage"],
+      "maskOrderMeaning": "Top-first list; apply bottom-to-top like the application. Outer supports are disjoint, so this particular photographic case does not establish overlapping-mask order correctness.",
+      "masks": [
+        {
+          "id": "plumage",
+          "label": "Partial wing plumage",
+          "partialManualRegion": true,
+          "coverage": {
+            "kind": "radial",
+            "centerPx": {
+              "x": 1000,
+              "y": 1310
+            },
+            "radiusPx": {
+              "x": 400,
+              "y": 210
+            },
+            "rotationDegrees": 0,
+            "featherPercent": 25
+          },
+          "outerBounds": {
+            "left": 600,
+            "top": 1100,
+            "width": 800,
+            "height": 420
+          },
+          "purpose": "Long pale/coral feathers and their existing fine striations; excludes most of the bird, its neck and all legs."
+        },
+        {
+          "id": "ripples",
+          "label": "Partial ripple patch beside reflection",
+          "partialManualRegion": true,
+          "coverage": {
+            "kind": "radial",
+            "centerPx": {
+              "x": 1340,
+              "y": 2650
+            },
+            "radiusPx": {
+              "x": 220,
+              "y": 40
+            },
+            "rotationDegrees": 0,
+            "featherPercent": 35
+          },
+          "outerBounds": {
+            "left": 1120,
+            "top": 2610,
+            "width": 440,
+            "height": 80
+          },
+          "purpose": "A small horizontal ripple/reflected-color patch to the right of the legs, with nearby smooth water left unmasked. It is not the full ripple field."
+        },
+        {
+          "id": "reflected-legs",
+          "label": "Partial reflected-leg area",
+          "partialManualRegion": true,
+          "coverage": {
+            "kind": "radial",
+            "centerPx": {
+              "x": 920,
+              "y": 2430
+            },
+            "radiusPx": {
+              "x": 145,
+              "y": 235
+            },
+            "rotationDegrees": 0,
+            "featherPercent": 30
+          },
+          "outerBounds": {
+            "left": 775,
+            "top": 2195,
+            "width": 290,
+            "height": 470
+          },
+          "purpose": "Part of both wavy reflected legs and water between them, independently controlled from real legs, plumage and the neighboring ripple patch. Surrounding water inside the ellipse is intentionally included."
+        }
+      ],
+      "regions": [
+        {
+          "name": "plumage-native",
+          "left": 700,
+          "top": 1050,
+          "width": 512,
+          "height": 512,
+          "maskIds": ["plumage"],
+          "purpose": "Feather striations, existing soft feather contours and the upper silhouette/smooth background near a partial manual mask."
+        },
+        {
+          "name": "ripples-native",
+          "left": 1130,
+          "top": 2196,
+          "width": 512,
+          "height": 512,
+          "maskIds": ["ripples"],
+          "purpose": "Selected ripple patch near the bottom alongside a substantial unmasked smooth-water control area."
+        },
+        {
+          "name": "reflected-legs-native",
+          "left": 650,
+          "top": 2196,
+          "width": 512,
+          "height": 512,
+          "maskIds": ["reflected-legs", "ripples"],
+          "purpose": "Wavy reflected contours, water between them and the leftmost edge of the separately selected ripple patch."
+        }
+      ],
+      "unaffectedControls": [
+        {
+          "name": "distant-smooth-water",
+          "left": 250,
+          "top": 500,
+          "width": 96,
+          "height": 96,
+          "purpose": "Smooth native water/background away from all selected regions."
+        },
+        {
+          "name": "unmasked-feathers",
+          "left": 350,
+          "top": 1400,
+          "width": 96,
+          "height": 96,
+          "purpose": "Feathers elsewhere on the same bird must not acquire the partial wing mask's Texture strength."
+        },
+        {
+          "name": "water-beside-reflection",
+          "left": 1120,
+          "top": 2260,
+          "width": 96,
+          "height": 96,
+          "purpose": "Nearby water remains outside both the reflected-leg and ripple supports."
+        },
+        {
+          "name": "water-outside-ripple-patch",
+          "left": 1650,
+          "top": 2520,
+          "width": 96,
+          "height": 96,
+          "purpose": "Water next to the small selected ripple patch, outside all manual mask supports."
+        }
+      ],
+      "preparation": "display-referred-v1",
+      "primaries": "srgb",
+      "selectionOrigin": "Unchanged partial regions and native crops from masked-texture-source-cases-v1. Cloned before any Clarity candidate output; no Texture preference is imported as Clarity acceptance.",
+      "selectionStatus": "frozen-source-only-before-clarity-output",
+      "sourcePreparationEvidence": {
+        "receipt": "artifacts/masked-clarity/2026-11-16-neutral-sources-01/flamingo-plumage-ripples-reflected-legs/source.json",
+        "receiptSha256": "0e8bbf05f6072acbb9103f9709ed57d4910707c1dba7902bd771222942adc4e3",
+        "artifactRole": "Local source-only inspection evidence; reproduction prepares the tracked original through the frozen production code rather than requiring this artifact path.",
+        "width": 2344,
+        "height": 2708,
+        "linearSha256": "126ca6b709df947666503792f40d5de9854586e7e4f732b77ebb8d58c03c4cf8",
+        "linearBytes": 101560832,
+        "sourceIdentity": "9014913ee05ce8a21ac3d720ae7adc102a209ee50fad81108a464d63022c3389",
+        "neutralSdrProofSha256": "b630f86e7879f937e8d410d250e98e35348c257a82bfbcaa16dd753db3d2ffe8",
+        "nativeProofMeaning": "Original production GPU SDR proof at authoritative native dimensions; not physical HDR appearance.",
+        "selectionBasis": "Neutral production source overview and native crops inspected before any Clarity rendering. No candidate output was generated or viewed."
+      }
+    },
+    {
+      "id": "forest-single-raw",
+      "enabled": true,
+      "kind": "raw",
+      "source": "assets/tests/images/raw/sony-zv-1a/forest-bracket/originals/DSC03277.ARW",
+      "sha256": "159e5461fceddede2dc9903cb080caf63dcd2e4dc9ef70881b35f1fc65bd91db",
+      "bytes": 21533696,
+      "width": 3672,
+      "height": 5496,
+      "preparation": "hdr-v1",
+      "primaries": "rec2020",
+      "domain": "Verified Sony single RAW, scene-linear Rec.2020 through neutral production HDR preparation. No merge or deghost acceptance.",
+      "notice": "assets/tests/images/raw/sony-zv-1a/forest-bracket/manifest.json",
+      "licenseNotice": "assets/tests/images/raw/sony-zv-1a/forest-bracket/README.md",
+      "credit": "Project owner, unchanged permitted Sony ZV-1A original.",
+      "license": "Project testing and benchmark permission; no general open-content license.",
+      "privacyReview": "Committed fixture notice retains complete scene, embedded previews and EXIF/XMP/IPTC review. Originals remain unchanged.",
+      "selectionStatus": "frozen-source-only-before-clarity-output",
+      "masks": [
+        {
+          "id": "foliage-and-branches",
+          "label": "Partial foliage and bright-branch region",
+          "partialManualRegion": true,
+          "coverage": {
+            "kind": "radial",
+            "centerPx": {
+              "x": 2300,
+              "y": 1350
+            },
+            "radiusPx": {
+              "x": 1100,
+              "y": 1300
+            },
+            "rotationDegrees": 0,
+            "featherPercent": 30
+          },
+          "outerBounds": {
+            "left": 1200,
+            "top": 50,
+            "width": 2200,
+            "height": 2600
+          },
+          "purpose": "Partial manual treatment with final analytic coverage; neighborhood reads may cross the boundary. Not object segmentation or physical alpha."
+        }
+      ],
+      "maskOrder": ["foliage-and-branches"],
+      "regions": [
+        {
+          "name": "foliage-native",
+          "left": 1760,
+          "top": 1760,
+          "width": 512,
+          "height": 512,
+          "maskIds": ["foliage-and-branches"],
+          "purpose": "Fine leaves and medium leaf clusters; source focus/softness remains part of the input."
+        },
+        {
+          "name": "branches-sky-native",
+          "left": 2344,
+          "top": 281,
+          "width": 512,
+          "height": 512,
+          "maskIds": ["foliage-and-branches"],
+          "purpose": "Bright sky holes and dark branch/leaf contours for halo and coarse-contrast review."
+        },
+        {
+          "name": "foliage-mask-boundary-native",
+          "left": 1000,
+          "top": 1500,
+          "width": 512,
+          "height": 512,
+          "maskIds": ["foliage-and-branches"],
+          "purpose": "Source foliage across the partial radial support for visible boundary-seam review."
+        }
+      ],
+      "unaffectedControls": [
+        {
+          "name": "unmasked-left-foliage",
+          "left": 200,
+          "top": 1500,
+          "width": 96,
+          "height": 96,
+          "purpose": "Foliage outside the treatment support."
+        },
+        {
+          "name": "unmasked-lower-tree-and-ground",
+          "left": 2200,
+          "top": 4200,
+          "width": 96,
+          "height": 96,
+          "purpose": "Tree and ground far below the treatment support."
+        }
+      ],
+      "limitations": [
+        "Use authoritative production prepared dimensions; catalog/storage dimensions are provisional.",
+        "Native SDR proof is not physical HDR display or camera calibration acceptance.",
+        "Source-only masks/crops must be frozen before any Clarity output.",
+        "Single neutral bracket member; no merge preparation, deghost boundary or exposure-bracket quality is exercised."
+      ],
+      "sourcePreparationEvidence": {
+        "receipt": "artifacts/masked-clarity/2026-11-16-neutral-sources-01/forest-single-raw/source.json",
+        "receiptSha256": "0f2d2f80978576c48c37f5a4e2e8f0145a8992ee1e74e66ae5666e58673260d2",
+        "artifactRole": "Local source-only inspection evidence; reproduction prepares the tracked original through the frozen production code rather than requiring this artifact path.",
+        "width": 3672,
+        "height": 5496,
+        "linearSha256": "032a24aea9ea5806a9cd565d8ff5a72433785f2875afbce7256e18f82631f49a",
+        "linearBytes": 322900992,
+        "sourceIdentity": "b1078b806fb0072120be4502bcb41a575f53e1dfd3743b9daf08ea5c8e8f8aca",
+        "neutralSdrProofSha256": "f24e1aebaef7162f56dd5be172af5340c47bba5b5feead6e42c20d201feb055a",
+        "nativeProofMeaning": "Original production GPU SDR proof at authoritative native dimensions; not physical HDR appearance.",
+        "selectionBasis": "Neutral production source overview and native crops inspected before any Clarity rendering. No candidate output was generated or viewed."
+      }
+    },
+    {
+      "id": "carpet-high-iso",
+      "enabled": true,
+      "kind": "raw",
+      "source": "assets/tests/images/raw/sony-zv-1a/carpet-high-iso/originals/DSC03490.ARW",
+      "sha256": "89e121a64b47c1e0ce04192dea6da19db0827f89ebca8971a4dfccd020a7011d",
+      "bytes": 20952064,
+      "width": 5496,
+      "height": 3672,
+      "preparation": "hdr-v1",
+      "primaries": "rec2020",
+      "domain": "Verified Sony ISO12800 single RAW, scene-linear Rec.2020 through neutral production HDR preparation. No noiseless ground truth.",
+      "notice": "assets/tests/images/raw/sony-zv-1a/carpet-high-iso/manifest.json",
+      "licenseNotice": "assets/tests/images/raw/sony-zv-1a/carpet-high-iso/README.md",
+      "credit": "Project owner, unchanged permitted Sony ZV-1A original.",
+      "license": "Project testing and benchmark permission; no general open-content license.",
+      "privacyReview": "Committed fixture notice retains complete scene, embedded previews and EXIF/XMP/IPTC review. Originals remain unchanged.",
+      "selectionStatus": "frozen-source-only-before-clarity-output",
+      "masks": [
+        {
+          "id": "carpet-paper-fibers",
+          "label": "Partial carpet fibers and paper region",
+          "partialManualRegion": true,
+          "coverage": {
+            "kind": "radial",
+            "centerPx": {
+              "x": 3200,
+              "y": 1900
+            },
+            "radiusPx": {
+              "x": 1600,
+              "y": 1200
+            },
+            "rotationDegrees": 0,
+            "featherPercent": 30
+          },
+          "outerBounds": {
+            "left": 1600,
+            "top": 700,
+            "width": 3200,
+            "height": 2400
+          },
+          "purpose": "Partial manual treatment with final analytic coverage; neighborhood reads may cross the boundary. Not object segmentation or physical alpha."
+        }
+      ],
+      "maskOrder": ["carpet-paper-fibers"],
+      "regions": [
+        {
+          "name": "paper-noise-native",
+          "left": 3900,
+          "top": 1800,
+          "width": 512,
+          "height": 512,
+          "maskIds": ["carpet-paper-fibers"],
+          "purpose": "Flat paper with actual ISO12800 grain; examine amplification, not denoising benefit."
+        },
+        {
+          "name": "fiber-noise-native",
+          "left": 2000,
+          "top": 1800,
+          "width": 512,
+          "height": 512,
+          "maskIds": ["carpet-paper-fibers"],
+          "purpose": "Carpet fibers, medium yarn shapes and actual high-ISO grain."
+        },
+        {
+          "name": "paper-edge-native",
+          "left": 3200,
+          "top": 1500,
+          "width": 512,
+          "height": 512,
+          "maskIds": ["carpet-paper-fibers"],
+          "purpose": "Strong paper/carpet boundary for bright/dark rims and medium-scale contrast."
+        },
+        {
+          "name": "carpet-mask-boundary-native",
+          "left": 1400,
+          "top": 1700,
+          "width": 512,
+          "height": 512,
+          "maskIds": ["carpet-paper-fibers"],
+          "purpose": "Carpet across the radial support boundary, retaining the same native grain."
+        }
+      ],
+      "unaffectedControls": [
+        {
+          "name": "unmasked-left-carpet",
+          "left": 100,
+          "top": 1800,
+          "width": 96,
+          "height": 96,
+          "purpose": "Carpet and noise outside the left treatment support."
+        },
+        {
+          "name": "unmasked-right-paper",
+          "left": 5200,
+          "top": 2500,
+          "width": 96,
+          "height": 96,
+          "purpose": "Flat paper and noise outside the right treatment support."
+        }
+      ],
+      "limitations": [
+        "Use authoritative production prepared dimensions; catalog/storage dimensions are provisional.",
+        "Native SDR proof is not physical HDR display or camera calibration acceptance.",
+        "Source-only masks/crops must be frozen before any Clarity output.",
+        "No denoising, clean/noisy truth, lower-ISO comparison, measured noise model or camera calibration is claimed."
+      ],
+      "sourcePreparationEvidence": {
+        "receipt": "artifacts/masked-clarity/2026-11-16-neutral-sources-01/carpet-high-iso/source.json",
+        "receiptSha256": "6075b730c7603ae244a65bbbc7080b05f3135826ae34f97078622d3984c4c5c3",
+        "artifactRole": "Local source-only inspection evidence; reproduction prepares the tracked original through the frozen production code rather than requiring this artifact path.",
+        "width": 5496,
+        "height": 3672,
+        "linearSha256": "963c58e80405dbe0054e6b5c4586442b1336d641bc6caa860db0638174625eba",
+        "linearBytes": 322900992,
+        "sourceIdentity": "6f5dd408191f2cc6e64ecc9a30dacd2b608f9aa906ce229db5bd9443d6754d5b",
+        "neutralSdrProofSha256": "fb21e5003dbdf79b7d3c32d6ce3e9c2e37cab1aff3c6764963fc0adb35e57763",
+        "nativeProofMeaning": "Original production GPU SDR proof at authoritative native dimensions; not physical HDR appearance.",
+        "selectionBasis": "Neutral production source overview and native crops inspected before any Clarity rendering. No candidate output was generated or viewed."
+      }
+    }
+  ],
+  "frozenOn": "2026-11-16"
+}

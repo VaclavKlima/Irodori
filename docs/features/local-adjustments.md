@@ -52,6 +52,20 @@ and other-device acceptance are not established.
 [#122](https://github.com/VaclavKlima/Irodori/issues/122) owns macOS/Windows
 consumer qualification after an identified shared-source commit is published.
 
+## Masked Clarity — issue #81
+
+Clarity is **deferred by the user and is no longer a priority**. The first
+[fixed Clarity study](masked-clarity.md) stopped after its independent
+six-level, bands-3/4 candidate failed the required period-16 contrast response.
+The candidate is archived under `scripts/research/masked-clarity/`, using the
+existing common Dawn owner and shared helpers; production Texture is restored
+to its accepted pre-study implementation. The frozen method, oracle and
+source-only photographic selections are retained unchanged. No Clarity GPU/photo execution or UI/API/MCP enablement
+has occurred, and no further study is selected. Resume only for a specific
+photographic need that demonstrates value beyond existing Texture and masked
+Contrast, with explicit user reselection and a separately versioned method.
+Preserve v1 and its gates unchanged; Texture's accepted policy remains unchanged.
+
 ## Masked Color — issue #64
 
 Each mask has a separate Color group below Light in **Masks → Adjustments**.

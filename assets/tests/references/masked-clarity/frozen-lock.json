@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "policy": "masked-clarity-llf-residual-v1",
+  "files": [
+    {
+      "path": "assets/tests/references/masked-clarity/protocol.json",
+      "sha256": "f02661bf7f6fac3e9ec14b8d13fec7ce94b2a4c68b81fbd2794ba35d5c359640"
+    },
+    {
+      "path": "scripts/research/masked-clarity/reference.py",
+      "sha256": "fb6c496af0bac73260a264e5869d283750248415c7f46a6754db39eeb167c7cd"
+    },
+    {
+      "path": "assets/tests/references/masked-clarity/reference.json",
+      "sha256": "3fec6f5c3eb783698843dee8cbdb712d8a74281d885b5a791f1980adf2e7be8f"
+    },
+    {
+      "path": "assets/tests/references/masked-clarity/photo-cases.json",
+      "sha256": "5ba78e7c2567941b542685f155c302dd06a1430925ccce564a9d7589871fe28e"
+    },
+    {
+      "path": "assets/app/licenses/halide-texture-LICENSE.txt",
+      "sha256": "27b7b4b829920bb634dcfd9cf0c31cebce99a664b570dfe9a4bb2dc674b770ba"
+    },
+    {
+      "path": "scripts/research/masked-clarity/sources.mjs",
+      "sha256": "eb9dc77e839ac75e3430d5161d6c9fbe47c79d103af51caefdcdc192d729062c"
+    },
+    {
+      "path": "assets/tests/references/masked-texture/protocol.json",
+      "sha256": "f8aa5bc91184276ee3c8fe1115bafa427c4476736db850cc053c0cd1e901f399"
+    },
+    {
+      "path": "assets/tests/references/masked-texture/reference.json",
+      "sha256": "a362d3175310750046c03468e7128f0c7b5a15b50a1b5c166633bf0f04a48f4e"
+    },
+    {
+      "path": "scripts/research/masked-texture/reference.py",
+      "sha256": "e495f7bf06002b04a185211f18fac58ec0f29e7bad1cc8798b2b0567957e4e98"
+    },
+    {
+      "path": "package-lock.json",
+      "sha256": "79c7ba065f8b39ce6942ee4a603b6dc59d8780ac0cc4f36e5b80edb1868be8c1"
+    },
+    {
+      "path": "assets/tests/images/raster/wikimedia/flamingo-reflection/originals/Flamant_rose_Salines_de_Thyna.jpg",
+      "sha256": "3b87780172e91a6986610d6632babda98bf6ab24ab6e03cdff50bd70e33db5c6"
+    },
+    {
+      "path": "assets/tests/images/raster/wikimedia/flamingo-reflection/manifest.json",
+      "sha256": "a8ca5d887d6bc91251212be56b350e1a37bd501070709efb608ff9a65f13b358"
+    },
+    {
+      "path": "assets/tests/images/raster/wikimedia/flamingo-reflection/LICENSE.md",
+      "sha256": "38eb8f9f0c349df3ecce929b41376334619bd69b1827b0059afce1eae21990f0"
+    },
+    {
+      "path": "assets/tests/images/raw/sony-zv-1a/forest-bracket/originals/DSC03277.ARW",
+      "sha256": "159e5461fceddede2dc9903cb080caf63dcd2e4dc9ef70881b35f1fc65bd91db"
+    },
+    {
+      "path": "assets/tests/images/raw/sony-zv-1a/forest-bracket/manifest.json",
+      "sha256": "747ee212c3073c64e780c11ffb8cd3e2b96345599e35df920c3596ef7d96cffb"
+    },
+    {
+      "path": "assets/tests/images/raw/sony-zv-1a/forest-bracket/README.md",
+      "sha256": "c45490a10ee77ce8078ac46ee788cb695873a69fe8d2b0ddfd9d93f31da39139"
+    },
+    {
+      "path": "assets/tests/images/raw/sony-zv-1a/carpet-high-iso/originals/DSC03490.ARW",
+      "sha256": "89e121a64b47c1e0ce04192dea6da19db0827f89ebca8971a4dfccd020a7011d"
+    },
+    {
+      "path": "assets/tests/images/raw/sony-zv-1a/carpet-high-iso/manifest.json",
+      "sha256": "adc483be1a1c25f584c4e5e063bd3adc3737a21c54b148b21a16663d0b046602"
+    },
+    {
+      "path": "assets/tests/images/raw/sony-zv-1a/carpet-high-iso/README.md",
+      "sha256": "40c176ecfa3b019628c308eb117cf5d099e9594c09e09dd9dae0a7b48b002bf6"
+    }
+  ]
+}

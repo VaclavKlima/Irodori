@@ -168,6 +168,7 @@ const definitions: Suite[] = [
   { file: 'refine-edge-pooling', group: 'node', scopes: [], explicitOnly: true },
   { file: 'refine-edge-metadata', group: 'node', scopes: [], explicitOnly: true },
   { file: 'masked-texture-prototype', group: 'node', scopes: [], explicitOnly: true },
+  { file: 'masked-clarity-prototype', group: 'node', scopes: [], explicitOnly: true },
   { file: 'masked-texture-order-model', group: 'node', scopes: [], explicitOnly: true },
   { file: 'prepared-mask-stack', group: 'node', scopes: [], explicitOnly: true },
   {
