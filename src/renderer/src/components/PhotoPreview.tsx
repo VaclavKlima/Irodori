@@ -82,7 +82,9 @@ import styles from './PhotoPreview.module.css'
 import { ProgressSpinner } from './ProgressSpinner'
 import { IconButton } from './ui/Controls'
 import { InspectionRegion } from './InspectionRegion'
+import { DiagnosticOverlay } from './DiagnosticOverlay'
 import type { InspectionRegionController } from '../hooks/useInspectionRegion'
+import type { EditorDiagnosticsController } from '../hooks/useEditorDiagnostics'
 import type { ObjectSelectionController } from '../hooks/useObjectSelection'
 import { ObjectSelectionOverlay } from './ObjectSelection'
 import { inspectionGeometryMatches } from '../preview/inspection-geometry'
@@ -128,6 +130,7 @@ interface Props {
   masks?: MasksController
   retouch?: RetouchController
   inspection?: InspectionRegionController
+  diagnostics?: Pick<EditorDiagnosticsController, 'scope' | 'result' | 'overlay'>
   objectSelection?: ObjectSelectionController
   maskEdgeCoverage?: { ready: boolean; pending: boolean; error: string; retry: () => void }
 }
@@ -242,6 +245,7 @@ function CurrentPhotoPreview({
   masks,
   retouch,
   inspection,
+  diagnostics,
   objectSelection,
   maskEdgeCoverage,
 }: Props) {
@@ -836,16 +840,15 @@ function CurrentPhotoPreview({
       : tools.hdrOverlay
   const shadows = tools.shadows || tools.hover === 'shadows'
   const maskTargetKey = JSON.stringify(maskPixelTarget(actualTarget))
+  // Prepared coverage can be megabytes. Keep its exact identity separate from
+  // the small source and target fields that change during display refresh.
+  const adjustmentKey = useMemo(() => JSON.stringify(adjustments), [adjustments])
   const maskSourceKey = useMemo(
     () =>
-      JSON.stringify([
-        analysisWorking?.identity,
-        mode === 'before',
-        mode === 'before' ? neutralAdjustments : adjustments,
-        JSON.parse(maskTargetKey),
-        tools.domain,
-      ]),
-    [analysisWorking?.identity, mode, adjustments, maskTargetKey, tools.domain],
+      JSON.stringify([analysisWorking?.identity, mode === 'before', maskTargetKey, tools.domain]) +
+      '\n' +
+      (mode === 'before' ? JSON.stringify(neutralAdjustments) : adjustmentKey),
+    [analysisWorking?.identity, mode, adjustmentKey, maskTargetKey, tools.domain],
   )
   const setMask = useCallback(
     (value?: ClippingMask) => {
@@ -1192,9 +1195,6 @@ function CurrentPhotoPreview({
     }
   }, [cropping, change, stopDrag])
   usePreviewWheel(viewport, ready, change, stopDrag)
-  // Prepared mask PNGs can be megabytes. View-only state must not serialize
-  // unchanged immutable edit parameters on every pointer or wheel frame.
-  const adjustmentKey = useMemo(() => JSON.stringify(adjustments), [adjustments])
   useEffect(() => {
     stopDrag()
   }, [
@@ -2316,6 +2316,23 @@ function CurrentPhotoPreview({
                 data-testid="clipping-overlay"
                 style={{ visibility: gpuError ? 'hidden' : undefined }}
               />
+              {ready &&
+                !gpuError &&
+                !cropping &&
+                !suspended &&
+                mode === 'after' &&
+                maskPresentation &&
+                diagnostics?.overlay &&
+                diagnostics.result?.photoId === photo.id &&
+                diagnostics.result.revision === confirmedEdits?.revision &&
+                diagnostics.result.target.generation === displayTarget.generation && (
+                  <DiagnosticOverlay
+                    result={diagnostics.result}
+                    label={diagnostics.overlay}
+                    geometry={maskPresentation}
+                    viewport={model.viewport}
+                  />
+                )}
               {crop &&
                 cropping &&
                 ready &&
@@ -2337,6 +2354,7 @@ function CurrentPhotoPreview({
                 !toneCurves?.active && (
                   <InspectionRegion
                     inspection={inspection}
+                    diagnostics={diagnostics?.scope === 'region'}
                     geometry={maskPresentation}
                     viewport={model.viewport}
                     onLocate={(region) => {

@@ -156,7 +156,10 @@ import { verifyExportEncoder } from './export/encoder'
 import { identity } from './export/files'
 import { ExportJobs } from './export/jobs'
 import { AgentPhotoPreviews } from './agent/photo-previews'
-import { MaskPreviews } from './agent/mask-previews'
+import { MaskPreviews, type MaskPreviewOwner } from './agent/mask-previews'
+import { MaskDiagnosticCoverage } from './agent/mask-diagnostic-coverage'
+import { PhotoDiagnostics } from './agent/photo-diagnostics'
+import type { PhotoDiagnosticsRequest } from '../shared/photo-diagnostics'
 import { readAgentPresentationContext } from './agent/presentation-context'
 import type { AgentPresentationRequest } from '../shared/agent-presentation'
 import type { MaskPreviewRequest } from '../shared/mask-preview'
@@ -297,6 +300,8 @@ export class PhotoLibrary {
   agentPreviews!: AgentPhotoPreviews
   editComparisons!: EditComparisons
   maskPreviews!: MaskPreviews
+  private photoDiagnostics!: PhotoDiagnostics
+  private diagnosticCoverage!: MaskDiagnosticCoverage
   outputProofs!: OutputProofs
   exports!: ExportJobs
   private db!: DatabaseSync
@@ -830,7 +835,7 @@ export class PhotoLibrary {
       reserve: (bytes) => this.fullPreviews.reserveOutputProofBytes(bytes),
     })
     await rm(join(this.root, 'cache', 'mask-previews'), { recursive: true, force: true })
-    this.maskPreviews = new MaskPreviews(this.root, {
+    const maskPreviewOwner: MaskPreviewOwner = {
       source: (id) => this.exportSource(id),
       edits: (id) => this.getEdits(id),
       masks: (state) => this.resolvedMasks(state.photoId, state.settings.maskStack),
@@ -840,6 +845,32 @@ export class PhotoLibrary {
         this.agentPreviews.inspect(id, revision, inspection, signal),
       admission: (signal) => {
         if (!this.cropAdmission) throw new Error('Mask preview resource admission is unavailable.')
+        return this.cropAdmission(signal)
+      },
+      reserve: (bytes) => this.fullPreviews.reserveOutputProofBytes(bytes),
+    }
+    this.maskPreviews = new MaskPreviews(this.root, maskPreviewOwner)
+    const diagnosticsRoot = join(this.root, 'cache', 'photo-diagnostics')
+    await rm(diagnosticsRoot, { recursive: true, force: true })
+    this.diagnosticCoverage = new MaskDiagnosticCoverage(diagnosticsRoot, maskPreviewOwner)
+    this.photoDiagnostics = new PhotoDiagnostics(this.root, {
+      context: (id, revision, signal) => this.agentPreviews.context(id, revision, signal),
+      presentation: (id, revision) =>
+        this.getPhotoPresentationContext({ photoId: id, expectedRevision: revision }),
+      getDisplayTarget: () => this.displayTarget?.(),
+      hdrMap: (id, revision, target, bounds, size, signal, coverage) =>
+        this.fullPreviews.diagnosticHdrMask(id, revision, target, bounds, size, signal, coverage),
+      hdrStatistics: (id, revision, target, bounds, signal, coverage) =>
+        this.fullPreviews.hdrStatisticsRegion(id, revision, target, bounds, signal, coverage),
+      sdrStatistics: (id, revision, bounds, size, signal, coverage) =>
+        this.fullPreviews.sdrDiagnosticsRegion(id, revision, bounds, size, signal, coverage),
+      maskSelection: (id, revision, maskId, context, signal) =>
+        this.diagnosticCoverage.prepare(id, revision, maskId, context, signal),
+      photo: (id, revision, inspection, signal) =>
+        this.agentPreviews.inspect(id, revision, inspection, signal),
+      admission: (signal) => {
+        if (!this.cropAdmission)
+          throw new Error('Photo diagnostics resource admission is unavailable.')
         return this.cropAdmission(signal)
       },
       reserve: (bytes) => this.fullPreviews.reserveOutputProofBytes(bytes),
@@ -1717,6 +1748,14 @@ export class PhotoLibrary {
     })
   }
 
+  getPhotoDiagnostics(
+    request: PhotoDiagnosticsRequest,
+    signal: AbortSignal,
+    imageMode: 'composite' | 'overlay' = 'composite',
+  ) {
+    return this.admission.run(() => this.photoDiagnostics.get(request, signal, imageMode))
+  }
+
   getMaskPreview(request: MaskPreviewRequest, signal?: AbortSignal) {
     return this.admission.run(() => this.maskPreviews.get(request, signal))
   }
@@ -2290,6 +2329,7 @@ export class PhotoLibrary {
         this.retouch?.beginRemoval(photo.id),
         this.objectSelections.beginRemoval(photo.id),
         this.maskPreviews.beginRemoval(photo.id),
+        this.photoDiagnostics.beginRemoval(photo.id),
         this.maskEdges.beginRemoval(photo.id),
         this.maskRanges.beginRemoval(photo.id),
       ]),
@@ -2391,6 +2431,7 @@ export class PhotoLibrary {
           if (!this.find(photo.id))
             await this.retouchAssets.removePhoto(photo.id).catch(() => undefined)
           this.maskPreviews.endRemoval(photo.id)
+          this.photoDiagnostics.endRemoval(photo.id)
           this.maskEdges.endRemoval(photo.id)
           this.maskRanges.endRemoval(photo.id)
         }
@@ -4054,6 +4095,8 @@ export class PhotoLibrary {
         () => this.retouch?.close(),
         () => this.editComparisons?.close(),
         () => this.maskPreviews?.close(),
+        () => this.photoDiagnostics?.close(),
+        () => this.diagnosticCoverage?.close(),
         () => this.maskEdges?.close(),
         () => this.objectSelections?.close(),
         () => this.outputProofs?.close(),

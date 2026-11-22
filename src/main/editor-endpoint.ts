@@ -17,6 +17,7 @@ import type { EditPatch } from '../shared/edits'
 import type { RetouchAlignmentGuide, RetouchCoverageSource, RetouchMode } from '../shared/retouch'
 import type { InspectionBounds } from '../shared/inspection'
 import type { MaskStroke } from '../shared/mask-brush'
+import { validatePhotoDiagnosticsRequest } from '../shared/photo-diagnostics'
 
 function retouchInputImage(label: 'context' | 'guide', image: string) {
   const prefix = 'data:image/png;base64,'
@@ -465,6 +466,34 @@ export async function startEditorEndpoint(
           case 'irodori_list_photos':
             result = library.list(offset)
             break
+          case 'irodori_get_photo_diagnostics': {
+            const diagnostics = { ...args }
+            delete diagnostics.operation
+            delete diagnostics.requestId
+            const inspection =
+              diagnostics.region === undefined && diagnostics.maskId === undefined
+                ? gate?.context().inspection
+                : undefined
+            const request = validatePhotoDiagnosticsRequest({
+              ...diagnostics,
+              region: inspection?.photoId === photoId ? inspection.region : diagnostics.region,
+            })
+            const lifetime = new AbortController()
+            const gone = () => {
+              if (!response.writableFinished)
+                lifetime.abort(new Error('Photo diagnostics client disconnected.'))
+            }
+            response.once('close', gone)
+            try {
+              result = await library.getPhotoDiagnostics(
+                request,
+                gate ? AbortSignal.any([gate.signal, lifetime.signal]) : lifetime.signal,
+              )
+            } finally {
+              response.removeListener('close', gone)
+            }
+            break
+          }
           case 'irodori_get_photo_statistics':
             result = await library.getPhotoStatistics(
               photoId,

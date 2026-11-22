@@ -80,7 +80,7 @@ import type { HdrAnalysisDomain, HdrPhotoStatistics } from '../shared/hdr-statis
 import type { LensSettings, ProcessingOptions } from '../shared/lens'
 import { retouchPixelIdentity, type RetouchRenderRepair } from '../shared/retouch-render'
 import { retouchSourceKind, retouchSourceRequirement } from './retouch/eligibility'
-import type { NativeHdrMaskRequest } from '../shared/native-hdr-mask'
+import { NATIVE_HDR_MASK_VERSION, type NativeHdrMaskRequest } from '../shared/native-hdr-mask'
 import {
   PREPARED_COMPARISON_VERSION,
   validatePreparedPreviewSourceRef,
@@ -99,6 +99,7 @@ import {
   type ResourcePolicySnapshot,
 } from '../shared/resource-policy'
 import type { PhotoStatistics } from '../shared/statistics'
+import type { InspectionBounds } from '../shared/inspection'
 import {
   validateWhiteBalanceSample,
   type PhotoWhiteBalanceProposal,
@@ -109,6 +110,8 @@ import type {
   NativeMaskController,
   PreparedHdrSourceLease,
 } from './native-mask-controller'
+import type { HdrDiagnosticMask } from './native-mask-diagnostics'
+import type { ClippingCoverageResult } from './clipping-coverage/types'
 import {
   preparedWorkingIdentity,
   validatePreparedPreviewLineage,
@@ -827,6 +830,7 @@ export class FullPreviews {
         true,
         undefined,
         owner,
+        signal,
       )
       owner.work = work
       const preview = await work
@@ -1185,8 +1189,9 @@ export class FullPreviews {
     const packed = packLocalMasks(
       { localMasks: unfiltered, maskGeometry: croppedMaskGeometry(prepared.maskGeometry, crop) },
       crop,
+      true,
     )
-    const atlas = maskBaseAtlasPlan({ localMasks: unfiltered })
+    const atlas = maskBaseAtlasPlan({ localMasks: unfiltered }, true)
     const { canonicalWidth: width, canonicalHeight: height } = prepared.maskGeometry
     const layers = new Set(
       masks.flatMap((root) =>
@@ -1330,6 +1335,7 @@ export class FullPreviews {
     geometryRead = false,
     editingParentRequestId?: string,
     frozen?: FrozenPreviewOwner,
+    readSignal?: AbortSignal,
   ): Promise<DisplayPreview | null> {
     if (
       this.closed ||
@@ -1368,6 +1374,9 @@ export class FullPreviews {
       geometryRead,
       frozenSnapshot: Boolean(frozen),
     }
+    const abortRead = () => request.abort.abort(readSignal?.reason)
+    if (readSignal?.aborted) abortRead()
+    else readSignal?.addEventListener('abort', abortRead, { once: true })
     if (frozen) frozen.request = request
     if (background) this.background.add(request)
     else this.active = request
@@ -1884,8 +1893,13 @@ export class FullPreviews {
         }),
       request.abort.signal,
     )
-    request.work = work
-    return work
+    request.work = readSignal
+      ? work.finally(() => {
+          readSignal.removeEventListener('abort', abortRead)
+          this.background.delete(request)
+        })
+      : work
+    return request.work
   }
 
   private async spatialAdmission(
@@ -2246,6 +2260,7 @@ export class FullPreviews {
             const reservation = await this.reservePreviewDiskBytes(
               sourceEntry.width * sourceEntry.height * 24 + 128 * 1024,
               'Texture preview',
+              request,
             )
             request.textureDisk = reservation
             {
@@ -2601,6 +2616,83 @@ export class FullPreviews {
     }
   }
 
+  sdrDiagnosticsRegion(
+    id: string,
+    expectedRevision: number,
+    bounds: InspectionBounds,
+    size: { width: number; height: number },
+    external: AbortSignal,
+    coverage?: ClippingCoverageResult,
+  ): Promise<PhotoStatistics & { mask: Uint8Array }> {
+    return this.foreground(async () => {
+      const controller = new AbortController(),
+        signal = AbortSignal.any([controller.signal, external])
+      const check = async () => {
+        signal.throwIfAborted()
+        const options = await this.options?.(id, signal)
+        signal.throwIfAborted()
+        if (
+          !Number.isSafeInteger(expectedRevision) ||
+          expectedRevision < 0 ||
+          options?.revision !== expectedRevision ||
+          this.closed ||
+          this.blocked.has(id) ||
+          !this.original(id)
+        )
+          throw new Error('Statistics revision conflict or photo unavailable.')
+      }
+      await check()
+      const preview = await this.prepare(
+        id,
+        randomUUID(),
+        false,
+        false,
+        false,
+        true,
+        false,
+        true,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        false,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        signal,
+      )
+      signal.throwIfAborted()
+      if (preview?.format !== 'rgba8-srgb' || preview.settingsRevision !== expectedRevision)
+        throw new Error('Statistics frame unavailable.')
+      const lease = this.acquire(new URL(preview.url))
+      if (!lease) throw new Error('Statistics frame unavailable.')
+      this.analyses.set(controller, id)
+      try {
+        return await this.enqueue(async () => {
+          await check()
+          if (!this.processor.sdrDiagnostics) throw new Error('SDR diagnostics worker unavailable.')
+          const result = await this.processor.sdrDiagnostics(
+            lease.path,
+            preview,
+            { bounds, size, coverage },
+            signal,
+          )
+          await check()
+          return {
+            ...result,
+            photoId: id,
+            revision: expectedRevision,
+            renderingIdentity: preview.renderId,
+          }
+        })
+      } finally {
+        this.analyses.delete(controller)
+        lease.release()
+      }
+    }, external)
+  }
+
   settingsChanged(id: string): void {
     if (this.editingParent?.id === id) this.editingParent = undefined
     for (const [token, owner] of this.comparisons)
@@ -2623,6 +2715,103 @@ export class FullPreviews {
       if (!this.processor.hdrStatistics) throw new Error('HDR analysis worker unavailable.')
       return this.processor.hdrStatistics(path, job, signal)
     })
+  }
+
+  /** The native mask owner authenticates and drains its own lease before returning counts. */
+  async diagnosticHdrMask(
+    id: string,
+    expectedRevision: number,
+    target: DisplayTarget,
+    bounds: InspectionBounds,
+    size: { width: number; height: number },
+    external: AbortSignal,
+    coverage?: ClippingCoverageResult,
+  ): Promise<HdrDiagnosticMask> {
+    const cpu = this.cpu,
+      admission = this.cropAdmission,
+      controller = new AbortController(),
+      signal = AbortSignal.any([controller.signal, external]),
+      token = randomUUID()
+    if (!cpu || !admission) throw new Error('The native HDR diagnostic mask is unavailable.')
+    const check = async () => {
+      signal.throwIfAborted()
+      const options = await this.options?.(id, signal)
+      signal.throwIfAborted()
+      if (
+        !Number.isSafeInteger(expectedRevision) ||
+        expectedRevision < 0 ||
+        options?.revision !== expectedRevision ||
+        options.processing !== 'hdr-v1' ||
+        this.closed ||
+        this.blocked.has(id) ||
+        !this.original(id)
+      )
+        throw new Error('HDR diagnostics revision conflict or photo unavailable.')
+      return options
+    }
+    this.analyses.set(controller, id)
+    try {
+      const options = await check()
+      const preview = await this.requestFrozen(id, token, options, 'hdr', undefined, signal)
+      if (
+        preview.format !== 'hdr-working' ||
+        !preview.sourceRef ||
+        preview.settingsRevision !== expectedRevision
+      )
+        throw new Error('The confirmed HDR diagnostic source is unavailable.')
+      const resources = await admission(signal)
+      await check()
+      const presentation = target.mode === 'hdr' ? target : SDR_TARGET,
+        result = await cpu.renderDiagnosticMask(
+          {
+            version: NATIVE_HDR_MASK_VERSION,
+            requestId: randomUUID(),
+            sessionId: token,
+            source: preview.sourceRef,
+            generation: presentation.generation,
+            expectedSettingsRevision: expectedRevision,
+            comparison: 'after',
+            domain: presentation.mode === 'hdr' ? 'output' : 'working-hdr',
+            target: presentation,
+            parameters: options.adjustments ?? neutralAdjustments,
+            existingOwners: resources.reservation,
+          },
+          bounds,
+          size,
+          resources.policy,
+          signal,
+          coverage,
+        )
+      await check()
+      return result
+    } finally {
+      this.analyses.delete(controller)
+      await this.release(token)
+    }
+  }
+
+  hdrStatisticsRegion(
+    id: string,
+    expectedRevision: number,
+    target: DisplayTarget,
+    bounds: InspectionBounds,
+    signal: AbortSignal,
+    coverage?: ClippingCoverageResult,
+  ): Promise<HdrPhotoStatistics> {
+    if (target.mode !== 'hdr')
+      return Promise.reject(new Error('HDR regional statistics require an HDR output target.'))
+    return this.hdrAnalysis(
+      id,
+      expectedRevision,
+      'output',
+      target,
+      (path, job, workerSignal) => {
+        if (!this.processor.hdrStatistics) throw new Error('HDR analysis worker unavailable.')
+        return this.processor.hdrStatistics(path, { ...job, bounds, coverage }, workerSignal)
+      },
+      false,
+      signal,
+    )
   }
 
   hdrPixel(
@@ -2759,9 +2948,11 @@ export class FullPreviews {
     target: DisplayTarget,
     work: (path: string, job: HdrStatisticsJob, signal: AbortSignal) => Promise<T>,
     sourceSpace = false,
+    external?: AbortSignal,
   ): Promise<T & { photoId: string; revision: number; renderingIdentity: string }> {
-    return this.foreground(() =>
-      this.analyzeHdr(id, expectedRevision, domain, target, work, sourceSpace),
+    return this.foreground(
+      () => this.analyzeHdr(id, expectedRevision, domain, target, work, sourceSpace, external),
+      external,
     )
   }
   private async analyzeHdr<T>(
@@ -2771,11 +2962,14 @@ export class FullPreviews {
     target: DisplayTarget,
     work: (path: string, job: HdrStatisticsJob, signal: AbortSignal) => Promise<T>,
     sourceSpace = false,
+    external?: AbortSignal,
   ): Promise<T & { photoId: string; revision: number; renderingIdentity: string }> {
-    const controller = new AbortController()
+    const controller = new AbortController(),
+      signal = external ? AbortSignal.any([controller.signal, external]) : controller.signal
     const check = async () => {
-      controller.signal.throwIfAborted()
-      const options = await this.options?.(id, controller.signal)
+      signal.throwIfAborted()
+      const options = await this.options?.(id, signal)
+      signal.throwIfAborted()
       if (
         !Number.isSafeInteger(expectedRevision) ||
         expectedRevision < 0 ||
@@ -2803,7 +2997,13 @@ export class FullPreviews {
       sourceSpace,
       undefined,
       sourceSpace,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      external ? signal : undefined,
     )
+    signal.throwIfAborted()
     if (!preview?.linear?.hdr || !preview.linear.url)
       throw new Error('HDR working data unavailable.')
     if (domain === 'output' && target.mode === 'sdr' && preview.linear.hdr.source.display)
@@ -2824,7 +3024,7 @@ export class FullPreviews {
             domain,
             target,
           },
-          controller.signal,
+          signal,
         )
         await check()
         return {
@@ -3393,9 +3593,12 @@ export class FullPreviews {
   private retainedPreviewBytes(): number {
     return [...this.entries.values()].reduce((sum, entry) => sum + entry.bytes, 0)
   }
-  private storageLimitError(label: string, requested: number): Error {
+  private isPreviewProtected(entry: Entry, protectRunning: boolean): boolean {
+    return Boolean(entry.pins || (protectRunning && entry.id === this.running?.id))
+  }
+  private storageLimitError(label: string, requested: number, protectRunning: boolean): Error {
     const protectedBytes = [...this.entries.values()]
-      .filter((entry) => entry.pins || entry.id === this.running?.id)
+      .filter((entry) => this.isPreviewProtected(entry, protectRunning))
       .reduce((sum, entry) => sum + entry.bytes, 0)
     const size = (bytes: number) => `${(bytes / 1024 ** 2).toFixed(1)} MiB`
     return new Error(
@@ -3410,11 +3613,17 @@ export class FullPreviews {
   reserveOutputProofBytes(bytes: number): Promise<PreviewDiskReservation> {
     return this.enqueue(() => this.reservePreviewDiskBytes(bytes, 'Output preview'))
   }
-  private reservePreviewDiskBytes(bytes: number, label: string): Promise<PreviewDiskReservation> {
+  private reservePreviewDiskBytes(
+    bytes: number,
+    label: string,
+    owner?: Request,
+  ): Promise<PreviewDiskReservation> {
     return this.diskOperation(async () => {
+      // The Texture build reserves after selecting and pinning its working source.
+      const protectRunning = !owner || this.running !== owner
       if (!Number.isSafeInteger(bytes) || bytes < 0 || this.closed)
         throw new Error(`${label} exceeds the preview storage limit (invalid or closed request).`)
-      if (bytes > this.budget) throw this.storageLimitError(label, bytes)
+      if (bytes > this.budget) throw this.storageLimitError(label, bytes, protectRunning)
       this.externalDiskBytes += bytes
       let released = false,
         reservedBytes = bytes
@@ -3435,12 +3644,12 @@ export class FullPreviews {
         },
       )
       try {
-        await this.pruneNow(0, true)
+        await this.pruneNow(0, protectRunning)
         if (this.closed) throw new Error(`${label} is unavailable because previews are closing.`)
         // A running preview may publish another entry while disk cleanup is awaiting I/O.
         if (this.retainedPreviewBytes() + this.externalDiskBytes > this.budget) {
           release()
-          throw this.storageLimitError(label, bytes)
+          throw this.storageLimitError(label, bytes, protectRunning)
         }
         return release
       } catch (error) {
@@ -3462,8 +3671,7 @@ export class FullPreviews {
       // Preparation validates cached candidates before pinning them. Keep its photo
       // protected while an independent range admission is reclaiming other entries.
       if (
-        entry.pins ||
-        (protectRunning && entry.id === this.running?.id) ||
+        this.isPreviewProtected(entry, protectRunning) ||
         (!entry.invalid && bytes <= this.budget)
       )
         continue

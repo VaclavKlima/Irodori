@@ -672,6 +672,27 @@ let tools = [
     inputSchema: schema({ preference: { enum: ['auto', 'hdr', 'sdr'] } }),
   },
   {
+    name: 'irodori_get_photo_diagnostics',
+    description:
+      'Read exact histogram bins and clipping counts for the committed whole photo, a rectangle, or the pixels covered by one saved root mask. Use irodori_get_edits for mask IDs and irodori_get_preview_context to verify the current grid. Choose region or maskId. The current Console turn’s frozen rectangle for the same photo applies only when both are omitted. Returns labeled SDR PNG overlays for available output clipping and HDR content above reference white. Read presentation context for the current display generation or select a fixed SDR target. This read leaves edits and display settings intact.',
+    inputSchema: {
+      ...schema(
+        {
+          photoId,
+          expectedRevision,
+          region: inspection.properties.region,
+          maskId: maskBrushIdSchema,
+          gridIdentity: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+          target: { enum: ['current', 'sdr'], default: 'current' },
+          targetGeneration: { type: 'integer', minimum: 0 },
+        },
+        ['photoId', 'expectedRevision'],
+      ),
+      not: { required: ['region', 'maskId'] },
+      dependencies: { gridIdentity: ['maskId'] },
+    },
+  },
+  {
     name: 'irodori_get_photo_statistics',
     description:
       'Exact committed statistics. Omit domain for compatible SDR sRGB bins. working-hdr is scene-linear; content-hdr is fixed Rec.2020 HDR content; output is the presented rendition. Current display diagnostics require targetGeneration from display state.',
@@ -1606,10 +1627,14 @@ if (managed) {
     .filter((tool) => allowed.has(tool.name))
     .map((tool) => ({
       ...tool,
-      inputSchema: schema(
-        { ...tool.inputSchema.properties, requestId: { type: 'string', format: 'uuid' } },
-        [...tool.inputSchema.required, 'requestId'],
-      ),
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: {
+          ...tool.inputSchema.properties,
+          requestId: { type: 'string', format: 'uuid' },
+        },
+        required: [...tool.inputSchema.required, 'requestId'],
+      },
     }))
 } else {
   const restricted = new Set(agentRetouchTools)
@@ -1688,11 +1713,27 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         'irodori_get_output_proof',
         'irodori_get_mask_preview',
         'irodori_get_edit_comparison_preview',
+        'irodori_get_photo_diagnostics',
       ].includes(toolName)
     ) {
-      if (Array.isArray(result.result.members)) {
-        const { members, ...metadata } = result.result
-        if (members.length < 1 || members.length > 2) throw new Error('Invalid inspection members.')
+      const diagnostic = toolName === 'irodori_get_photo_diagnostics'
+      const key = diagnostic ? 'images' : 'members'
+      if (diagnostic && !Array.isArray(result.result[key]))
+        throw new Error('Invalid diagnostic overlays.')
+      if (Array.isArray(result.result[key])) {
+        const { [key]: members, ...metadata } = result.result
+        if (members.length < (diagnostic ? 0 : 1) || members.length > 2)
+          throw new Error('Invalid inspection members.')
+        if (
+          diagnostic &&
+          (new Set(members.map((member) => member.label)).size !== members.length ||
+            members.some(
+              (member) =>
+                !['clipping', 'above-white'].includes(member.label) ||
+                member.mimeType !== 'image/png',
+            ))
+        )
+          throw new Error('Invalid diagnostic overlay labels or formats.')
         if (
           retouchLabels &&
           (members.length !== retouchLabels.length ||
@@ -1733,7 +1774,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           )
         }
         if (total > 16 * 1024 * 1024) throw new Error('Inspection pair exceeds 16 MiB.')
-        return { content, structuredContent: { ...metadata, members: labelled } }
+        const structuredContent = { ...metadata, [key]: labelled }
+        return {
+          content: content.length
+            ? content
+            : [{ type: 'text', text: JSON.stringify(structuredContent) }],
+          structuredContent,
+        }
       }
       if (retouchLabels) throw new Error('Retouch inspection members are missing.')
       if (toolName === 'irodori_get_mask_preview')

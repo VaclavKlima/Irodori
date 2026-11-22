@@ -2,6 +2,8 @@ import { expect, test } from '@playwright/test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv'
+import type { JsonSchemaType } from '@modelcontextprotocol/sdk/validation'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -13,6 +15,7 @@ import { DisplayState } from '../src/main/display-state'
 import { defaultExportOptions } from '../src/shared/export'
 import { inspectionHdrCapability } from '../src/shared/inspection'
 import type { PhotoLibrary } from '../src/main/library'
+import type { PhotoDiagnosticsRequest } from '../src/shared/photo-diagnostics'
 
 // This transport test isolates MCP member ordering, metadata and request fencing;
 // real source rendering and decoded proof fidelity belong to the GPU/service suites.
@@ -57,6 +60,9 @@ for (const managed of [false, true])
       notice,
     }
     const calls: unknown[] = []
+    const diagnosticCalls: PhotoDiagnosticsRequest[] = []
+    const frozenRegion = { units: 'pixels', gridIdentity, x: 2, y: 1, width: 6, height: 4 } as const
+    const maskId = crypto.randomUUID()
     const context = {
       photoId,
       revision: 3,
@@ -67,6 +73,28 @@ for (const managed of [false, true])
     }
     const library = {
       getEdits: async () => ({ revision: 3 }),
+      getPhotoDiagnostics: async (request: PhotoDiagnosticsRequest) => {
+        diagnosticCalls.push(request)
+        return {
+          ...context,
+          selection: request.maskId
+            ? { kind: 'mask', maskId: request.maskId, maskName: 'Subject', coverage: 'nonzero' }
+            : { kind: request.region ? 'rectangle' : 'whole-photo' },
+          images:
+            request.region || request.maskId
+              ? [
+                  {
+                    label: 'clipping',
+                    mimeType: 'image/png',
+                    byteLength: Buffer.from(data, 'base64').length,
+                    width: 12,
+                    height: 8,
+                    data,
+                  },
+                ]
+              : [],
+        }
+      },
       getPhotoPresentationContext: (request: Parameters<typeof readAgentPresentationContext>[0]) =>
         readAgentPresentationContext(request, {
           currentRevision: async () => 3,
@@ -120,6 +148,7 @@ for (const managed of [false, true])
         activePhotoId: photoId,
         selectedIds: [photoId],
         transient: { crop: false, saving: false },
+        inspection: { photoId, gridIdentity, region: frozenRegion },
       }),
       async () => 3,
       true,
@@ -197,6 +226,63 @@ for (const managed of [false, true])
             ),
           ).toEqual(['before', 'after'])
       }
+      const diagArgs = { photoId, expectedRevision: 3, target: 'sdr' }
+      const diagnosticSchema = tools.tools.find(
+        (tool) => tool.name === 'irodori_get_photo_diagnostics',
+      )!.inputSchema
+      const validateDiagnosticArgs = new AjvJsonSchemaValidator().getValidator(
+        diagnosticSchema as JsonSchemaType,
+      )
+      const maskArgs = { ...diagArgs, maskId, gridIdentity }
+      const schemaArgs = {
+        ...maskArgs,
+        ...(request ? { requestId: request.requestId } : {}),
+      }
+      expect(validateDiagnosticArgs(schemaArgs).valid).toBe(true)
+      expect(validateDiagnosticArgs({ ...schemaArgs, region: frozenRegion }).valid).toBe(false)
+      expect(validateDiagnosticArgs({ ...schemaArgs, maskId: undefined }).valid).toBe(false)
+      const initial = await call('irodori_get_photo_diagnostics', diagArgs)
+      expect(initial.isError).not.toBe(true)
+      expect(diagnosticCalls[0].region).toEqual(managed ? frozenRegion : undefined)
+      expect(initial.structuredContent).toMatchObject({
+        selection: { kind: managed ? 'rectangle' : 'whole-photo' },
+      })
+      expect(initial.content.filter(({ type }) => type === 'image')).toHaveLength(managed ? 1 : 0)
+      const region = { ...frozenRegion, x: 3 }
+      const overridden = await call('irodori_get_photo_diagnostics', { ...diagArgs, region })
+      expect(overridden.isError, JSON.stringify(overridden.content)).not.toBe(true)
+      expect(diagnosticCalls[1]).toMatchObject({ ...diagArgs, region })
+      expect(overridden.content[1]).toMatchObject({ type: 'image', mimeType: 'image/png', data })
+      expect(JSON.stringify(overridden.structuredContent)).not.toContain(data)
+      const mask = await call('irodori_get_photo_diagnostics', maskArgs)
+      expect(mask.isError, JSON.stringify(mask.content)).not.toBe(true)
+      expect(diagnosticCalls[2]).toMatchObject(maskArgs)
+      expect(diagnosticCalls[2].region).toBeUndefined()
+      expect(mask.structuredContent).toMatchObject({
+        selection: { kind: 'mask', maskId, maskName: 'Subject', coverage: 'nonzero' },
+      })
+      expect(mask.content[1]).toMatchObject({ type: 'image', mimeType: 'image/png', data })
+      expect(JSON.stringify(mask.structuredContent)).not.toContain(data)
+      expect((await call('irodori_get_photo_diagnostics', { ...maskArgs, region })).isError).toBe(
+        true,
+      )
+      expect(
+        (await call('irodori_get_photo_diagnostics', { ...diagArgs, gridIdentity })).isError,
+      ).toBe(true)
+      expect(
+        (await call('irodori_get_photo_diagnostics', { ...maskArgs, maskId: 'not-an-id' })).isError,
+      ).toBe(true)
+      if (managed) {
+        expect(
+          (await call('irodori_get_photo_diagnostics', { ...diagArgs, photoId: 'd'.repeat(64) }))
+            .isError,
+        ).toBe(true)
+        expect(
+          (await call('irodori_get_photo_diagnostics', { ...diagArgs, expectedRevision: 2 }))
+            .isError,
+        ).toBe(true)
+      }
+      expect(diagnosticCalls).toHaveLength(3)
       expect(calls).toHaveLength(3)
       const legacy = await call('irodori_get_photo_preview', { photoId, expectedRevision: 3 })
       expect(legacy.isError).not.toBe(true)
