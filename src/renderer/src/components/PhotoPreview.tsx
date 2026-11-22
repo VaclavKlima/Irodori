@@ -44,6 +44,8 @@ import { usePreviewWheel } from '../hooks/usePreviewWheel'
 import type { WhiteBalancePickerController } from '../hooks/useWhiteBalancePicker'
 import type { ToneCurvesController } from '../hooks/useToneCurves'
 import type { MasksController } from '../hooks/useMasks'
+import type { RetouchController } from '../hooks/useRetouch'
+import { RetouchPreview } from './RetouchPreview'
 import { hasMaskedTexture, pointOnlyMaskAdjustments } from '../../../shared/masked-texture'
 import { maskCanonicalPoint } from '../../../shared/mask-geometry'
 import { MaskOverlayPresenter } from '../preview/mask-overlay'
@@ -124,6 +126,7 @@ interface Props {
   toneCurves?: ToneCurvesController
   crop?: CropController
   masks?: MasksController
+  retouch?: RetouchController
   inspection?: InspectionRegionController
   objectSelection?: ObjectSelectionController
   maskEdgeCoverage?: { ready: boolean; pending: boolean; error: string; retry: () => void }
@@ -237,11 +240,26 @@ function CurrentPhotoPreview({
   toneCurves,
   crop,
   masks,
+  retouch,
   inspection,
   objectSelection,
   maskEdgeCoverage,
 }: Props) {
   const cropping = !!crop?.active
+  const brush = retouch?.active
+    ? retouch.brush
+    : masks && {
+        active: masks.active,
+        drawing: masks.drawing,
+        resetKey: masks.resetKey,
+        size: masks.workspace.size,
+        beginStroke: masks.beginStroke,
+        appendStroke: masks.appendStroke,
+        endStroke: masks.endStroke,
+        cancel: masks.cancel,
+        setError: masks.setError,
+      }
+  const brushSize = brush?.size
   const recoveryView = useRef(initialView)
   const currentTarget = useRef(displayTarget)
   useLayoutEffect(() => {
@@ -385,16 +403,16 @@ function CurrentPhotoPreview({
       keyboardStroke.current = false
       if (id !== null && element?.hasPointerCapture(id)) element.releasePointerCapture(id)
     }
-  }, [masks?.active, masks?.resetKey])
+  }, [brush?.active, brush?.resetKey])
 
   useEffect(() => {
-    if (masks?.drawing) return
+    if (brush?.drawing) return
     const id = brushPointer.current
     brushPointer.current = null
     keyboardStroke.current = false
     if (id !== null && viewport.current?.hasPointerCapture(id))
       viewport.current.releasePointerCapture(id)
-  }, [masks?.drawing])
+  }, [brush?.drawing])
   const framingView = useRef<{ image: Size; view: View } | null>(null)
   const [hdrAttempt, setHdrAttempt] = useState(0)
   const [presenterGeneration, setPresenterGeneration] = useState(0)
@@ -1663,13 +1681,8 @@ function CurrentPhotoPreview({
         if (masks?.rangePreviewKey) masks.setRangePreviewReady(masks.rangePreviewKey)
       }
       const cursor = brushCursorElement.current
-      if (cursor && geometry && brushCursor && masks) {
-        const style = maskCursorStyle(
-          geometry,
-          current.current.viewport,
-          brushCursor,
-          masks.workspace.size,
-        )
+      if (cursor && geometry && brushCursor && brushSize !== undefined) {
+        const style = maskCursorStyle(geometry, current.current.viewport, brushCursor, brushSize)
         cursor.style.left = `${style.left}px`
         cursor.style.top = `${style.top}px`
         cursor.style.width = `${style.width}px`
@@ -1757,6 +1770,7 @@ function CurrentPhotoPreview({
     adjustments,
     readMaskPresentation,
     brushCursor,
+    brushSize,
     maskEdgeCoverage?.ready,
   ])
   useEffect(
@@ -1772,7 +1786,7 @@ function CurrentPhotoPreview({
       setBrushPath((points) => (points.length < 4096 ? [...points, output] : points))
     const geometry = readMaskPresentation()?.maskGeometry
     if (!geometry) {
-      masks?.setError(
+      brush?.setError(
         'Mask geometry is unavailable. Wait for the full photograph to finish preparing.',
       )
       return null
@@ -1822,13 +1836,13 @@ function CurrentPhotoPreview({
     }
     if (!ready || event.ctrlKey || event.metaKey || event.altKey) return
     if (
-      masks?.active &&
+      brush?.active &&
       [' ', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)
     ) {
       event.preventDefault()
       event.stopPropagation()
       if (event.key === 'Escape') {
-        masks.cancel()
+        brush.cancel()
         keyboardStroke.current = false
         return
       }
@@ -1842,11 +1856,11 @@ function CurrentPhotoPreview({
         if (event.repeat) return
         if (keyboardStroke.current) {
           keyboardStroke.current = false
-          masks.endStroke()
+          brush.endStroke()
         } else {
           const point = brushPoint(position)
           if (point) {
-            keyboardStroke.current = masks.beginStroke(point)
+            keyboardStroke.current = brush.beginStroke(point)
             setBrushPath([position])
           }
           setBrushCursor(position)
@@ -1873,12 +1887,12 @@ function CurrentPhotoPreview({
         }
         setBrushCursor(next)
         const point = brushPoint(next)
-        if (point && keyboardStroke.current) masks.appendStroke(point)
+        if (point && keyboardStroke.current) brush.appendStroke(point)
       }
       return
     }
 
-    if (cropping && ['\\', 'y', 'j'].includes(event.key.toLowerCase())) {
+    if ((cropping || retouch?.active) && ['\\', 'y', 'j'].includes(event.key.toLowerCase())) {
       event.preventDefault()
       return
     }
@@ -1947,11 +1961,11 @@ function CurrentPhotoPreview({
       else masks.setError('Choose a visible point inside the photograph.')
       return
     }
-    if (masks?.active) {
+    if (brush?.active) {
       stopDrag()
       keyboardStroke.current = false
       const point = pointerBrushPoint(event)
-      if (point && masks.beginStroke(point)) {
+      if (point && brush.beginStroke(point)) {
         setBrushPath([brushOutput.current])
         brushPointer.current = event.pointerId
         event.currentTarget.setPointerCapture(event.pointerId)
@@ -1996,9 +2010,9 @@ function CurrentPhotoPreview({
     pan.start(event.nativeEvent)
   }
   function pointerMove(event: PointerEvent<HTMLDivElement>) {
-    if (masks?.active) {
+    if (brush?.active) {
       const point = pointerBrushPoint(event)
-      if (point && brushPointer.current === event.pointerId) masks.appendStroke(point)
+      if (point && brushPointer.current === event.pointerId) brush.appendStroke(point)
       if (brushPointer.current === event.pointerId) return
     }
     if (curvePointer.current === event.pointerId) {
@@ -2029,7 +2043,7 @@ function CurrentPhotoPreview({
       <div className={layout.previewArea}>
         <div
           ref={viewport}
-          className={`${styles.viewport} ${ready && (panX || panY) ? styles.pannable : ''} ${dragging ? styles.dragging : ''} ${whiteBalancePicker?.active || toneCurves?.active || masks?.active || masks?.editingGradient || masks?.creatingGradient || masks?.rangePicking || (objectSelection?.active && !objectSelection.selection) ? styles.picking : ''}`}
+          className={`${styles.viewport} ${ready && (panX || panY) ? styles.pannable : ''} ${dragging ? styles.dragging : ''} ${whiteBalancePicker?.active || toneCurves?.active || brush?.active || masks?.editingGradient || masks?.creatingGradient || masks?.rangePicking || (objectSelection?.active && !objectSelection.selection) ? styles.picking : ''}`}
           data-testid="preview-viewport"
           data-mode={view.fit ? 'fit' : 'manual'}
           data-scale={view.scale}
@@ -2053,6 +2067,7 @@ function CurrentPhotoPreview({
           data-image-height={model.image.height}
           data-dragging={dragging}
           data-mask-brush={masks?.active || undefined}
+          data-retouch-brush={retouch?.brush.active || undefined}
           data-range-picking={masks?.rangePicking || undefined}
           data-object-selection={objectSelection?.active || undefined}
           onPointerDownCapture={(event) => {
@@ -2072,7 +2087,7 @@ function CurrentPhotoPreview({
           onPointerUp={(event) => {
             if (brushPointer.current === event.pointerId) {
               brushPointer.current = null
-              masks?.endStroke()
+              brush?.endStroke()
               if (event.currentTarget.hasPointerCapture(event.pointerId))
                 event.currentTarget.releasePointerCapture(event.pointerId)
               return
@@ -2087,7 +2102,7 @@ function CurrentPhotoPreview({
           onPointerCancel={(event) => {
             if (brushPointer.current === event.pointerId) {
               brushPointer.current = null
-              masks?.cancel()
+              brush?.cancel()
               return
             }
             if (curvePointer.current === event.pointerId) {
@@ -2098,7 +2113,7 @@ function CurrentPhotoPreview({
           onLostPointerCapture={(event) => {
             if (brushPointer.current === event.pointerId) {
               brushPointer.current = null
-              masks?.cancel()
+              brush?.cancel()
               return
             }
             if (curvePointer.current === event.pointerId) {
@@ -2113,7 +2128,7 @@ function CurrentPhotoPreview({
             if (
               whiteBalancePicker?.active ||
               toneCurves?.active ||
-              masks?.active ||
+              brush?.active ||
               masks?.rangePicking ||
               masks?.rangeCreating ||
               (objectSelection?.active && !objectSelection.selection) ||
@@ -2279,17 +2294,19 @@ function CurrentPhotoPreview({
                     />
                   </svg>
                 )}
-              {masks?.active && brushCursor && ready && maskPresentation?.maskGeometry && (
+              {retouch?.active && ready && !gpuError && maskPresentation && (
+                <RetouchPreview
+                  retouch={retouch}
+                  geometry={maskPresentation}
+                  selecting={!!objectSelection?.active}
+                />
+              )}
+              {brush?.active && brushCursor && ready && maskPresentation?.maskGeometry && (
                 <div
                   ref={brushCursorElement}
                   className={styles.brushCursor}
                   aria-hidden="true"
-                  style={maskCursorStyle(
-                    maskPresentation,
-                    model.viewport,
-                    brushCursor,
-                    masks.workspace.size,
-                  )}
+                  style={maskCursorStyle(maskPresentation, model.viewport, brushCursor, brush.size)}
                 />
               )}
               <canvas
@@ -2312,7 +2329,7 @@ function CurrentPhotoPreview({
               {inspection?.active &&
                 ready &&
                 !cropping &&
-                !masks?.active &&
+                !brush?.active &&
                 !masks?.rangePicking &&
                 !masks?.rangeCreating &&
                 !objectSelection?.active &&
@@ -2340,7 +2357,7 @@ function CurrentPhotoPreview({
                 !objectSelection.selection &&
                 ready &&
                 !cropping &&
-                !masks?.active &&
+                !brush?.active &&
                 !masks?.rangePicking &&
                 !masks?.rangeCreating &&
                 !whiteBalancePicker?.active &&
@@ -2558,7 +2575,7 @@ function CurrentPhotoPreview({
                 label="Inspect region"
                 className={styles.inspectButton}
                 aria-pressed={inspection.active}
-                disabled={!ready || cropping || inspection.loading}
+                disabled={!ready || cropping || inspection.loading || retouch?.active}
                 onClick={() => (inspection.active ? inspection.close() : void inspection.start())}
               />
             )}

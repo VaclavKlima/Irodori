@@ -125,6 +125,39 @@ const api: IrodoriApi = {
     browseResult(ipcRenderer.invoke('browse:locate', query, id, revision)),
   getBrowseRange: (query, from, to) => ipcRenderer.invoke('browse:range', query, from, to),
   getBrowseSection: (query, key) => ipcRenderer.invoke('browse:section', query, key),
+  getRetouchStatus: (photoId, revision) =>
+    editTransferResult(ipcRenderer.invoke('retouch:status', photoId, revision)),
+  setRetouchEnabled: (enabled) => editTransferResult(ipcRenderer.invoke('retouch:enable', enabled)),
+  setRetouchPhoto: (photoId) => editTransferResult(ipcRenderer.invoke('retouch:photo', photoId)),
+  prepareRetouch: (request) => editTransferResult(ipcRenderer.invoke('retouch:prepare', request)),
+  generateRetouch: (id) => editTransferResult(ipcRenderer.invoke('retouch:generate', id)),
+  setRetouchColorMatch: (id, enabled) =>
+    editTransferResult(ipcRenderer.invoke('retouch:color-match', id, enabled)),
+  cancelRetouch: (id, scope) => editTransferResult(ipcRenderer.invoke('retouch:cancel', id, scope)),
+  previewRetouch: (id, token) =>
+    editTransferResult(ipcRenderer.invoke('retouch:preview', id, token)),
+  applyRetouch: (id, token) => editTransferResult(ipcRenderer.invoke('retouch:apply', id, token)),
+  updateRetouch: (request) => editTransferResult(ipcRenderer.invoke('retouch:update', request)),
+  onRetouchProgress: (callback) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      progress: import('../shared/retouch').RetouchProgress,
+    ) => callback(progress)
+    ipcRenderer.on('retouch:progress', handler)
+    return () => {
+      ipcRenderer.removeListener('retouch:progress', handler)
+    }
+  },
+  onRetouchProposal: (callback) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      proposal: import('../shared/retouch').RetouchProposal,
+    ) => callback(proposal)
+    ipcRenderer.on('retouch:proposal', handler)
+    return () => {
+      ipcRenderer.removeListener('retouch:proposal', handler)
+    }
+  },
   reportForegroundActivity: (activity) => ipcRenderer.invoke('foreground:activity', activity),
   getPhotoActionsContext: (id, selectedIds) =>
     ipcRenderer.invoke('photo-actions:context', id, selectedIds),

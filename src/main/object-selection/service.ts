@@ -325,6 +325,18 @@ export class ObjectSelectionService {
       await rm(output, { force: true })
     }
   }
+  async copyForRetouch(photoId: string, revision: number, proposalId: string) {
+    const proposal = this.proposal
+    if (
+      !proposal ||
+      proposal.public.id !== proposalId ||
+      proposal.public.photoId !== photoId ||
+      proposal.request.expectedRevision !== revision
+    )
+      throw new Error('The object selection expired. Select the object again.')
+    await this.validate(proposal.request)
+    return structuredClone(proposal.public.mask)
+  }
   accept(value: AcceptObjectSelection): Promise<EditState> {
     const request = validateAcceptObjectSelection(value)
     if (this.closed) return Promise.reject(new Error('Object selection is closed.'))

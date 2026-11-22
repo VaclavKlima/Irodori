@@ -78,6 +78,8 @@ import type { HdrPhotoPixel } from '../shared/hdr-pixel'
 import { HDR_RENDERING_TABLE_HASHES } from '../shared/hdr-rendering-tables'
 import type { HdrAnalysisDomain, HdrPhotoStatistics } from '../shared/hdr-statistics'
 import type { LensSettings, ProcessingOptions } from '../shared/lens'
+import { retouchPixelIdentity, type RetouchRenderRepair } from '../shared/retouch-render'
+import { retouchSourceKind, retouchSourceRequirement } from './retouch/eligibility'
 import type { NativeHdrMaskRequest } from '../shared/native-hdr-mask'
 import {
   PREPARED_COMPARISON_VERSION,
@@ -776,7 +778,21 @@ export class FullPreviews {
     options: ProcessingOptions,
     rendition: 'sdr' | 'hdr',
     rendererReservation?: ManagedImageBytes,
+    signal?: AbortSignal,
   ): Promise<DisplayPreview> {
+    return this.prepareFrozen(id, token, options, rendition, rendererReservation, signal)
+  }
+
+  private async prepareFrozen(
+    id: string,
+    token: string,
+    options: ProcessingOptions,
+    rendition: 'sdr' | 'hdr',
+    rendererReservation?: ManagedImageBytes,
+    signal?: AbortSignal,
+    prepareSdrPixels = false,
+  ): Promise<DisplayPreview> {
+    signal?.throwIfAborted()
     if (this.frozenPreviews.has(token) || !tokenPattern.test(token))
       throw new Error('Invalid frozen preview request.')
     if (rendition !== 'sdr' && rendition !== 'hdr') throw new Error('Invalid comparison rendition.')
@@ -786,6 +802,8 @@ export class FullPreviews {
       abort: new AbortController(),
       options: structuredClone(options),
     }
+    const abort = () => owner.abort.abort(signal?.reason)
+    signal?.addEventListener('abort', abort, { once: true })
     this.frozenPreviews.set(token, owner)
     try {
       // HDR snapshots retain their native source even when the requested display is SDR.
@@ -796,7 +814,9 @@ export class FullPreviews {
         false,
         true,
         true,
-        options.processing === 'hdr-v1' && !(rendition === 'sdr' && options.metadata.hdrJpeg),
+        !prepareSdrPixels &&
+          options.processing === 'hdr-v1' &&
+          !(rendition === 'sdr' && options.metadata.hdrJpeg),
         rendition === 'sdr',
         undefined,
         rendererReservation,
@@ -820,6 +840,98 @@ export class FullPreviews {
       return preview
     } catch (error) {
       await this.release(token)
+      throw error
+    } finally {
+      signal?.removeEventListener('abort', abort)
+    }
+  }
+
+  private async confirmedRetouchOptions(id: string, revision: number, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const path = this.original(id)
+    if (!path) throw new Error('The Retouch photograph is unavailable.')
+    const options = await this.options?.(id, signal)
+    signal.throwIfAborted()
+    if (!options || options.revision !== revision || this.closed || this.blocked.has(id))
+      throw new Error('Retouch settings changed. Reopen the Retouch draft.')
+    if (!retouchSourceKind(path, options)) throw new Error(retouchSourceRequirement)
+    return options
+  }
+
+  /** Render the draft stack without publishing it as a photo edit. */
+  async requestRetouch(
+    id: string,
+    revision: number,
+    token: string,
+    retouch: RetouchRenderRepair[],
+    signal: AbortSignal,
+  ): Promise<FullPreview> {
+    const options = await this.confirmedRetouchOptions(id, revision, signal)
+    // Retouch's matched review uses a display-referred SDR bitmap even on a RAW master.
+    const preview = await this.prepareFrozen(
+      id,
+      token,
+      { ...options, retouch },
+      'sdr',
+      undefined,
+      signal,
+      true,
+    )
+    try {
+      await this.confirmedRetouchOptions(id, revision, signal)
+      if (preview.format !== 'rgba8-srgb') throw new Error('Retouch requires an SDR preview.')
+      return preview
+    } catch (error) {
+      await this.release(token)
+      throw error
+    }
+  }
+
+  /** Pin the native oriented pre-detail working source and its canonical lens mapping. */
+  async acquireRetouchSource(
+    id: string,
+    revision: number,
+    token: string,
+    signal: AbortSignal,
+    retouch?: RetouchRenderRepair[],
+  ): Promise<WorkingAssetLease> {
+    const options = await this.confirmedRetouchOptions(id, revision, signal)
+    const sourceOptions = {
+      ...options,
+      retouch: retouch ?? options.retouch,
+      adjustments: neutralAdjustments,
+      crop: undefined,
+      noiseReduction: undefined,
+      detailSharpening: undefined,
+    }
+    let lease = await this.acquireWorkingAsset(id, sourceOptions, signal)
+    try {
+      if (!lease) {
+        await this.requestFrozen(
+          id,
+          token,
+          sourceOptions,
+          options.processing === 'hdr-v1' ? 'hdr' : 'sdr',
+          undefined,
+          signal,
+        )
+        try {
+          lease = await this.acquireWorkingAsset(id, sourceOptions, signal)
+        } finally {
+          await this.release(token)
+        }
+      }
+      await this.confirmedRetouchOptions(id, revision, signal)
+      if (!lease) throw new Error('The native Retouch source is unavailable.')
+      return {
+        ...lease,
+        asset: {
+          ...lease.asset,
+          maskGeometry: lease.asset.hdr?.maskGeometry ?? lease.asset.maskGeometry,
+        },
+      }
+    } catch (error) {
+      lease?.release()
       throw error
     }
   }
@@ -1299,6 +1411,7 @@ export class FullPreviews {
                 ? {
                     ...resolved,
                     crop: undefined,
+                    retouch: comparison ? undefined : resolved.retouch,
                     noiseReduction: unfiltered ? undefined : resolved.noiseReduction,
                     detailSharpening: unfiltered ? undefined : resolved.detailSharpening,
                     adjustments:
@@ -1376,6 +1489,8 @@ export class FullPreviews {
                 firstSurface.hdrRanges
               )
                 request.firstDecline = 'unsupported-first-surface-view'
+              else if (options.retouch?.length)
+                request.firstDecline = 'retouch-requires-complete-working-source'
               else if (options.metadata.mergeMaster || options.metadata.hdrJpeg)
                 request.firstDecline = 'unsupported-first-surface-source'
               else if (workingOnly) options.firstSurface = request.first
@@ -1427,6 +1542,7 @@ export class FullPreviews {
                         options.metadata.lensProfile.identity,
                         options.metadata.whiteBalance?.identity,
                         options.settings,
+                        ...retouchPixelIdentity(options.retouch),
                         adjustmentPixelKey(options.adjustments ?? neutralAdjustments),
                         options.processing === 'hdr-v1'
                           ? [HDR_ADJUSTMENT_VERSION, HDR_OUTPUT_VERSION]
@@ -1500,6 +1616,12 @@ export class FullPreviews {
                     rendererReservation,
                   }
                 }
+                if (options?.retouch?.length)
+                  options.retouchAdmission = await this.spatialAdmission(
+                    'detail',
+                    { rendererReservation },
+                    request.abort.signal,
+                  )
                 const dimensions = await this.processor.renderFull(
                   this.original(id)!,
                   temporary,
@@ -1599,6 +1721,12 @@ export class FullPreviews {
               try {
                 await this.prune(entry.byteLength * 5 + entry.placeholderBytes)
                 await mkdir(temporary)
+                if (options?.retouch?.length && !options.retouchAdmission)
+                  options.retouchAdmission = await this.spatialAdmission(
+                    'detail',
+                    { rendererReservation },
+                    request.abort.signal,
+                  )
                 const prepared = await this.processor.renderFull(
                   this.original(id)!,
                   temporary,
@@ -1697,7 +1825,9 @@ export class FullPreviews {
                 identityMaskGeometry(entry.width, entry.height),
               adjustments: options?.adjustments ?? entry.adjustments,
               workingSource: linearEntry ? this.workingRef(linearEntry) : undefined,
-              ...(linearEntry?.detailSource ? { requiresUnfilteredComparison: true as const } : {}),
+              ...(linearEntry?.detailSource || options?.retouch?.length
+                ? { requiresUnfilteredComparison: true as const }
+                : {}),
               sourceRef: linearEntry?.linear?.hdr
                 ? {
                     photoId: id,
@@ -1878,6 +2008,8 @@ export class FullPreviews {
           prepareLinear: true,
           workingOnly: hdrSource,
         }
+        if (baseOptions.retouch?.length)
+          baseOptions.retouchAdmission = await this.spatialAdmission('detail', flags, signal)
         let preparation: import('./preview-types').HdrRawPreparation | undefined
         if (
           hdrSource &&
@@ -2260,7 +2392,7 @@ export class FullPreviews {
       firstSurfaceDecline: request.firstDecline,
       adjustments: parameters,
       workingSource: this.workingRef(sourceEntry),
-      ...(sourceEntry.detailSource || textureActive
+      ...(sourceEntry.detailSource || textureActive || options.retouch?.length
         ? { requiresUnfilteredComparison: true as const }
         : {}),
       preparedMaskStack: entry.preparedMaskStack,

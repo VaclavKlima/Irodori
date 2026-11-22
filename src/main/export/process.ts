@@ -8,6 +8,7 @@ import type { ExportWorkerProgress } from '../../shared/export'
 import { acceptExportWorkerProgress, exportProgressOwner } from './progress'
 import { validateExportCropPolicy } from './crop-policy'
 import { validateExportDetailPolicy } from './detail-policy'
+import { validateRetouchExportPolicy } from './retouch-policy'
 import { validateExportResizePolicy } from './resize-policy'
 import { validateExportOutputSharpeningPolicy } from './output-sharpening-policy'
 
@@ -25,6 +26,7 @@ export class ExportProcess {
     job = structuredClone(job)
     validateExportCropPolicy(job)
     validateExportDetailPolicy(job)
+    validateRetouchExportPolicy(job)
     validateExportResizePolicy(job)
     validateExportOutputSharpeningPolicy(job)
     const started = performance.now()
@@ -43,6 +45,12 @@ export class ExportProcess {
             crop: undefined,
             noiseReduction: undefined,
             detailSharpening: undefined,
+            retouchAdmission: source.processing.retouch?.length
+              ? (job.detailAdmission ??
+                job.cropAdmission ??
+                job.outputSharpeningAdmission ??
+                job.resizeAdmission)
+              : undefined,
             workingOnly: true,
           })
         } finally {

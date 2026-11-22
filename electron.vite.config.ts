@@ -68,7 +68,9 @@ export default defineConfig(({ command }) => {
           input: {
             index: 'src/main/index.ts',
             'preview-worker': 'src/main/preview-worker.ts',
+            'retouch-crop-worker': 'src/main/retouch/crop-worker.ts',
             'agent-worker': 'src/main/agent/worker.ts',
+            'retouch-candidate-worker': 'src/main/retouch/candidate-worker.ts',
             'object-selection-worker': 'src/main/object-selection/worker.ts',
             'mask-edge-worker': 'src/main/mask-edges/worker.ts',
             'clipping-coverage-worker': 'src/main/clipping-coverage/worker.ts',

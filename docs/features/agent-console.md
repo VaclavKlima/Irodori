@@ -73,6 +73,13 @@ Cancel and resubmission. Navigation after capture cannot retarget the request.
 Every managed tool call must include the newly issued `requestId`; the endpoint
 checks its targets independently of model instructions.
 
+An explicit [Retouch request](retouch.md#console-retouch) lets the Console
+prepare a repair on the active Editor photograph, inspect the approved crop
+and guide, and use one isolated Codex generation job. The agent checks the
+current edit against the candidate at matching native-size SDR coordinates.
+Apply requires a current review token and a positive visual assessment, and
+enters the ordinary photo-wide Undo history.
+
 A shared allowlist exposes context, supported edits/analysis/history,
 copy/paste, [named presets](named-presets.md), previews, existing export authorization and owned task results or
 cancellation. Structural collection/merge management and unrelated task control

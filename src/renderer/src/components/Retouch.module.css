@@ -1,0 +1,128 @@
+.retouch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 11px;
+}
+.retouch h2 {
+  margin: 0;
+  padding-block: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.actions,
+.repair,
+.repairName {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.actions > button {
+  font-size: 11px;
+  padding-inline: 7px;
+}
+.actions > button[aria-pressed='true'] {
+  border-color: var(--accent);
+}
+.actions [aria-pressed] > span {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 2px;
+  border-radius: 50%;
+}
+.targetSwatch {
+  background: #f54d29;
+}
+.protectSwatch {
+  background: #3bd4ac;
+}
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.toggle input {
+  accent-color: var(--accent);
+}
+.note,
+.error {
+  margin: 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.error {
+  color: var(--error);
+}
+.field {
+  display: grid;
+  gap: 4px;
+}
+.field textarea,
+.repairName input {
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--text);
+  background: var(--canvas);
+  font: inherit;
+}
+.field textarea {
+  resize: vertical;
+}
+.context {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.context figure {
+  margin: 0;
+}
+.context img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: contain;
+  background: var(--canvas);
+  border: 1px solid var(--line-subtle);
+}
+.context figcaption {
+  margin-top: 3px;
+  color: var(--muted);
+}
+.repairs {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.repair {
+  min-height: 44px;
+  padding: 3px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius);
+}
+.refine,
+.repairName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.repair .refine {
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding-inline: 4px;
+  font-size: 11px;
+}
+.repairName {
+  flex-wrap: nowrap;
+}
+.repairName input {
+  flex: 1;
+}

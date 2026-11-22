@@ -14,6 +14,16 @@ import type { PhotoLibrary } from './library'
 import { AgentRequestGate } from './agent/request-gate'
 import type { EditorContextSnapshot } from '../shared/agent'
 import type { EditPatch } from '../shared/edits'
+import type { RetouchAlignmentGuide, RetouchCoverageSource, RetouchMode } from '../shared/retouch'
+import type { InspectionBounds } from '../shared/inspection'
+import type { MaskStroke } from '../shared/mask-brush'
+
+function retouchInputImage(label: 'context' | 'guide', image: string) {
+  const prefix = 'data:image/png;base64,'
+  if (!image.startsWith(prefix)) throw new Error('Invalid Retouch input image.')
+  const data = image.slice(prefix.length)
+  return { label, data, mimeType: 'image/png', byteLength: Buffer.from(data, 'base64').byteLength }
+}
 
 /** Private, authenticated transport for enumerated operations. The application owns SQLite. */
 export async function startEditorEndpoint(
@@ -45,6 +55,31 @@ export async function startEditorEndpoint(
     async (id) => (await library.getEdits(id)).revision,
     options.development ?? false,
   )
+  const describeInspectionDisplay = async <T extends { photoId: string; revision: number }>(
+    inspection: T,
+    signal: AbortSignal,
+  ) => {
+    if (!display) return inspection
+    const presentation = await library
+      .getPhotoPresentationContext({
+        photoId: inspection.photoId,
+        expectedRevision: inspection.revision,
+      })
+      .catch(() => undefined)
+    signal.throwIfAborted()
+    if (presentation?.frame.status !== 'presented' || presentation.frame.mode !== 'hdr')
+      return inspection
+    return {
+      ...inspection,
+      displayMismatch: {
+        frame: 'hdr',
+        delivered: 'sdr',
+        targetGeneration: presentation.workspaceTarget.targetGeneration,
+        notice:
+          'Irodori is displaying this photograph in HDR. The Console inspection image is SDR.',
+      },
+    }
+  }
   const server = createServer(async (request, response) => {
     response.setHeader('Content-Type', 'application/json')
     response.setHeader('Cache-Control', 'no-store')
@@ -246,8 +281,8 @@ export async function startEditorEndpoint(
                 // Canonical lens tables are renderer geometry, not model prompt context.
                 void geometry
                 result = context
-              } else
-                result =
+              } else {
+                const preview =
                   args.inspection === undefined
                     ? await library.agentPreviews.get(photoId, expectedRevision, signal)
                     : await library.agentPreviews.inspect(
@@ -256,6 +291,8 @@ export async function startEditorEndpoint(
                         args.inspection,
                         signal,
                       )
+                result = gate ? await describeInspectionDisplay(preview, signal) : preview
+              }
             } finally {
               response.removeListener('close', gone)
             }
@@ -268,8 +305,9 @@ export async function startEditorEndpoint(
                 lifetime.abort(new Error('Output preview client disconnected.'))
             }
             response.once('close', gone)
+            const signal = gate ? AbortSignal.any([gate.signal, lifetime.signal]) : lifetime.signal
             try {
-              result = await library.getOutputProofOverview(
+              const proof = await library.getOutputProofOverview(
                 {
                   preparationId,
                   photoId,
@@ -277,8 +315,9 @@ export async function startEditorEndpoint(
                   token: args.proofToken,
                   ...(args.inspection === undefined ? {} : { inspection: args.inspection }),
                 },
-                gate ? AbortSignal.any([gate.signal, lifetime.signal]) : lifetime.signal,
+                signal,
               )
+              result = gate ? await describeInspectionDisplay(proof, signal) : proof
             } finally {
               response.removeListener('close', gone)
             }
@@ -778,6 +817,155 @@ export async function startEditorEndpoint(
             await library.cancelObjectSelection(photoId)
             result = { cancelled: true }
             break
+          case 'irodori_propose_retouch': {
+            if (!gate || !library.retouch)
+              throw new Error('Retouch proposals require the managed Irodori Console.')
+            const { region, mode, prompt } = args as {
+              region: { x: number; y: number; width: number; height: number }
+              mode: import('../shared/retouch').RetouchMode
+              prompt: string
+            }
+            result = await library.retouch.propose(
+              {
+                photoId,
+                expectedRevision,
+                mode,
+                prompt,
+                target: { source: { ...region, kind: 'rectangle' }, strokes: [], featherPx: 0 },
+              },
+              gate.signal,
+            )
+            break
+          }
+          case 'irodori_prepare_retouch':
+          case 'irodori_generate_retouch':
+          case 'irodori_inspect_retouch':
+          case 'irodori_apply_retouch':
+          case 'irodori_discard_retouch': {
+            const retouch = library.retouch
+            if (!gate || !retouch)
+              throw new Error('Automated Retouch requires the managed Irodori Console.')
+            const scope = gate.signal
+            const lifetime = new AbortController()
+            const gone = () => {
+              if (!response.writableFinished)
+                lifetime.abort(new Error('The Retouch client disconnected.'))
+            }
+            const checkEditor = async () => {
+              const current = await options.capture?.()
+              if (current?.workspace !== 'editor' || current.activePhotoId !== photoId)
+                throw new Error('Keep the frozen photograph active in the Editor for Retouch.')
+              if (current.transient.retouch)
+                throw new Error('Finish or discard the manual Retouch draft first.')
+              scope.throwIfAborted()
+              lifetime.signal.throwIfAborted()
+            }
+            const { retouchId, reviewToken } = args as {
+              retouchId: string
+              reviewToken: string
+            }
+            response.once('close', gone)
+            try {
+              if (operation === 'irodori_prepare_retouch') {
+                await checkEditor()
+                const {
+                  target,
+                  protect,
+                  targetStrokes = [],
+                  protectStrokes = [],
+                  targetFeatherPx = 0,
+                  protectFeatherPx = 0,
+                  alignmentGuides,
+                  mode,
+                  prompt,
+                } = args as {
+                  target: RetouchCoverageSource
+                  protect?: RetouchCoverageSource
+                  targetStrokes?: MaskStroke[]
+                  protectStrokes?: MaskStroke[]
+                  targetFeatherPx?: number
+                  protectFeatherPx?: number
+                  alignmentGuides?: RetouchAlignmentGuide[]
+                  mode: RetouchMode
+                  prompt: string
+                }
+                const draft = await retouch.prepareForConsole(
+                  {
+                    photoId,
+                    expectedRevision,
+                    mode,
+                    prompt,
+                    ...(alignmentGuides === undefined ? {} : { alignmentGuides }),
+                    target: { source: target, strokes: targetStrokes, featherPx: targetFeatherPx },
+                    protect: {
+                      ...(protect === undefined ? {} : { source: protect }),
+                      strokes: protectStrokes,
+                      featherPx: protectFeatherPx,
+                    },
+                  },
+                  scope,
+                  lifetime.signal,
+                )
+                result = {
+                  id: draft.id,
+                  photoId,
+                  revision: expectedRevision,
+                  bounds: draft.bounds,
+                  providerSide: draft.providerSide,
+                  members: [
+                    retouchInputImage('context', draft.contextPng),
+                    retouchInputImage('guide', draft.guidePng),
+                  ],
+                }
+              } else if (operation === 'irodori_generate_retouch') {
+                // The request gate has verified the agent's positive selection assessment.
+                await checkEditor()
+                result = await retouch.generateForConsole(retouchId, true, scope, lifetime.signal)
+              } else if (operation === 'irodori_inspect_retouch') {
+                const { inspection, ...review } = await retouch.reviewForConsole(
+                  retouchId,
+                  scope,
+                  (repairs, bounds, signal) =>
+                    library.inspectRetouchDraft(
+                      photoId,
+                      expectedRevision,
+                      repairs,
+                      bounds,
+                      args.region as InspectionBounds | undefined,
+                      signal,
+                    ),
+                  lifetime.signal,
+                )
+                result = {
+                  retouchId,
+                  photoId,
+                  revision: expectedRevision,
+                  ...review,
+                  ...inspection,
+                }
+              } else if (operation === 'irodori_apply_retouch') {
+                // The request gate has verified the matching review and positive assessment.
+                await checkEditor()
+                result = {
+                  ...(await retouch.applyForConsole(
+                    retouchId,
+                    reviewToken,
+                    true,
+                    scope,
+                    lifetime.signal,
+                  )),
+                  maskContent: undefined,
+                  maskBases: undefined,
+                }
+              } else {
+                await retouch.discardForConsole(retouchId, scope)
+                result = { discarded: true }
+              }
+            } finally {
+              response.removeListener('close', gone)
+            }
+            break
+          }
           case 'irodori_get_mask_context': {
             if (allowOutsidePhoto !== undefined && typeof allowOutsidePhoto !== 'boolean')
               throw new Error('allowOutsidePhoto must be a boolean.')

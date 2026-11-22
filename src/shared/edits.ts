@@ -1,3 +1,4 @@
+import type { RetouchRepair } from './retouch'
 import { objectSelectionCapabilities } from './object-selection'
 import { validateMaskGeometry } from './mask-geometry'
 import {
@@ -76,6 +77,7 @@ export type EditFlushScope = { kind: 'all' } | { kind: 'photos'; photoIds: strin
 export interface EditSettings extends Omit<AdjustmentParameters, 'localMasks' | 'maskGeometry'> {
   version: typeof SETTINGS_VERSION
   maskStack: MaskDescriptor[]
+  retouch?: RetouchRepair[]
   curves: ToneCurves
   noiseReduction: NoiseReductionSettings
   detailSharpening: DetailSharpeningSettings

@@ -32,12 +32,15 @@ import {
   PanelsTopLeft,
   Layers,
   History,
+  WandSparkles,
 } from 'lucide-react'
 import { Presets } from './Presets'
 import { EditCheckpoints } from './EditCheckpoints'
 import type { EditCheckpointsController } from '../hooks/useEditCheckpoints'
 import { Masks } from './Masks'
 import type { MasksController } from '../hooks/useMasks'
+import type { RetouchController } from '../hooks/useRetouch'
+import { Retouch } from './Retouch'
 import { hasMaskedTexture } from '../../../shared/masked-texture'
 import type { EditingPreset, PresetWorkspace } from '../../../shared/presets'
 import { CropControls } from './CropControls'
@@ -75,11 +78,13 @@ export function Inspector({
   selectionCount,
   onApplyPreset,
   masks,
+  retouch,
   objectSelection,
   checkpoints,
 }: {
   checkpoints: EditCheckpointsController
   masks: MasksController
+  retouch: RetouchController
   objectSelection?: ObjectSelectionController
   group: InspectorGroup
   colorTab: ColorTab
@@ -134,7 +139,9 @@ export function Inspector({
     const next = { ...sections, [id]: !sections[id] }
     onSectionsChange(next)
   }
-  const title = (id: Exclude<InspectorGroup, 'info' | 'presets' | 'masks' | 'versions'>) => (
+  const title = (
+    id: Exclude<InspectorGroup, 'info' | 'presets' | 'masks' | 'retouch' | 'versions'>,
+  ) => (
     <div className={`${inspectorStyles.title} ${id === 'color' ? inspectorStyles.colorTitle : ''}`}>
       <h2>{id[0].toUpperCase() + id.slice(1)}</h2>
       <IconButton
@@ -174,6 +181,7 @@ export function Inspector({
             { id: 'light', label: 'Light', icon: Sun },
             { id: 'color', label: 'Color', icon: Palette },
             { id: 'masks', label: 'Masks', icon: Layers },
+            { id: 'retouch', label: 'Retouch', icon: WandSparkles },
             { id: 'detail', label: 'Detail', icon: ScanLine },
             { id: 'geometry', label: 'Geometry', icon: Crop },
             { id: 'presets', label: 'Presets', icon: PanelsTopLeft },
@@ -285,7 +293,24 @@ export function Inspector({
             </TabPanel>
           </TabPanel>
           <TabPanel id="masks" active={group === 'masks'}>
-            <Masks masks={masks} objectSelection={objectSelection} />
+            <Masks
+              masks={masks}
+              objectSelection={group === 'masks' ? objectSelection : undefined}
+              onRetouch={
+                retouch.status?.available &&
+                retouch.status.enabled &&
+                !retouch.session &&
+                !retouch.operation
+                  ? (id) => retouch.start({ kind: 'mask', id })
+                  : undefined
+              }
+            />
+          </TabPanel>
+          <TabPanel id="retouch" active={group === 'retouch'}>
+            <Retouch
+              retouch={retouch}
+              selection={group === 'retouch' ? objectSelection : undefined}
+            />
           </TabPanel>
           <TabPanel id="detail" active={group === 'detail'}>
             {title('detail')}

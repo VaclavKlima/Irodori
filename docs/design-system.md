@@ -129,6 +129,13 @@ Console arrangement and date/month/year browser.
   until explicit Create/Add/Replace; the overlay inspection selector stays locked
   during creation. Native 1100 × 700 Console-open and Sunflower checks pass; see
   [range acceptance and limits](features/mask-ranges.md).
+- **Retouch:** immediately follows Masks. Repair and Protect use distinct
+  photo-aligned overlays on the existing preview. The inspector shows the exact
+  crop and guide before Generate, then switches between the current edit and the
+  rendered candidate in the same Fit or 100% viewport. Saved repairs appear as
+  compact rows with refinement, visibility, rename, and remove actions. The
+  Retouch inspector scrolls independently of Photos and Console. See the
+  [Retouch prototype](features/retouch.md).
 - **Light:** Light title and reset; Tonal adjustments disclosure; implemented
   tonal controls; an expandable Curves section with labelled channel selectors,
   square signed-log graph, Standard/HDR/Fit points views, Input/Output fields,

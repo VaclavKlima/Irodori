@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readFile, rm, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
+import { retouchExportPolicy } from './retouch-policy'
 import { AGENT_PREVIEW_LIMIT } from '../../shared/agent'
 import { cropGeometry, identityCrop } from '../../shared/crop'
 import { exportGeometry } from '../../shared/export'
@@ -231,6 +232,7 @@ export class OutputProofs {
           preparationDirectory: join(directory, 'preparation'),
           workingAsset: frozenLease(working),
           primaryWorkingAsset: frozenLease(primary),
+          retouchPolicy: retouchExportPolicy(source, pipeline),
           cropPolicy: pipeline.crop,
           detailPolicy: pipeline.detail,
           texturePolicy: pipeline.texture,

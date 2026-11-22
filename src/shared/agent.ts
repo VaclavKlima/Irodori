@@ -18,7 +18,7 @@ export interface EditorContextSnapshot {
   workspace: WorkspaceMode
   activePhotoId: string | null
   selectedIds: string[]
-  transient: { crop: boolean; saving: boolean }
+  transient: { crop: boolean; saving: boolean; retouch?: true }
   inspection?: AgentInspectionRegion
 }
 export interface AgentPhotoTarget {

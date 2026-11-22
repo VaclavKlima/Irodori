@@ -229,3 +229,55 @@ The user selected GPU-only cleanup and remaining Goal 1 checks. Further
 denoising research is deferred while that work proceeds; strong-noise acceptance
 and the full accepted feature scope remain open. No further parameter point or
 replacement integration is selected by this decision.
+
+## Issue #41 — bounded wavelet trial
+
+[Issue #41](https://github.com/VaclavKlima/Irodori/issues/41) selected one
+edge-optimized à-trous wavelet trial after a preliminary RawNIND linear GPU probe
+missed the existing color-edge and fine-texture limits. The frozen wavelet recipe
+uses four native B3 scales, a 79-pixel tile halo, and independent BayesShrink
+thresholds in Irodori's signed luminance and opponent-color coordinates. It uses
+the published finest-band MAD and per-band moments, sampled deterministically over
+the whole prepared source. This adapts the paper's noise model to the working
+image. It provides no camera-specific calibration.
+[Hanika et al., sections 3.1–3.2](https://cg.ivd.kit.edu/publications/pubhanika/2011_atrous.pdf)
+
+The Apple M4 Pro Metal adapter completed the frozen 28-case Rec.2020 screen in
+0.19 seconds of measured invocation time. The existing independent evaluator
+reported 21 passes and seven failures. All 28 outputs match their input bytes,
+including all 27 active cases. Flat-field residual RMS stays at 100% of input
+against limits of 55% for luminance and 45% for chroma. The two strong isoluminant
+edges retain their entering leakage of 3.41% and 4.26% against the 3% limit. An
+exact repeat in a fresh GPU session reproduces the first edge result. The
+independent NR v1 comparator passes 21 cases with a different failure set and
+retains effective nominal flat-field cleanup.
+
+An independent scalar replay reproduces the cause. The frozen first-scale
+optimizer selects a zero range at every pixel of both nominal flat fixtures
+and at 18,459 of 18,496 pixels of the strong mixed-flat fixture. For each case
+the finest-band median magnitude is zero. The GPU receives nonzero coefficients
+on some fixtures but estimates zero sigma in all three channels across the
+screen. BayesShrink therefore uses zero thresholds. This result applies to the
+tested working-domain adaptation.
+
+The production preview worker replayed the two saved edits on the [pinned ISO
+3200 Sony RAW](https://github.com/VaclavKlima/Irodori/tree/96b566bb29df36317bf25a27d50f5bf4194cd344/assets/tests/images/raw/sony-zv-1a/night-city)
+at the recorded 5482 × 2741 crop. In the second pass, adjacent-pixel chroma
+variation fell in sky and river while coarser mottling persisted. At the same
+Luminance 38 and Color 60, the wavelet's full native working output and the
+subsequent sharpened SDR proof match the NR-off control byte for byte. All five
+frozen native crops match as well. The recipe took 1.22 seconds in the isolated
+diagnostic and owned 109,808,032 GPU buffer bytes. App responsiveness, export,
+full resource qualification and other-device behavior were outside the trial.
+
+**Decision:** Reject this frozen recipe and end the bounded trial. NR v1 stays
+active and the agreed version retirement and saved-edit reset remain conditional
+on an accepted replacement. Keep #41 open. A future candidate needs a justified
+noise model for the prepared source that separates fine noise from genuine
+edges and texture before integration.
+
+Local evidence includes the [frozen recipe and hashes](../../artifacts/issue-41-wavelet/candidate/FREEZE.sha256),
+[independent quality results](../../artifacts/issue-41-wavelet/screen/candidate-quality.json),
+[scalar diagnosis](../../artifacts/issue-41-wavelet/diagnosis/nominal-first-band.json),
+[production baseline replay](../../artifacts/issue-41-wavelet/photo/run-01/baseline-summary.md),
+and [candidate photo proof](../../artifacts/issue-41-wavelet/photo/run-01/candidate-summary.md).

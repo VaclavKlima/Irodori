@@ -58,6 +58,10 @@ export interface LensState {
   profile: LensProfile
 }
 export interface ProcessingOptions {
+  /** Creation-ordered enabled repairs, resolved only by the main process. */
+  retouch?: import('./retouch-render').RetouchRenderRepair[]
+  /** Current render admission, independent of the saved edit state. */
+  retouchAdmission?: import('./detail-resources').DetailAdmission
   /** Source-stage controls, separate from downstream point adjustments. */
   noiseReduction?: import('./spatial-detail').NoiseReductionSettings
   detailSharpening?: import('./spatial-detail').DetailSharpeningSettings

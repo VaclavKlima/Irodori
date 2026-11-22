@@ -30,9 +30,14 @@ interface RunningApplication {
   evidenceFile: string
 }
 
-export const test = base.extend<{ irodori: DesktopSession; hdrDisplay: boolean }>({
+export const test = base.extend<{
+  irodori: DesktopSession
+  hdrDisplay: boolean
+  profileSetup: { run(dir: string): Promise<void> } | null
+}>({
   hdrDisplay: [false, { option: true }],
-  irodori: async ({ hdrDisplay }, use, testInfo) => {
+  profileSetup: [null, { option: true }],
+  irodori: async ({ hdrDisplay, profileSetup }, use, testInfo) => {
     testInfo.skip(
       testUiMode() === 'background' && testInfo.tags.includes('@foreground'),
       testInfo.annotations.find((annotation) => annotation.type === 'requires-foreground')
@@ -140,6 +145,7 @@ export const test = base.extend<{ irodori: DesktopSession; hdrDisplay: boolean }
     }
 
     try {
+      await profileSetup?.run(userDataDir)
       const initial = await launch()
       await use({
         ...initial,

@@ -21,6 +21,7 @@ import {
 import { defaultExportOptions, EXPORT_RENDERING_VERSION } from '../../shared/export'
 import { cropGeometry, identityCrop } from '../../shared/crop'
 import type { CropAdmission } from '../../shared/crop-resources'
+import { retouchRenderVersion } from '../../shared/retouch-render'
 import { exportCropPolicy } from '../export/crop-policy'
 import { exportDetailPolicy } from '../export/detail-policy'
 import { exportTexturePolicy } from '../export/texture-policy'
@@ -259,6 +260,7 @@ export class AgentPhotoPreviews {
             cropPolicy: { ...exportCropPolicy },
             cropAdmission: admission,
             detailPolicy: { ...exportDetailPolicy },
+            retouchPolicy: retouchRenderVersion(renditionSource.processing.retouch),
             texturePolicy: { ...exportTexturePolicy },
             detailAdmission: admission,
             resizePolicy: { ...exportResizePolicy },
@@ -459,6 +461,7 @@ export class AgentPhotoPreviews {
               cropPolicy: { ...exportCropPolicy },
               cropAdmission: admission,
               detailPolicy: { ...exportDetailPolicy },
+              retouchPolicy: retouchRenderVersion(source.processing.retouch),
               texturePolicy: { ...exportTexturePolicy },
               detailAdmission: admission,
               resizePolicy: { ...exportResizePolicy },

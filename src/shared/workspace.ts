@@ -37,6 +37,7 @@ export const inspectorGroups = [
   'light',
   'color',
   'masks',
+  'retouch',
   'detail',
   'geometry',
   'presets',

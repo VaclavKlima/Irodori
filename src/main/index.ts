@@ -1,3 +1,4 @@
+import { CodexRetouchProvider } from './retouch/provider'
 import {
   app,
   BrowserWindow,
@@ -184,7 +185,8 @@ async function captureAgentContext(): Promise<EditorContextSnapshot> {
         !Array.isArray(value.selectedIds) ||
         value.selectedIds.length > 100000 ||
         value.selectedIds.some((id) => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) ||
-        typeof value.transient?.crop !== 'boolean'
+        typeof value.transient?.crop !== 'boolean' ||
+        (value.transient?.retouch !== undefined && value.transient.retouch !== true)
       )
         reject(new Error('Invalid editor context.'))
       else resolve(value)
@@ -374,6 +376,7 @@ function createWindow(): void {
     void library?.outputProofs?.disposeOwner('dialog').catch(() => undefined)
     void nativeCpu?.reset().catch((error: unknown) => console.warn('CPU preview cleanup:', error))
     library?.releaseForegroundActivities()
+    library?.retouch?.setPhoto(null)
     void library?.fullPreviews.release().catch(() => undefined)
   }
   window.webContents.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => {
@@ -751,6 +754,64 @@ app
       },
     })
     await agentSessions.open()
+    const retouchProvider = new CodexRetouchProvider(app.getPath('userData'), () =>
+      agentSessions?.retouchExecutable(),
+    )
+    const retouchQualified = process.platform === 'darwin' && process.arch === 'arm64'
+    if (retouchQualified) await retouchProvider.open()
+    await library.installRetouch(
+      retouchProvider,
+      retouchQualified,
+      (progress) => {
+        if (mainWindow && !mainWindow.isDestroyed())
+          mainWindow.webContents.send('retouch:progress', progress)
+      },
+      (proposal) => {
+        if (mainWindow && !mainWindow.isDestroyed())
+          mainWindow.webContents.send('retouch:proposal', proposal)
+      },
+    )
+    const retouchReply = async <T>(
+      event: Electron.IpcMainInvokeEvent,
+      action: () => T | Promise<T>,
+    ) => {
+      trusted(event)
+      try {
+        return { result: await action() }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    handleLibraryRequest('retouch:status', (event, photoId, revision) =>
+      retouchReply(event, () => library!.retouch!.status(photoId, revision)),
+    )
+    handleLibraryRequest('retouch:enable', (event, enabled) =>
+      retouchReply(event, () => library!.retouch!.setEnabled(enabled)),
+    )
+    handleLibraryRequest('retouch:photo', (event, photoId) =>
+      retouchReply(event, () => library!.retouch!.setPhoto(photoId)),
+    )
+    handleLibraryRequest('retouch:prepare', (event, request) =>
+      retouchReply(event, () => library!.retouch!.prepare(request)),
+    )
+    handleLibraryRequest('retouch:generate', (event, id) =>
+      retouchReply(event, () => library!.retouch!.generate(id)),
+    )
+    handleLibraryRequest('retouch:cancel', (event, id, scope) =>
+      retouchReply(event, () => library!.retouch!.cancel(id, scope)),
+    )
+    handleLibraryRequest('retouch:color-match', (event, id, enabled) =>
+      retouchReply(event, () => library!.retouch!.setColorMatch(id, enabled)),
+    )
+    handleLibraryRequest('retouch:preview', (event, id, token) =>
+      retouchReply(event, () => library!.retouch!.preview(id, token)),
+    )
+    handleLibraryRequest('retouch:apply', (event, id, token) =>
+      retouchReply(event, () => library!.retouch!.apply(id, token)),
+    )
+    handleLibraryRequest('retouch:update', (event, request) =>
+      retouchReply(event, () => library!.retouch!.update(request)),
+    )
     handleLibraryRequest('agent:state', (event) => {
       trusted(event)
       return agentSessions!.get()

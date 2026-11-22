@@ -18,7 +18,9 @@ import {
   validateDetailSharpening,
 } from '../../shared/spatial-detail'
 
-export const CATALOG_VERSION = 30
+import { validateRetouchStack } from '../../shared/retouch-validation'
+
+export const CATALOG_VERSION = 31
 
 /** Validate the entire library before startup permits any migration or recovery write. */
 export function supportsEditingSettings(
@@ -62,6 +64,7 @@ export function supportsEditingSettings(
           28: 18,
           29: 19,
           30: SETTINGS_VERSION,
+          31: SETTINGS_VERSION,
         } as Record<number, number>
       )[catalogVersion]
   )
@@ -73,6 +76,14 @@ export function supportsEditingSettings(
   )
     return false
   try {
+    if ('retouch' in settings) {
+      if (
+        settings.version !== SETTINGS_VERSION ||
+        (catalogVersion !== undefined && catalogVersion < 31)
+      )
+        return false
+      validateRetouchStack(settings.retouch)
+    }
     if ((settings.version as number) >= 12) validateToneCurves(settings.curves)
     if ((settings.version as number) >= 13) {
       if (!Array.isArray(settings.maskStack)) return false

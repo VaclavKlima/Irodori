@@ -1,3 +1,15 @@
+import { installRetouchSchema, RetouchAssets, type RetouchAsset } from './retouch/store'
+import { RetouchService } from './retouch/service'
+import { inspectConsoleRetouch } from './agent/retouch-inspection'
+import type { CodexRetouchProvider } from './retouch/provider'
+import { validateRetouchStack } from '../shared/retouch-validation'
+import type {
+  RetouchBounds,
+  RetouchProgress,
+  RetouchProposal,
+  RetouchRepair,
+} from '../shared/retouch'
+import type { RetouchRenderRepair } from '../shared/retouch-render'
 import { ObjectSelectionService, selectedMaskStack } from './object-selection/service'
 import { MaskEdgeService } from './mask-edges/service'
 import { MaskRangeService } from './mask-ranges/service'
@@ -149,7 +161,7 @@ import { readAgentPresentationContext } from './agent/presentation-context'
 import type { AgentPresentationRequest } from '../shared/agent-presentation'
 import type { MaskPreviewRequest } from '../shared/mask-preview'
 import { getEditingGuidance } from '../shared/agent-guidance'
-import { inspectionHdrCapability } from '../shared/inspection'
+import { inspectionHdrCapability, type InspectionBounds } from '../shared/inspection'
 import { OutputProofs } from './export/proofs'
 import type { ExportSource } from './export/types'
 import { ExportProcess } from './export/process'
@@ -275,6 +287,8 @@ export class PhotoLibrary {
   private activities = new ForegroundActivities(this.scheduler)
   private importSuppression = new Map<string, Set<string>>()
   readonly fullPreviews: FullPreviews
+  retouch?: RetouchService
+  private retouchAssets!: RetouchAssets
   readonly merges: MergeReviews
   editTransfers!: EditTransfers
   private presets!: Presets
@@ -535,7 +549,7 @@ export class PhotoLibrary {
       !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get()
     if (
       !fresh &&
-      ![17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, CATALOG_VERSION].includes(
+      ![17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, CATALOG_VERSION].includes(
         version.user_version,
       )
     )
@@ -616,6 +630,7 @@ export class PhotoLibrary {
           migrateEditingHistory(this.db)
         this.cameraRecognition.prepare()
       }
+      installRetouchSchema(this.db)
       new MaskContentStore(this.db).initialize()
       new EditApplicationReadStore(this.db).initialize()
       new PresetReadStore(this.db).initialize()
@@ -627,10 +642,7 @@ export class PhotoLibrary {
         const data = JSON.parse(row.data) as ProcessingOptions
         bootstrap.seedEdits(row.id, data, new Date().toISOString())
       }
-      if (
-        fresh ||
-        [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29].includes(version.user_version)
-      )
+      if (fresh || version.user_version < CATALOG_VERSION)
         this.db.exec(`PRAGMA user_version = ${CATALOG_VERSION}`)
       this.db.exec('COMMIT')
     } catch (error) {
@@ -641,6 +653,8 @@ export class PhotoLibrary {
     this.db.exec('PRAGMA query_only = ON;')
     this.catalog = this.createCatalogWriter(join(this.root, 'catalog.sqlite'))
     await this.catalog.open()
+    await rm(join(this.root, 'cache', 'retouch-render'), { recursive: true, force: true })
+    this.retouchAssets = new RetouchAssets(this.db, join(this.root, 'cache', 'retouch-render'))
     this.checkpointStore = new EditCheckpointReadStore(this.db)
     this.presets = new Presets(
       new PresetReadStore(this.db),
@@ -898,6 +912,11 @@ export class PhotoLibrary {
             hdr: data.metadata.mergeMaster.asset,
           }
         : undefined,
+      ...(edits.settings.retouch?.some((repair) => repair.enabled)
+        ? {
+            retouch: this.retouchAssets.references(id, edits.settings.retouch),
+          }
+        : {}),
       processing: edits.settings.processing,
       crop: edits.settings.crop,
       noiseReduction: edits.settings.noiseReduction,
@@ -931,6 +950,7 @@ export class PhotoLibrary {
     frozenRevision?: number,
   ): Promise<ExportSource> {
     const current = await this.processingOptions(id)
+    if (frozenSettings) await this.retouchAssets.ensure(id, frozenSettings.retouch)
     const processing = frozenSettings
       ? this.readProcessing(id, frozenSettings, frozenRevision)!
       : current
@@ -956,6 +976,17 @@ export class PhotoLibrary {
     }
   }
 
+  private async prepareProcessingAssets(
+    id: string,
+    options: ProcessingOptions,
+    signal: AbortSignal,
+  ) {
+    if (options.retouch?.length)
+      await this.retouchAssets.ensure(id, this.readEdits(id).settings.retouch)
+    signal.throwIfAborted()
+    return options
+  }
+
   private async processingOptions(
     id: string,
     signal = new AbortController().signal,
@@ -967,7 +998,7 @@ export class PhotoLibrary {
     // Cached catalog reads need no original-file access or foreground admission.
     const existing = this.readProcessing(id)
     const cached = this.reusableProcessing(id, existing)
-    if (cached) return cached
+    if (cached) return this.prepareProcessingAssets(id, cached, signal)
     return this.scheduler.run('interactive', () => this.loadProcessingOptions(id, signal), signal)
   }
   private async loadProcessingOptions(
@@ -979,12 +1010,12 @@ export class PhotoLibrary {
       throw new Error('This photo is unavailable.')
     const existing = this.readProcessing(id)
     const cached = this.reusableProcessing(id, existing)
-    if (cached) return cached
+    if (cached) return this.prepareProcessingAssets(id, cached, signal)
     const work = this.metadataTail.then(async () => {
       signal.throwIfAborted()
       const existing = this.readProcessing(id)
       const cached = this.reusableProcessing(id, existing)
-      if (cached) return cached
+      if (cached) return this.prepareProcessingAssets(id, cached, signal)
       const photo = this.find(id)
       if (!photo || this.closed) throw new Error('This photo is unavailable.')
       const path = join(
@@ -1014,7 +1045,7 @@ export class PhotoLibrary {
         })
         this.changed(undefined, true)
       }, signal)
-      return this.readProcessing(id)!
+      return this.prepareProcessingAssets(id, this.readProcessing(id)!, signal)
     })
     this.metadataTail = work.catch(() => undefined)
     return work
@@ -1466,12 +1497,22 @@ export class PhotoLibrary {
     maskChunks?: MaskStrokeChunk[],
     maskBases?: MaskBaseContent[],
     checkpointRestore?: EditCheckpointRevisionRequest,
+    retouchAsset?: RetouchAsset,
   ): Promise<EditState> {
     this.assertRecovered()
     const confirmed = await this.write({
       operation: 'edits.commit',
-      payload: { history, expectedRevision, application, maskChunks, maskBases, checkpointRestore },
+      payload: {
+        history,
+        expectedRevision,
+        application,
+        maskChunks,
+        maskBases,
+        checkpointRestore,
+        retouchAsset,
+      },
     })
+    this.retouch?.invalidate(confirmed.history.photoId)
     if (!this.closed) this.fullPreviews.settingsChanged(confirmed.history.photoId)
     if (!this.closed)
       this.emit({
@@ -1487,6 +1528,114 @@ export class PhotoLibrary {
           : undefined,
       })
     return this.editState(confirmed.history)
+  }
+
+  async installRetouch(
+    provider: Pick<CodexRetouchProvider, 'generate'>,
+    qualified: boolean,
+    progress: (event: RetouchProgress) => void,
+    announce: (event: RetouchProposal) => void,
+  ) {
+    const service = new RetouchService(
+      join(this.root, 'retouch'),
+      {
+        assets: this.retouchAssets,
+        edits: (id) => this.getEdits(id),
+        source: (id) => this.exportSource(id),
+        geometry: (id, revision) => this.getMaskContext(id, revision),
+        mask: (id, maskId, state) => {
+          const mask = this.resolvedMasks(id, state.settings.maskStack).find(
+            (item) => item.id === maskId,
+          )
+          if (!mask) throw new Error('The adjustment mask is unavailable.')
+          return mask
+        },
+        object: (id, revision, proposal) =>
+          this.objectSelections.copyForRetouch(id, revision, proposal),
+        coverage: (mask, context, signal) => this.maskEdges.prepareProposal(mask, context, signal),
+        acquire: (id, revision, token, signal, repairs) =>
+          this.fullPreviews.acquireRetouchSource(id, revision, token, signal, repairs),
+        preview: (id, revision, token, repairs, signal) =>
+          this.fullPreviews.requestRetouch(id, revision, token, repairs, signal),
+        release: (token) => this.fullPreviews.release(token),
+        commit: (id, revision, repairs, asset, signal) =>
+          this.commitRetouch(id, revision, repairs, asset, signal),
+      },
+      provider,
+      qualified,
+      progress,
+      announce,
+    )
+    await service.open()
+    this.retouch = service
+  }
+
+  async inspectRetouchDraft(
+    id: string,
+    revision: number,
+    repairs: RetouchRenderRepair[],
+    bounds: RetouchBounds,
+    region: InspectionBounds | undefined,
+    signal: AbortSignal,
+  ) {
+    const validate = async () => {
+      signal.throwIfAborted()
+      if ((await this.getEdits(id)).revision !== revision)
+        throw new Error('Retouch revision changed. Prepare the repair again.')
+      signal.throwIfAborted()
+    }
+    await validate()
+    const source = await this.exportSource(id)
+    if (source.processing.revision !== revision)
+      throw new Error('Retouch revision changed. Prepare the repair again.')
+    return inspectConsoleRetouch(
+      this.agentPreviews,
+      source,
+      repairs,
+      bounds,
+      region,
+      signal,
+      validate,
+    )
+  }
+
+  private commitRetouch(
+    id: string,
+    revision: number,
+    repairs: RetouchRepair[],
+    asset?: RetouchAsset,
+    signal?: AbortSignal,
+  ) {
+    validateRetouchStack(repairs)
+    return this.admission.run(() =>
+      this.scheduler.run(
+        'interactive',
+        () =>
+          this.scheduler.mutate(async () => {
+            signal?.throwIfAborted()
+            if (this.closed || !this.find(id)) throw new Error('This photograph is unavailable.')
+            const history = this.readEdits(id)
+            if (history.revision !== revision) throw new Error('Retouch revision changed.')
+            history.settings = { ...history.settings, retouch: repairs }
+            history.snapshots = history.snapshots.slice(0, history.cursor + 1)
+            history.snapshots.push({
+              settings: history.settings,
+              createdAt: new Date().toISOString(),
+            })
+            history.cursor++
+            return this.publishEdit(
+              history,
+              revision,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              asset,
+            )
+          }, signal),
+        signal,
+      ),
+    )
   }
 
   getEditCapabilities() {
@@ -2138,6 +2287,7 @@ export class PhotoLibrary {
     task.work = Promise.all(
       photos.flatMap((photo) => [
         this.editComparisons.remove(photo.id),
+        this.retouch?.beginRemoval(photo.id),
         this.objectSelections.beginRemoval(photo.id),
         this.maskPreviews.beginRemoval(photo.id),
         this.maskEdges.beginRemoval(photo.id),
@@ -2233,10 +2383,13 @@ export class PhotoLibrary {
           this.changed()
         }
       })
-      .finally(() => {
+      .finally(async () => {
         for (const photo of photos) {
           this.checkpointRemovals.delete(photo.id)
           this.objectSelections.endRemoval(photo.id)
+          this.retouch?.endRemoval(photo.id)
+          if (!this.find(photo.id))
+            await this.retouchAssets.removePhoto(photo.id).catch(() => undefined)
           this.maskPreviews.endRemoval(photo.id)
           this.maskEdges.endRemoval(photo.id)
           this.maskRanges.endRemoval(photo.id)
@@ -3898,6 +4051,7 @@ export class PhotoLibrary {
     if (this.notification) clearTimeout(this.notification)
     try {
       await closeServices([
+        () => this.retouch?.close(),
         () => this.editComparisons?.close(),
         () => this.maskPreviews?.close(),
         () => this.maskEdges?.close(),

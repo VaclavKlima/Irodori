@@ -39,6 +39,7 @@ import { isUncropped } from '../../shared/crop'
 import { resolveDetailSettings } from '../processing/detail-identity'
 import { outputSharpeningMode } from '../../shared/output-sharpening'
 import { hasMaskedTexture } from '../../shared/masked-texture'
+import { retouchExportPolicy, retouchExportPolicies } from './retouch-policy'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const active = (task: BackgroundTask) => task.status === 'running' || task.status === 'cancelling'
@@ -128,7 +129,10 @@ export class ExportJobs {
     this.preparations.set(id, {
       sources: structuredClone(sources),
       created: Date.now(),
-      pipeline: exportPipeline(),
+      pipeline: {
+        ...exportPipeline(),
+        ...retouchExportPolicies(sources),
+      },
     })
     const targets = sources.map((s) => ({
       photoId: s.photo.id,
@@ -357,6 +361,7 @@ export class ExportJobs {
                 }
                 sourceValidationMs += performance.now() - validationStarted
                 const detailActive = resolveDetailSettings(source.processing).active,
+                  retouchActive = Boolean(source.processing.retouch?.length),
                   textureActive = hasMaskedTexture(source.processing.adjustments ?? {}),
                   cropActive = source.processing.crop && !isUncropped(source.processing.crop),
                   resizeActive = manifest.options.size.mode !== 'original',
@@ -364,6 +369,7 @@ export class ExportJobs {
                   admission =
                     cropActive ||
                     detailActive ||
+                    retouchActive ||
                     textureActive ||
                     resizeActive ||
                     outputSharpeningActive
@@ -375,9 +381,11 @@ export class ExportJobs {
                               ? 'Detail'
                               : cropActive
                                 ? 'Crop'
-                                : outputSharpeningActive
-                                  ? 'Output sharpening'
-                                  : 'Resize',
+                                : retouchActive
+                                  ? 'Retouch'
+                                  : outputSharpeningActive
+                                    ? 'Output sharpening'
+                                    : 'Resize',
                         )
                       : undefined
                 signal.throwIfAborted()
@@ -394,12 +402,14 @@ export class ExportJobs {
                   attemptId: workerProgressIdentity.attemptId,
                 }
                 const renderJob: Parameters<ExportProcess['render']>[0] = {
+                  retouchPolicy: retouchExportPolicy(source, manifest.pipeline),
                   texturePolicy: manifest.pipeline.texture
                     ? { ...manifest.pipeline.texture }
                     : undefined,
                   cropPolicy: manifest.pipeline.crop ? { ...manifest.pipeline.crop } : undefined,
                   cropAdmission: cropActive ? admission : undefined,
-                  detailAdmission: detailActive || textureActive ? admission : undefined,
+                  detailAdmission:
+                    detailActive || textureActive || retouchActive ? admission : undefined,
                   resizeAdmission: resizeActive ? admission : undefined,
                   outputSharpeningAdmission: outputSharpeningActive ? admission : undefined,
                   outputSharpeningPolicy: manifest.pipeline.outputSharpening
@@ -551,7 +561,7 @@ export class ExportJobs {
   }
   private async requireImageAdmission(
     signal: AbortSignal,
-    stage: 'Crop' | 'Detail' | 'Resize' | 'Output sharpening' | 'Texture',
+    stage: 'Crop' | 'Detail' | 'Resize' | 'Output sharpening' | 'Texture' | 'Retouch',
   ) {
     if (!this.cropAdmission) throw new Error(`${stage} export resource admission is unavailable.`)
     return structuredClone(await this.cropAdmission(signal))

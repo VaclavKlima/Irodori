@@ -214,7 +214,7 @@ export function useEdits(photoId: string | undefined, enabled = true) {
     flushes.current.track(photo, work)
     return work
   }
-  const commitMaskChange = async (
+  const commitCoverageChange = async (
     write: (photoId: string, revision: number) => Promise<EditState>,
     expectedRevision?: number,
   ) => {
@@ -230,7 +230,7 @@ export function useEdits(photoId: string | undefined, enabled = true) {
     )
       return
     if (expectedRevision !== undefined && current.current.revision !== expectedRevision)
-      throw new Error('Edits changed. Retry the mask edit from the current photograph.')
+      throw new Error('Edits changed. Retry from the current photograph.')
     commits.current.invalidate()
     syncGestureCommit()
     busy.current = true
@@ -259,14 +259,14 @@ export function useEdits(photoId: string | undefined, enabled = true) {
     return work
   }
   const commitMasks = (operations: MaskOperation[], expectedRevision?: number) =>
-    commitMaskChange(
+    commitCoverageChange(
       (id, revision) => window.irodori.mutateMasks(id, revision, { operations }),
       expectedRevision,
     )
   const acceptObjectSelection = (
     proposal: import('../../../shared/object-selection').ObjectSelectionProposal,
   ) =>
-    commitMaskChange(
+    commitCoverageChange(
       (id, revision) =>
         window.irodori.acceptObjectSelection({
           proposalId: proposal.id,
@@ -480,6 +480,7 @@ export function useEdits(photoId: string | undefined, enabled = true) {
     commitPatch,
     commitMasks,
     acceptObjectSelection,
+    commitRetouch: commitCoverageChange,
     registerFlush,
     cancel,
     flush,

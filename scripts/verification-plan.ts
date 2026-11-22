@@ -17,6 +17,12 @@ interface Suite {
   explicitOnly?: boolean
 }
 const definitions: Suite[] = [
+  {
+    file: 'retouch-lifecycle',
+    group: 'electron',
+    scopes: ['adjustments', 'library', 'mcp'],
+    exclusive: true,
+  },
   { file: 'checkpoints-model', group: 'node', scopes: ['adjustments', 'library'] },
   { file: 'checkpoints-service', group: 'service', scopes: ['adjustments', 'library'] },
   { file: 'checkpoints-mcp', group: 'service', scopes: ['adjustments', 'mcp'] },
@@ -188,6 +194,13 @@ const definitions: Suite[] = [
   { file: 'refine-edge-metadata', group: 'node', scopes: [], explicitOnly: true },
   { file: 'masked-texture-prototype', group: 'node', scopes: [], explicitOnly: true },
   { file: 'masked-clarity-prototype', group: 'node', scopes: [], explicitOnly: true },
+  {
+    file: 'masked-dehaze-prototype',
+    group: 'raw-gpu',
+    scopes: [],
+    exclusive: true,
+    explicitOnly: true,
+  },
   { file: 'masked-texture-order-model', group: 'node', scopes: [], explicitOnly: true },
   { file: 'prepared-mask-stack', group: 'node', scopes: [], explicitOnly: true },
   {
@@ -340,6 +353,8 @@ const definitions: Suite[] = [
     explicitOnly: true,
   },
   { file: 'agent-policy', group: 'node', scopes: ['mcp'] },
+  { file: 'retouch-provider', group: 'node', scopes: ['mcp'] },
+  { file: 'retouch-color-match', group: 'node', scopes: ['adjustments', 'preview'] },
   { file: 'agent-guidance', group: 'node', scopes: ['mcp'] },
   { file: 'agent-quality-evaluation-model', group: 'node', scopes: ['mcp'] },
   { file: 'agent-presentation-context', group: 'node', scopes: ['mcp'] },
@@ -538,6 +553,17 @@ const definitions: Suite[] = [
   { file: 'detail-application-ui', group: 'electron', scopes: ['adjustments', 'preview', 'ui'] },
   { file: 'detail-export', group: 'raw-gpu', scopes: ['adjustments', 'library'] },
   { file: 'detail-export-gpu', group: 'raw-gpu', scopes: ['adjustments', 'library'] },
+  {
+    file: 'retouch-hdr-blend-gpu',
+    group: 'raw-gpu',
+    scopes: ['adjustments', 'preview'],
+    exclusive: true,
+  },
+  {
+    file: 'retouch-composite-gpu',
+    group: 'raw-gpu',
+    scopes: ['adjustments', 'preview', 'library'],
+  },
   { file: 'detail-export-cache', group: 'raw-gpu', scopes: ['adjustments', 'preview', 'library'] },
   { file: 'export-resources', group: 'node', scopes: ['adjustments', 'library'] },
   { file: 'export-resources-gpu', group: 'raw-gpu', scopes: ['adjustments', 'library'] },
@@ -930,6 +956,7 @@ const definitions: Suite[] = [
   { file: 'workspace', group: 'electron', scopes: ['ui'] },
   { file: 'inspector-reset', group: 'node', scopes: ['ui', 'adjustments'] },
   { file: 'inspector-navigation', group: 'electron', scopes: ['ui', 'adjustments'] },
+  { file: 'retouch-ui', group: 'electron', scopes: ['adjustments', 'ui'], exclusive: true },
   { file: 'sunflower-fidelity', group: 'electron', scopes: ['ui'], exclusive: true },
   { file: 'desktop-package', group: 'raw-gpu', scopes: [], exclusive: true },
   { file: 'desktop-integration', group: 'node', scopes: ['ui'] },

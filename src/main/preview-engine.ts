@@ -21,6 +21,8 @@ import { appliedCorrections, automaticLensSettings } from '../shared/lens'
 import { frameByteLength, PREPARED_PROOF_VERSION } from '../shared/preview-frame'
 import { imageStatistics } from '../shared/statistics'
 import { identityMaskGeometry } from '../shared/mask-geometry'
+import { retouchPixelIdentity } from '../shared/retouch-render'
+import { retouchSourceKind, retouchSourceRequirement } from './retouch/eligibility'
 import { prepareFirstSurfaceOrientationPipeline } from './gpu/hdr-first-surface'
 import { createPointGpu } from './gpu/point-renderer'
 import { RawGpuRenderer } from './gpu/raw-renderer'
@@ -40,6 +42,7 @@ import { LENS_RENDER_VERSION } from './processing/lens-correction'
 import { processingMetadata } from './processing/metadata'
 import { resolveWhiteBalance } from './processing/white-balance'
 import { renderPreparedMaskPreview } from './processing/prepared-mask-preview'
+import { composeRetouch, validateRetouchOpacity, validateRetouchRaster } from './processing/retouch'
 
 type ExtractEmbedded = (tool: ExifTool, path: string, output: string) => Promise<void>
 const extractEmbedded: ExtractEmbedded = async (tool, path, output) => {
@@ -397,6 +400,9 @@ export class PreviewEngine {
 
     if (options?.crop)
       throw new Error('Crop geometry requires a prepared preview variant before rendering.')
+    const repairs = options?.retouch
+    if (options && repairs?.length && !options.workingAsset && !retouchSourceKind(path, options))
+      throw new Error(retouchSourceRequirement)
     if (options?.metadata.hdrJpeg?.state === 'supported' && options.workingOnly)
       return renderHdrJpeg(path, output, options)
     if (rawDecoder(path) || options?.metadata.mergeMaster) {
@@ -420,15 +426,18 @@ export class PreviewEngine {
     }
     const started = performance.now()
     const timings: Record<string, number> = {}
+    const retouchIdentity = retouchPixelIdentity(repairs)
     const workingKey = JSON.stringify([
       path,
       options?.metadata.lensProfile.identity,
       options?.metadata.whiteBalance?.identity,
       options?.settings,
+      ...retouchIdentity,
     ])
     const adjustments = options?.adjustments ?? neutralAdjustments
     const retained = this.working?.key === workingKey ? this.working : undefined,
       selected = options?.workingAsset
+    if (repairs?.length && !retained) this.working = undefined
     let working: WorkingFrame | undefined,
       workingSha256: string | undefined,
       original = false
@@ -523,6 +532,7 @@ export class PreviewEngine {
 
     if (!frame && !rawDecoder(path)) {
       const dimensions = await input.metadata()
+      if (repairs?.length) validateRetouchRaster(dimensions)
       if (frameByteLength(dimensions.width, dimensions.height) * 4 > 512 * 1024 ** 2)
         throw new Error('This photo exceeds the floating-point preview memory limit.')
       const { data, info } = await input
@@ -536,6 +546,16 @@ export class PreviewEngine {
         width: info.width,
         height: info.height,
         transform: srgbTransform,
+      }
+      if (repairs?.length) {
+        if (dimensions.hasAlpha) validateRetouchOpacity(working.data)
+        onStage?.('gpu')
+        await composeRetouch(
+          working,
+          repairs,
+          options?.retouchAdmission,
+          new AbortController().signal,
+        )
       }
       original = true
       frame = {
@@ -611,6 +631,9 @@ export class PreviewEngine {
           Boolean,
         )
           ? `-${LENS_RENDER_VERSION}`
+          : '') +
+        (retouchIdentity.length
+          ? '-' + createHash('sha256').update(JSON.stringify(retouchIdentity)).digest('hex')
           : ''),
       settingsRevision: options?.revision ?? 0,
       appliedCorrections: options

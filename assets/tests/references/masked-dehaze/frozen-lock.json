@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "sha256": {
+    "assets/tests/references/masked-dehaze/protocol.json": "21b9986c692169924785f9bdc645d6df3cb2bccc6f79e435a00a0d3347e706b8",
+    "assets/tests/references/masked-dehaze/reference.json": "d87df748c62bce763ea4884f5b576d600ade34f1862a3ddb7b1b3b9a3795b60e",
+    "assets/tests/references/masked-dehaze/photo-cases.json": "315464aecab91f7e3f9e29a29281aa809c91f35d468b40c54d34c085409ec391",
+    "scripts/research/masked-dehaze/reference.py": "a45ea36a8df68e9d6bb8b527074cf9640970bf508f3959ff01f6672cd37b741a",
+    "package-lock.json": "79c7ba065f8b39ce6942ee4a603b6dc59d8780ac0cc4f36e5b80edb1868be8c1"
+  }
+}

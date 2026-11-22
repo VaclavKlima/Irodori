@@ -22,6 +22,7 @@ import {
 import type { HdrWorkingAsset } from '../../shared/hdr'
 import { encodeHdr, hdrAdjustmentMatrix } from '../../shared/hdr'
 import { frameByteLength } from '../../shared/preview-frame'
+import { validateRetouchExportPolicy } from './retouch-policy'
 import type { ManagedImageBytes } from '../../shared/resource-policy'
 import { cropFrameReader } from '../processing/crop-frame'
 import { prepareCropWorkingAsset } from '../processing/crop-preparation'
@@ -29,6 +30,11 @@ import { resolveDetailSettings } from '../processing/detail-identity'
 import { readRasterWorking } from '../processing/detail-preview'
 import { readHdrStrips } from '../processing/hdr-processing'
 import { spatialExecutionBackend } from '../processing/spatial-backend'
+import {
+  composeRetouch,
+  validateRetouchOpacity,
+  validateRetouchRaster,
+} from '../processing/retouch'
 import { openPreparedMaskReader } from '../processing/prepared-mask-reader'
 import { croppedWorkingIdentity, workingSourceIdentity } from '../working-assets'
 import { preparedPointAllocationBytes } from '../gpu/point-renderer'
@@ -104,6 +110,7 @@ export async function exportRenditions(
   const outputMode = outputSharpeningMode(job.options),
     outputSharpening = outputMode !== 'off',
     a = { ...(job.source.processing.adjustments ?? neutralAdjustments) },
+    repairs = job.source.processing.retouch,
     textureActive = hasMaskedTexture(a),
     detailControls = resolveDetailSettings(job.source.processing),
     cropSettings = structuredClone(job.source.processing.crop ?? identityCrop),
@@ -119,6 +126,9 @@ export async function exportRenditions(
     channels = job.hdr ? 6 : 3
   if (detailControls.active && !job.detailAdmission)
     throw new Error('Noise reduction/detail export requires a frozen resource admission.')
+  validateRetouchExportPolicy(job)
+  if (repairs?.length && !admission)
+    throw new Error('Retouch export requires a frozen resource admission.')
   if (admission) validateExportAdmission(admission)
   if (textureActive && !admission)
     throw new Error('Texture export requires frozen resource admission.')
@@ -158,15 +168,26 @@ export async function exportRenditions(
     const decoder = sharp(job.source.path, {
       limitInputPixels: (512 * 1024 ** 2) / 16,
     }).autoOrient()
-    if (admission) {
+    let checkOpacity = false
+    if (admission || repairs?.length) {
       const info = await decoder.metadata()
-      requireExportAllocation(exportInputMemoryPlan(info.width!, info.height!, admission))
+      if (repairs?.length) {
+        validateRetouchRaster(info)
+        checkOpacity = info.hasAlpha
+      }
+      if (admission)
+        requireExportAllocation(exportInputMemoryPlan(info.width!, info.height!, admission))
     }
-    return decoder
+    const decoded = await decoder
       .toColourspace('scrgb')
       .ensureAlpha()
       .raw({ depth: 'float' })
       .toBuffer({ resolveWithObject: true })
+    if (checkOpacity)
+      validateRetouchOpacity(
+        new Float32Array(decoded.data.buffer, decoded.data.byteOffset, decoded.data.byteLength / 4),
+      )
+    return decoded
   }
   const filteredPrimary = Boolean(cachedPrimary?.detailSource),
     input = needsPrimary && !filteredPrimary ? await readInput() : undefined
@@ -289,6 +310,13 @@ export async function exportRenditions(
   const detailDiagnostics: ExportDetailDiagnostics | undefined = detailControls.active
     ? { policy: { ...exportDetailPolicy } }
     : undefined
+  if (repairs?.length && base && !cachedPrimary)
+    await composeRetouch(
+      { width: sourceWidth, height: sourceHeight, data: base },
+      repairs,
+      admission,
+      new AbortController().signal,
+    )
   if (detailControls.active) {
     const admission = job.detailAdmission!,
       reserve = (otherBytes: number) => ({

@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "id": "masked-dehaze-fog-dogs-source-v1",
+  "source": {
+    "path": "assets/tests/images/raw/sony-zv-1a/fog-dogs/originals/DSC03280.ARW",
+    "sha256": "dead1a70a02909faf8458119fcc8f7067733b756978fd26921710e3008364605",
+    "bytes": 20743168,
+    "notice": "assets/tests/images/raw/sony-zv-1a/fog-dogs/README.md",
+    "noticeSha256": "dbfcf6c76022250f5ab8b5e3630fadbfa5384a11d5f4676e9ab058141b834f42",
+    "width": 5496,
+    "height": 3672,
+    "workingSha256": "736ecadfa1a978336f4857c4a1c8049415d5a403cc9c77bcad2658648f20461f",
+    "neutralSdrSha256": "ba851967f3d2a4711a825d7db65d60d55bcb846be1884d6896530d4746a2609a",
+    "neutralOverviewSha256": "af29132c5e1024cdff913051178926ce8325d131038bee8f863765153a030bfc"
+  },
+  "masks": {
+    "positive": {
+      "kind": "radial",
+      "center": {
+        "x": 0.1,
+        "y": 0.41
+      },
+      "radiusX": 0.18,
+      "radiusY": 0.325,
+      "rotation": 0,
+      "feather": 45
+    },
+    "negative": {
+      "kind": "radial",
+      "center": {
+        "x": 0.92,
+        "y": 0.78
+      },
+      "radiusX": 0.17,
+      "radiusY": 0.145,
+      "rotation": 0,
+      "feather": 45
+    }
+  },
+  "regions": [
+    {
+      "name": "fogged-branches",
+      "left": 330,
+      "top": 1480,
+      "width": 384,
+      "height": 384
+    },
+    {
+      "name": "smooth-fog",
+      "left": 350,
+      "top": 980,
+      "width": 384,
+      "height": 384
+    },
+    {
+      "name": "mask-transition",
+      "left": 1100,
+      "top": 1480,
+      "width": 448,
+      "height": 384
+    },
+    {
+      "name": "protected-fur",
+      "left": 1650,
+      "top": 1370,
+      "width": 400,
+      "height": 384
+    },
+    {
+      "name": "foreground-rock",
+      "left": 4890,
+      "top": 2725,
+      "width": 360,
+      "height": 270
+    },
+    {
+      "name": "rock-transition",
+      "left": 4625,
+      "top": 2315,
+      "width": 408,
+      "height": 330
+    }
+  ],
+  "variants": {
+    "contrast": [-50, -25, 25, 50],
+    "dehaze": [-100, -25, 25, 100]
+  },
+  "freezeBasis": "Positive variants use fogged left trees, feathering into open fog. Negative variants use unobscured lower-right rock, fading into the upper rock. All dogs should remain outside both radial masks. Coordinates selected from the neutral production SDR proof before any candidate or Contrast output. Native crops and neutral whole-frame overview use the same oriented no-lens, uncropped grid."
+}

@@ -13,7 +13,13 @@ import {
 import { Button } from './ui/Controls'
 import styles from './ObjectSelection.module.css'
 
-export function ObjectSelectionControls({ selection }: { selection: ObjectSelectionController }) {
+export function ObjectSelectionControls({
+  selection,
+  forRetouch = false,
+}: {
+  selection: ObjectSelectionController
+  forRetouch?: boolean
+}) {
   const acceptance = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
     if (selection.selection && selection.previewReady)
@@ -55,12 +61,16 @@ export function ObjectSelectionControls({ selection }: { selection: ObjectSelect
           ? selection.status === 'preparing'
             ? 'Preparing selection…'
             : selection.status === 'accepting'
-              ? 'Applying mask…'
+              ? forRetouch
+                ? 'Copying coverage…'
+                : 'Applying mask…'
               : 'Creating selection…'
           : selection.dirty
             ? 'Guides changed. Refine to update the proposal.'
             : selection.proposal
-              ? 'Review the coverage before using this mask. Paint/Erase can correct it afterward.'
+              ? forRetouch
+                ? 'Review this selection before adding it to the repair. Paint or Erase can refine it.'
+                : 'Review the coverage before using this mask. Paint/Erase can correct it afterward.'
               : selection.selection
                 ? 'Create an automatic selection, then review its coverage before using the mask.'
                 : 'Click the object or drag a box, then create a selection. The box guides selection; coverage can extend outside it.'}
@@ -101,7 +111,7 @@ export function ObjectSelectionControls({ selection }: { selection: ObjectSelect
             disabled={!selection.canAccept}
             onClick={() => void selection.accept()}
           >
-            Use mask
+            {forRetouch ? 'Use selection' : 'Use mask'}
           </Button>
         )}
         {selection.busy && selection.status !== 'accepting' && (

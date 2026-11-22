@@ -1,3 +1,4 @@
+import { publishRetouchAsset } from '../retouch/store'
 import { MaskContentStore } from '../mask-store'
 import { catalogTransaction } from './transaction'
 import type { DatabaseSync } from 'node:sqlite'
@@ -151,8 +152,15 @@ export class CatalogMutations {
         })
       }
       case 'edits.commit': {
-        const { history, expectedRevision, application, maskChunks, maskBases, checkpointRestore } =
-          command.payload
+        const {
+          history,
+          expectedRevision,
+          application,
+          maskChunks,
+          maskBases,
+          checkpointRestore,
+          retouchAsset,
+        } = command.payload
         if (
           !Number.isSafeInteger(expectedRevision) ||
           expectedRevision < 0 ||
@@ -204,9 +212,26 @@ export class CatalogMutations {
           ])
             if (!supportsEditingSettings(settings as unknown as Record<string, unknown>))
               throw new Error('Invalid confirmed edit settings.')
+          if (retouchAsset || history.settings.retouch?.length)
+            publishRetouchAsset(
+              this.db,
+              history.photoId,
+              history.settings.retouch ?? [],
+              retouchAsset,
+            )
           const geometryChanged = !sameCropFraming(previous.settings.crop, history.settings.crop)
           const sourceChanged =
-            spatialControlsKey(previous.settings) !== spatialControlsKey(history.settings)
+            spatialControlsKey(previous.settings) !== spatialControlsKey(history.settings) ||
+            JSON.stringify(
+              previous.settings.retouch
+                ?.filter((repair) => repair.enabled)
+                .map((repair) => repair.assetId) ?? [],
+            ) !==
+              JSON.stringify(
+                history.settings.retouch
+                  ?.filter((repair) => repair.enabled)
+                  .map((repair) => repair.assetId) ?? [],
+              )
           history.revision++
           history.canUndo = history.cursor > 0
           history.canRedo = history.cursor < history.snapshots.length - 1

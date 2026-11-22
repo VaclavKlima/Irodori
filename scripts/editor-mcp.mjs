@@ -1,7 +1,8 @@
-import { agentTools } from '../src/main/agent/policy.ts'
+import { agentRetouchTools, agentTools } from '../src/main/agent/policy.ts'
 import { maskBrushIdSchema, maskStrokeSchema } from '../src/shared/mask-brush.ts'
 import { presetGroupKeys } from '../src/shared/preset-controls.ts'
 import { presetIcons, presetColors } from '../src/shared/preset-appearance.ts'
+import { retouchLimits } from '../src/shared/retouch.ts'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
@@ -24,6 +25,43 @@ const schema = (properties, required = Object.keys(properties)) => ({
   required,
   additionalProperties: false,
 })
+const retouchId = { type: 'string', format: 'uuid' }
+const retouchRectangle = {
+  x: { type: 'number', minimum: 0, maximum: 1 },
+  y: { type: 'number', minimum: 0, maximum: 1 },
+  width: { type: 'number', exclusiveMinimum: 0, maximum: 1 },
+  height: { type: 'number', exclusiveMinimum: 0, maximum: 1 },
+}
+const retouchCoverage = {
+  oneOf: [
+    schema({ kind: { const: 'rectangle' }, ...retouchRectangle }),
+    schema({ kind: { enum: ['mask', 'object'] }, id: maskBrushIdSchema }),
+  ],
+}
+const retouchStrokes = {
+  type: 'array',
+  maxItems: retouchLimits.strokes,
+  items: maskStrokeSchema,
+  description:
+    'Ordered Paint and Erase corrections on draft coverage only. Use short strokes with mapped canonical points.',
+}
+const retouchFeatherPx = {
+  type: 'number',
+  minimum: 0,
+  maximum: retouchLimits.featherPx,
+  multipleOf: 0.5,
+  description: 'Feather the final draft coverage in canonical source pixels. Defaults to zero.',
+}
+const retouchGuidePoint = schema({ x: retouchRectangle.x, y: retouchRectangle.y })
+const retouchAlignmentGuides = {
+  type: 'array',
+  maxItems: retouchLimits.alignmentGuides,
+  items: schema({ from: retouchGuidePoint, to: retouchGuidePoint }),
+  description:
+    'Pair visible ends of each interrupted straight edge on opposite sides of the repair. Trace both edges of a stripe when both pairs are visible. Map the endpoints to normalized canonical coordinates using irodori_get_mask_context. Blue guide lines appear only inside replacement coverage.',
+}
+const retouchObservation = { type: 'string', minLength: 1, maxLength: 1000 }
+const retouchDraftTarget = { photoId, expectedRevision, retouchId }
 const inspection = schema(
   {
     region: schema({
@@ -719,6 +757,93 @@ let tools = [
     name: 'irodori_get_edit_history',
     description: 'Read ordered settings snapshots and history cursor.',
     inputSchema: schema({ photoId }),
+  },
+  {
+    name: 'irodori_propose_retouch',
+    description:
+      'Hand a Retouch Remove or Fill proposal to the Editor for manual control. Use a bounded rectangle in canonical normalized source coordinates from the mask context. The user reviews inputs, generates, and applies in the Editor.',
+    inputSchema: schema(
+      {
+        photoId,
+        expectedRevision,
+        region: schema(retouchRectangle),
+        mode: { enum: ['remove', 'fill'] },
+        prompt: { type: 'string', maxLength: 2000 },
+      },
+      ['photoId', 'expectedRevision', 'region', 'mode', 'prompt'],
+    ),
+  },
+  {
+    name: 'irodori_prepare_retouch',
+    description:
+      'Prepare a requested Retouch edit on the frozen active Editor photograph. Use Inspect region as a location hint. For a discrete object over texture or lines such as crosswalk stripes, use a tight object selection created by this request or a suitable mask. Use targetStrokes to fill missed parts or erase overreach. Keep visible stripe and curb segments outside replacement coverage. In a requested alignment test, use experimental alignmentGuides to connect corresponding visible ends across the repair. Use a rectangle for a rectangular defect or fill area, mapped via irodori_get_mask_context. Add Protect and optional protectStrokes for nearby details. Apply a small feather where needed and inspect both returned images. The guide uses red for replacement, green for Protect, and blue for alignment. Confirm coverage and check that any blue lines follow the visible edges before generating. Prepare changes only the draft.',
+    inputSchema: schema(
+      {
+        photoId,
+        expectedRevision,
+        target: retouchCoverage,
+        protect: retouchCoverage,
+        targetStrokes: retouchStrokes,
+        protectStrokes: retouchStrokes,
+        targetFeatherPx: retouchFeatherPx,
+        protectFeatherPx: retouchFeatherPx,
+        alignmentGuides: retouchAlignmentGuides,
+        mode: { enum: ['remove', 'fill'] },
+        prompt: { type: 'string', maxLength: 2000 },
+      },
+      ['photoId', 'expectedRevision', 'target', 'mode', 'prompt'],
+    ),
+  },
+  {
+    name: 'irodori_generate_retouch',
+    description:
+      'Generate once for an explicit user Retouch edit request. Submit only after inspecting the exact prepared context and guide. Confirm both coverage and protection and describe what the images show. The approved crop and guide use the signed-in account’s Codex allowance. After a ready result, inspect the candidate. Report failures without automatically generating again.',
+    inputSchema: schema({
+      ...retouchDraftTarget,
+      selectionReview: schema({
+        coversTarget: { const: true },
+        protectsSurroundings: { const: true },
+        observation: retouchObservation,
+      }),
+    }),
+  },
+  {
+    name: 'irodori_inspect_retouch',
+    description:
+      'Compare the current edit and the rendered candidate at matching 100% native coordinates in SDR. Start with the complete repair context. Optionally inspect a smaller overlapping output pixel rectangle for an edge. Verify the requested change, retained detail and protection, and the brightness, color and texture along each edge. For guided repairs, check that the reconstructed edges join the visible ends and preserve the line width and direction. Keep the latest reviewToken for Apply. Discard and report any unacceptable or uncertain result.',
+    inputSchema: schema(
+      {
+        ...retouchDraftTarget,
+        region: schema({
+          x: { type: 'integer', minimum: 0 },
+          y: { type: 'integer', minimum: 0 },
+          width: { type: 'integer', minimum: 1 },
+          height: { type: 'integer', minimum: 1 },
+        }),
+      },
+      Object.keys(retouchDraftTarget),
+    ),
+  },
+  {
+    name: 'irodori_apply_retouch',
+    description:
+      'Save one verified candidate as one Undo step after inspecting its matched comparison. Use the latest reviewToken and describe concrete image evidence for the requested change, edge blend and details kept. Use irodori_get_photo_preview at the confirmed revision to inspect the saved result in the same region. Report what was applied and any remaining visible issues.',
+    inputSchema: schema({
+      ...retouchDraftTarget,
+      reviewToken: retouchId,
+      candidateReview: schema({
+        matchesIntent: { const: true },
+        edgesBlend: { const: true },
+        protectsSurroundings: { const: true },
+        observation: retouchObservation,
+      }),
+    }),
+  },
+  {
+    name: 'irodori_discard_retouch',
+    description:
+      'Discard a prepared selection or candidate from this request without changing saved edits. Report any visible seam, incorrect selection, missing protected detail or other reason the candidate was discarded.',
+    inputSchema: schema(retouchDraftTarget),
   },
   {
     name: 'irodori_get_mask_context',
@@ -1486,7 +1611,21 @@ if (managed) {
         [...tool.inputSchema.required, 'requestId'],
       ),
     }))
+} else {
+  const restricted = new Set(agentRetouchTools)
+  tools = tools.filter((tool) => !restricted.has(tool.name))
 }
+const toolTimeouts = new Map([
+  ['irodori_request_merge_preview', 1800000],
+  ['irodori_prepare_retouch', 170000],
+  ['irodori_generate_retouch', 170000],
+  ['irodori_inspect_retouch', 170000],
+  ['irodori_apply_retouch', 170000],
+])
+const retouchPairLabels = new Map([
+  ['irodori_prepare_retouch', ['context', 'guide']],
+  ['irodori_inspect_retouch', ['current', 'candidate']],
+])
 const server = new Server(
   { name: 'irodori-editor', version: '1.0.0' },
   { capabilities: { tools: {} } },
@@ -1494,8 +1633,8 @@ const server = new Server(
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   try {
-    if (!tools.some((tool) => tool.name === request.params.name))
-      throw new Error('Unknown editor tool.')
+    const toolName = request.params.name
+    if (!tools.some((tool) => tool.name === toolName)) throw new Error('Unknown editor tool.')
     const connection = JSON.parse(
       managed
         ? process.env.IRODORI_AGENT_CONNECTION
@@ -1512,10 +1651,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const response = await fetch(`http://127.0.0.1:${connection.port}/editor`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${connection.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...request.params.arguments, operation: request.params.name }),
-      signal: AbortSignal.timeout(
-        request.params.name === 'irodori_request_merge_preview' ? 1800000 : 120000,
-      ),
+      body: JSON.stringify({ ...request.params.arguments, operation: toolName }),
+      signal: AbortSignal.timeout(toolTimeouts.get(toolName) ?? 120000),
       redirect: 'error',
     })
     const result = await response.json()
@@ -1526,7 +1663,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         structuredContent: result.failure,
       }
     if (!response.ok || result.error) throw new Error(result.error ?? 'Editor request failed.')
-    if (request.params.name === 'irodori_create_object_selection') {
+    if (toolName === 'irodori_create_object_selection') {
       const { data, ...metadata } = result.result
       if (
         typeof data !== 'string' ||
@@ -1543,19 +1680,27 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         structuredContent: metadata,
       }
     }
+    const retouchLabels = retouchPairLabels.get(toolName)
     if (
+      retouchLabels ||
       [
         'irodori_get_photo_preview',
         'irodori_get_output_proof',
         'irodori_get_mask_preview',
         'irodori_get_edit_comparison_preview',
-      ].includes(request.params.name)
+      ].includes(toolName)
     ) {
       if (Array.isArray(result.result.members)) {
         const { members, ...metadata } = result.result
         if (members.length < 1 || members.length > 2) throw new Error('Invalid inspection members.')
         if (
-          request.params.name === 'irodori_get_edit_comparison_preview' &&
+          retouchLabels &&
+          (members.length !== retouchLabels.length ||
+            members.some(({ label }, index) => label !== retouchLabels[index]))
+        )
+          throw new Error('A complete labelled Retouch image pair is required.')
+        if (
+          toolName === 'irodori_get_edit_comparison_preview' &&
           (members.length !== 2 || members[0].label !== 'a' || members[1].label !== 'b')
         )
           throw new Error('A complete labelled edit comparison is required.')
@@ -1571,10 +1716,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           )
             throw new Error('Invalid inspection image payload.')
           if (
-            request.params.name === 'irodori_get_mask_preview' &&
+            toolName === 'irodori_get_mask_preview' &&
             (member.mimeType !== 'image/png' || !['coverage', 'overlay'].includes(member.label))
           )
             throw new Error('Invalid mask inspection image.')
+          if (toolName === 'irodori_prepare_retouch' && member.mimeType !== 'image/png')
+            throw new Error('Invalid Retouch preparation image.')
           const bytes = Buffer.from(data, 'base64').byteLength
           if (bytes > 8 * 1024 * 1024 || bytes !== member.byteLength)
             throw new Error('Invalid inspection image length.')
@@ -1588,7 +1735,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (total > 16 * 1024 * 1024) throw new Error('Inspection pair exceeds 16 MiB.')
         return { content, structuredContent: { ...metadata, members: labelled } }
       }
-      if (request.params.name === 'irodori_get_mask_preview')
+      if (retouchLabels) throw new Error('Retouch inspection members are missing.')
+      if (toolName === 'irodori_get_mask_preview')
         throw new Error('Mask inspection members are missing.')
       const { data, ...metadata } = result.result
       if (

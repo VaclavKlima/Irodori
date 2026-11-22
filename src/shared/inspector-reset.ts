@@ -51,6 +51,7 @@ export function inspectorReset(
     case 'presets':
     case 'versions':
     case 'masks':
+    case 'retouch':
       return {}
   }
 }

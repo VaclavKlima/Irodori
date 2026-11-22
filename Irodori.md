@@ -45,7 +45,7 @@ native foreground visuals, physical HDR and other-device qualification remain
 pending. Exact HDR service analysis/clipping with active Texture retains its
 explicit availability limits.
 
-Indicated-object selection now has a [Mac implementation](docs/features/object-selection.md) with manually editable mask proposals. Additional automatic mask types, generative retouching and cloud synchronization belong to later releases.
+Indicated-object selection now has a [Mac implementation](docs/features/object-selection.md) with manually editable mask proposals. [Retouch](docs/features/retouch.md) adds an opt-in Apple Silicon prototype for removal and fill on opaque SDR JPEG and PNG and supported single Sony RAW photos. It uses Irodori's Codex sign-in and preserves applied patches in photo history and frozen export. Additional automatic mask types and cloud synchronization belong to later releases.
 
 The default [ACES 2 rendering pipeline](docs/display-rendering.md) preserves capture exposure and As Shot white balance, including night-scene darkness. Its fixed Rec.2020/D65 HDR content rendition uses nominal 1000-nit peak and 100-nit reference; monitor capability changes only presentation and diagnostics. SDR preview retains its direct rendition. It follows white balance and Light adjustments and stays separate from linear working assets. Measured Sony color/exposure calibration and physical screen luminance remain unverified.
 

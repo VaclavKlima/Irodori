@@ -16,6 +16,7 @@ import {
   type EditCheckpointRevisionRequest,
   type RenameEditCheckpointRequest,
 } from '../shared/edit-checkpoints'
+import { validateRetouchAssetReferences } from './retouch/store'
 import { MaskContentStore } from './mask-store'
 import { migrateEditingSettings, supportsEditingSettings } from './catalog/editing-migration'
 import { SETTINGS_VERSION } from '../shared/edits'
@@ -73,6 +74,7 @@ export class EditCheckpointReadStore {
         )
         validateCheckpointSettings(settings)
         new MaskContentStore(this.db).content(checkpoint.photoId, settings.maskStack)
+        validateRetouchAssetReferences(this.db, checkpoint.photoId, settings.retouch)
       }
     } catch (cause) {
       throw new Error(
@@ -218,6 +220,7 @@ export class EditCheckpointMutations extends EditCheckpointReadStore {
     if (checkpoint.revision !== 1) throw new Error('A new checkpoint must start at revision 1.')
     this.unique(checkpoint.photoId, checkpoint.name)
     new MaskContentStore(this.db).content(checkpoint.photoId, checkpoint.settings.maskStack)
+    validateRetouchAssetReferences(this.db, checkpoint.photoId, checkpoint.settings.retouch)
     this.db
       .prepare('INSERT INTO edit_checkpoints VALUES (?, ?, ?, ?, ?)')
       .run(

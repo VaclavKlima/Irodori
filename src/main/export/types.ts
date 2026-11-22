@@ -45,6 +45,8 @@ export interface ExportManifest {
   rendering: string
   codec: string
   pipeline: {
+    retouch?: string
+    hdrRetouch?: string
     display: string
     hdrContent: string
     adjustments: string
@@ -124,6 +126,7 @@ export interface ExportRenderResult {
   diagnostics?: ExportDiagnostics
 }
 export interface ExportRenderJob {
+  retouchPolicy?: string
   texturePolicy?: ExportTexturePolicy
   primaryPreparedMaskStack?: import('../processing/prepared-mask-stack').PreparedMaskStackRequest
   /** Internal SDR-only consumed-stage input; never a renderer-supplied path or persisted edit. */

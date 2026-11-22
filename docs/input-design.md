@@ -67,6 +67,11 @@ blocks photo authoring and Undo/Redo, while confirmed edits remain flushable for
 Console request capture, restart and quit. Crop and other unfinished editing
 tools retain their stronger flush guards.
 
+Retouch shares the preview brush owner with Masks. When Paint or Erase is active,
+arrow keys move the brush and Shift moves it farther. Space starts or finishes a
+stroke and Escape cancels the unfinished stroke. The Current edit and Candidate
+buttons retain the same zoom and pan and work with normal keyboard activation.
+
 ## Dropdowns and native picker stability
 
 Use standard HTML `<select>` elements for ordinary single-choice dropdowns. These

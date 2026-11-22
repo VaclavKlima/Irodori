@@ -8,6 +8,7 @@ import { colorIntensityGlslFor, colorIntensityWgsl } from './color-intensity'
 import { maskColorBalanceGain, maskColorBalanceMatrices, MASK_COLOR_VERSION } from './mask-color'
 import { identityMatrix } from './white-balance'
 import { identityMaskGeometry, validateMaskGeometry } from './mask-geometry'
+import { maskCanonicalLensWgsl } from './mask-geometry-wgsl'
 import {
   maskCapabilities,
   maskBaseReference,
@@ -558,25 +559,12 @@ ${colorShader('wgsl', 'rec2020', power)}
 fn localMaskFinite(rgb:vec3f)->bool {
  return all((bitcast<vec3u>(rgb)&vec3u(0x7f800000u))!=vec3u(0x7f800000u));
 }
+fn maskDistortionAt(index:u32)->f32 { return maskData[u32(maskData[5].x)+index].x; }
+${maskCanonicalLensWgsl}
 fn maskCanonical(pixel:vec2f)->vec2f {
- let base=maskData[1]; let crop=maskData[3]; let tail=maskData[4]; let corrected=maskData[2];
- var p=vec2f(dot(crop.xy,pixel),dot(crop.zw,pixel))+tail.xy;
- let flip=u32(base.z);
- if((flip&4u)!=0u){p=p.yx;}
- if((flip&1u)!=0u){p.x=corrected.x-p.x;}
- if((flip&2u)!=0u){p.y=corrected.y-p.y;}
- if(base.w!=0.){
-  let center=(base.xy-1.)*.5; let q=p-.5+corrected.zw-center;
-  let radius=length(center); var position=0.;
-  if(radius>0.){position=clamp(length(q)/radius*4095.,0.,4095.);}
-  let index=min(4094u,u32(position)); let offset=u32(maskData[5].x);
-  let factor=mix(maskData[offset+index].x,maskData[offset+index+1u].x,position-f32(index));
-  p=center+q*factor+.5;
- }
- if((flip&1u)!=0u){p.x=base.x-p.x;}
- if((flip&2u)!=0u){p.y=base.y-p.y;}
- if((flip&4u)!=0u){p=p.yx;}
- return p/maskData[0].yz;
+ let base=maskData[1]; let crop=maskData[3]; let tail=maskData[4];
+ let p=vec2f(dot(crop.xy,pixel),dot(crop.zw,pixel))+tail.xy;
+ return maskCanonicalLens(p,base.xy,maskData[2],u32(base.z),base.w!=0.)/maskData[0].yz;
 }
 fn maskGradientCoverage(index:u32,point:vec2f)->f32 {
  let offset=6u+index*${MASK_DESCRIPTOR_VEC4S}u;let shape=maskData[offset+9u];let extent=maskData[offset+10u];

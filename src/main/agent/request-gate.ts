@@ -1,7 +1,31 @@
 import { randomUUID } from 'node:crypto'
 import { COLLECTION_CHUNK_SIZE } from '../../shared/contracts'
 import type { EditorContext, EditorContextSnapshot } from '../../shared/agent'
-import { agentTools } from './policy'
+import { retouchUuid } from '../../shared/retouch'
+import { agentRetouchTools, agentTools } from './policy'
+
+type RetouchTool = (typeof agentRetouchTools)[number]
+const retouchTools: ReadonlySet<string> = new Set(agentRetouchTools)
+const isRetouchTool = (operation: string): operation is RetouchTool => retouchTools.has(operation)
+
+interface AgentRetouchDraft {
+  id: string
+  revision: number
+  ready: boolean
+  reviewedFullContext: boolean
+  reviewToken?: string
+}
+
+function verifiedRetouchReview(value: unknown, ...checks: string[]) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const review = value as Record<string, unknown>
+  return (
+    checks.every((check) => review[check] === true) &&
+    typeof review.observation === 'string' &&
+    review.observation.trim().length > 0 &&
+    review.observation.length <= 1000
+  )
+}
 
 interface Revision {
   revision: number
@@ -16,6 +40,9 @@ interface FrozenRequest {
   preparations: Map<string, 'export' | 'paste' | 'preset'>
   selectionProposals: Set<string>
   comparisons: Map<string, string>
+  retouch?: AgentRetouchDraft
+  retouchWorking: boolean
+  retouchAttempted: boolean
 }
 
 /** Transport-side ownership is independent of model instructions and hook tool denial. */
@@ -78,6 +105,8 @@ export class AgentRequestGate {
       preparations: new Map(),
       selectionProposals: new Set(),
       comparisons: new Map(),
+      retouchWorking: false,
+      retouchAttempted: false,
     }
     return this.context()
   }
@@ -202,7 +231,9 @@ export class AgentRequestGate {
       !request.selectionProposals.has(String(args.proposalId))
     )
       throw new Error('This selection proposal does not belong to the current request.')
-    const result = await execute()
+    const result = isRetouchTool(operation)
+      ? await this.performRetouch(request, operation, args, execute)
+      : await execute()
     if (result && typeof result === 'object') {
       const value = result as { id?: string; taskId?: string; photoId?: string; revision?: number }
       if (
@@ -245,6 +276,93 @@ export class AgentRequestGate {
     }
     return result
   }
+
+  private async performRetouch<T>(
+    request: FrozenRequest,
+    operation: RetouchTool,
+    args: Record<string, unknown>,
+    execute: () => Promise<T>,
+  ): Promise<T> {
+    if (
+      request.context.workspace !== 'editor' ||
+      typeof args.photoId !== 'string' ||
+      args.photoId !== request.context.activePhotoId ||
+      typeof args.expectedRevision !== 'number' ||
+      args.expectedRevision !== request.targets.get(args.photoId)?.revision
+    )
+      throw new Error('Retouch requires the frozen active Editor photograph and revision.')
+    if (request.retouchWorking) throw new Error('Wait for the current Retouch operation to finish.')
+    const draft = request.retouch
+    if (operation === 'irodori_prepare_retouch') {
+      if (request.context.transient.retouch)
+        throw new Error('Finish or discard the manual Retouch draft and submit a new request.')
+      if (request.retouchAttempted)
+        throw new Error('This request already used its Retouch generation attempt.')
+      for (const value of [args.target, args.protect]) {
+        const source = value as { kind?: string; id?: string } | undefined
+        if (source?.kind === 'object' && !request.selectionProposals.has(String(source.id)))
+          throw new Error('This object selection does not belong to the current request.')
+      }
+    } else {
+      if (!draft || args.retouchId !== draft.id || args.expectedRevision !== draft.revision)
+        throw new Error('This Retouch draft does not belong to the current request and revision.')
+      if (operation === 'irodori_generate_retouch') {
+        if (request.retouchAttempted)
+          throw new Error('This request already used its Retouch generation attempt.')
+        if (!verifiedRetouchReview(args.selectionReview, 'coversTarget', 'protectsSurroundings'))
+          throw new Error('Review the Retouch context and coverage guide before generating.')
+        request.retouchAttempted = true
+      } else if (operation !== 'irodori_discard_retouch') {
+        if (!draft.ready) throw new Error('Generate a Retouch candidate before inspecting it.')
+        if (operation === 'irodori_inspect_retouch') draft.reviewToken = undefined
+        else if (
+          !draft.reviewedFullContext ||
+          !draft.reviewToken ||
+          args.reviewToken !== draft.reviewToken ||
+          !verifiedRetouchReview(
+            args.candidateReview,
+            'matchesIntent',
+            'edgesBlend',
+            'protectsSurroundings',
+          )
+        )
+          throw new Error('Verify the full rendered Retouch candidate before applying it.')
+      }
+    }
+
+    request.retouchWorking = true
+    try {
+      const result = await execute()
+      const receipt = result as { id?: string; phase?: string; reviewToken?: string }
+      if (operation === 'irodori_apply_retouch' || operation === 'irodori_discard_retouch') {
+        request.retouch = undefined
+        return result
+      }
+      if (!this.accepting || this.current !== request)
+        throw new Error('The Retouch request ended before the result was ready.')
+      if (operation === 'irodori_prepare_retouch') {
+        if (typeof receipt?.id !== 'string' || !retouchUuid.test(receipt.id))
+          throw new Error('Retouch did not return a valid draft.')
+        request.retouch = {
+          id: receipt.id,
+          revision: args.expectedRevision,
+          ready: false,
+          reviewedFullContext: false,
+        }
+      } else if (draft && operation === 'irodori_generate_retouch') {
+        draft.ready = receipt?.phase === 'ready'
+      } else if (draft && operation === 'irodori_inspect_retouch') {
+        if (typeof receipt?.reviewToken !== 'string' || !retouchUuid.test(receipt.reviewToken))
+          throw new Error('Retouch did not return a valid review receipt.')
+        draft.reviewedFullContext ||= args.region === undefined
+        draft.reviewToken = receipt.reviewToken
+      }
+      return result
+    } finally {
+      request.retouchWorking = false
+    }
+  }
+
   end(sessionId?: unknown, turnId?: unknown) {
     if (
       sessionId !== undefined &&

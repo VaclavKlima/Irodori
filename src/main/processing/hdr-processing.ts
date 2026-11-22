@@ -50,6 +50,7 @@ import type { LinearFrame, RawSession } from './contracts'
 import { rawDecoder } from './decoders'
 import { correctionPlan } from './lens-correction'
 import { writeHdrStrip } from './write-hdr-strip'
+import { composeRetouch } from './retouch'
 import type { MaskGeometry } from '../../shared/mask-geometry'
 import { hasLocalMasks } from '../../shared/masks-gpu'
 
@@ -268,7 +269,7 @@ async function prepare(
           gpuPlan.width * gpuPlan.height * 16 +
           Math.ceil((gpuPlan.width * 16) / 256) * 256 * 64
         let firstConsumer: FirstSurfaceConsumer | undefined
-        if (options.firstSurface && onFirstSurface) {
+        if (options.firstSurface && onFirstSurface && !options.retouch?.length) {
           const preparation = options.firstSurface
           const signal = new AbortController().signal
           firstConsumer = {
@@ -418,6 +419,14 @@ async function prepare(
   const byteLength = frameByteLength(width, height) * 4
   if (byteLength > 512 * 1024 ** 2 || frame.data.byteLength + width * 64 * 16 > 384 * 1024 ** 2)
     throw new Error('This photo exceeds the HDR processing memory limit.')
+  if (options.retouch?.length)
+    await composeRetouch(
+      { data: frame.data, width, height, maskGeometry },
+      options.retouch,
+      options.retouchAdmission,
+      new AbortController().signal,
+      'scene-linear-rec2020',
+    )
   const asset: HdrWorkingAsset = {
     maskGeometry,
     kind: 'hdr-working-v1',
@@ -616,7 +625,7 @@ export async function renderHdr(
     adjustments,
     settingsRevision: options.revision,
     appliedCorrections: prepared?.applied,
-    renderId: `${sourceVersion}-${HDR_ADJUSTMENT_VERSION}-${HDR_OUTPUT_VERSION}-${adjustmentPixelKey(adjustments)}`,
+    renderId: `${sourceVersion}-${HDR_ADJUSTMENT_VERSION}-${HDR_OUTPUT_VERSION}-${adjustmentPixelKey(adjustments)}${options.retouch?.length ? `-${asset.sha256}` : ''}`,
     diagnostics: {
       clock: 'worker-performance',
       backend: prepared?.backend ?? 'cpu',

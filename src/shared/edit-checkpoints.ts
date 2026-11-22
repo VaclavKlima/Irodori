@@ -1,3 +1,4 @@
+import { validateRetouchStack } from './retouch-validation'
 import { initialSettings, SETTINGS_VERSION, validatePatch, type EditSettings } from './edits'
 import { correctionKinds } from './lens'
 import { validateMaskStack } from './masks'
@@ -107,16 +108,19 @@ export const editCheckpointNameKey = (name: string) => name.normalize('NFKC').to
 /** Checkpoints preserve complete authored settings, including immutable mask references. */
 export function validateCheckpointSettings(value: unknown): asserts value is EditSettings {
   if (
-    !exactCheckpointFields(value, Object.keys(initialSettings())) ||
+    !exactCheckpointFields(value, Object.keys(initialSettings()), ['retouch']) ||
     value.version !== SETTINGS_VERSION ||
     !['hdr-v1', 'display-referred-v1'].includes(String(value.processing))
   )
     throw new Error('This checkpoint settings format is unsupported.')
   const patch = Object.fromEntries(
-    Object.entries(value).filter(([key]) => !['version', 'processing', 'maskStack'].includes(key)),
+    Object.entries(value).filter(
+      ([key]) => !['version', 'processing', 'maskStack', 'retouch'].includes(key),
+    ),
   )
   validatePatch(patch)
   validateMaskStack(value.maskStack)
+  if ('retouch' in value) validateRetouchStack(value.retouch)
   validateToneCurves(value.curves)
   validateColorMixer(value.colorMixer)
   validateColorGrading(value.colorGrading)

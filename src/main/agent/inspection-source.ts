@@ -14,6 +14,7 @@ import type { ExportSource } from '../export/types'
 
 export function neutralInspectionSource(source: ExportSource): ExportSource {
   const neutral = structuredClone(source)
+  delete neutral.processing.retouch
   neutral.processing.adjustments = structuredClone(neutralAdjustments)
   neutral.processing.noiseReduction = { ...neutralNoiseReduction }
   neutral.processing.detailSharpening = { ...neutralDetailSharpening }
@@ -88,8 +89,9 @@ export async function prepareInspectionContext(
   const { PreviewProcess } = await import('../preview-process')
   const decoder = new PreviewProcess()
   try {
+    const neutral = neutralInspectionSource(source)
     const frame = await decoder.renderFull(source.path, directory, signal, {
-      ...neutralInspectionSource(source).processing,
+      ...neutral.processing,
       crop: undefined,
       noiseReduction: undefined,
       detailSharpening: undefined,
@@ -111,7 +113,10 @@ export async function prepareInspectionContext(
         maskGeometry: frame.linear?.maskGeometry ?? frame.linear?.hdr?.maskGeometry,
       }),
       working: asset
-        ? { asset, identity: workingSourceIdentity(source.photo.id, source.processing, source.hdr) }
+        ? {
+            asset,
+            identity: workingSourceIdentity(source.photo.id, neutral.processing, source.hdr),
+          }
         : undefined,
     }
   } finally {

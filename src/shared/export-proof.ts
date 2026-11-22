@@ -18,6 +18,8 @@ export interface OutputProofRequest {
   inspection?: InspectionOptions
 }
 export interface OutputProofPipeline {
+  retouch?: string
+  hdrRetouch?: string
   texture?: { stage: string; algorithm: string }
   rendering: string
   codec: string

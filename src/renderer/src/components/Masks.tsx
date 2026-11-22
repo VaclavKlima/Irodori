@@ -63,7 +63,7 @@ const colorControls: readonly { key: keyof MaskColor; label: string }[] = [
   { key: 'tint', label: 'Tint' },
   { key: 'saturation', label: 'Saturation' },
 ]
-type MaskAction = 'rename' | 'duplicate' | 'invert' | 'up' | 'down' | 'delete'
+type MaskAction = 'rename' | 'duplicate' | 'retouch' | 'invert' | 'up' | 'down' | 'delete'
 type OpenMenu = {
   kind: 'create' | 'mask'
   photoId: string | undefined
@@ -118,9 +118,11 @@ function MaskName({
 export function Masks({
   masks: providedMasks,
   objectSelection,
+  onRetouch,
 }: {
   masks: MasksController
   objectSelection?: ObjectSelectionController
+  onRetouch?: (maskId: string) => void
 }) {
   const selecting = !!objectSelection?.active
   const masks = selecting
@@ -304,6 +306,16 @@ export function Masks({
   const rowActions: CommandMenuAction<MaskAction>[] = targetMask
     ? [
         { id: 'rename', label: 'Rename', icon: Pencil, disabledReason: blocked },
+        ...(onRetouch
+          ? [
+              {
+                id: 'retouch' as const,
+                label: 'Use for retouch',
+                icon: ScanSearch,
+                disabledReason: blocked,
+              },
+            ]
+          : []),
         {
           id: 'duplicate',
           label: 'Duplicate',
@@ -355,6 +367,7 @@ export function Masks({
       return
     if (id === 'rename') setRenaming({ scope: target.scope, id: mask.id })
     else if (id === 'duplicate') masks.duplicate(mask.id)
+    else if (id === 'retouch') onRetouch?.(mask.id)
     else if (id === 'invert')
       masks.update({ kind: 'update', id: mask.id, inverted: !mask.inverted })
     else if (id === 'delete') {

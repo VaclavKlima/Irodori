@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "policy": "masked-dehaze-dark-channel-v1",
+  "issue": 79,
+  "scope": "One research candidate for both removal and addition. Numeric qualification and user photographic review precede application integration.",
+  "method": {
+    "sources": ["https://people.csail.mit.edu/kaiming/cvpr09/", "https://arxiv.org/abs/1505.00996"],
+    "adaptation": "Independent implementation of dark-channel transmission estimation and guided refinement, with fixed selection of one atmospheric-light cell, bounded transmission and a signed mask control.",
+    "domain": "RGBA Float32 on the native working grid, scene-linear Rec.2020 or linear sRGB. Primary-derived luminance in the respective domain. Preserve signed and above-white source and result RGB.",
+    "coarse": "Ceil dimensions divided by four; mean each non-overlapping 4 by 4 block after replicating real image borders. Skip alpha-zero pixels. A wholly transparent block has zero RGB.",
+    "airlight": "Take the 15 by 15 replicated-border minimum of the nonnegative coarse RGB channel minimum. Rank cells by descending local dark channel, then descending coarse luminance from nonnegative RGB, then ascending row-major index. Use the winning cell's RGB. Refuse nonpositive or nonfinite components.",
+    "rawTransmission": "tRaw = 1 - 0.95 * clamp(localDark, 0, 1), where localDark is the replicated-border 15 by 15 minimum over all max(coarseRGB, 0) / atmosphericRGB channels.",
+    "refinement": "At the coarse grid, fit tRaw against guide Y(max(RGB, 0)) / Y(atmosphericRGB) using scalar guided regression with replicated borders, radius 8 and epsilon 0.001. Box-average both regression coefficients with the same radius. Bilinearly upsample those coefficients at coarse coordinate (nativePixel + 0.5) / 4 - 0.5 with clamped reads. Evaluate the result with the native guide and clamp transmission t to [0.5, 1].",
+    "amount": "Integer Amount in [-100, 100]; s = Amount / 100. Positive candidate = I + s * (I - atmosphericRGB) * (1 / t - 1). Negative candidate = I + 0.35 * abs(s) * (atmosphericRGB - I).",
+    "blend": "Output RGB = original RGB + coverage * (candidate RGB - original RGB). Copy all source words when Amount, coverage, or alpha is zero, and preserve alpha exactly.",
+    "integrationOrder": "Global Detail and committed native crop, global point adjustments, bottom-to-top mask roots. Each active root estimates from the complete preceding result, then applies Texture, Dehaze, Balance, Light, Saturation and one coverage blend."
+  },
+  "numeric": {
+    "generator": "scripts/research/masked-dehaze/reference.py",
+    "fixture": "assets/tests/references/masked-dehaze/reference.json",
+    "rgbTolerance": { "absolute": 0.000002, "relative": 0.00002 },
+    "airlightAbsoluteTolerance": 0.000002,
+    "exact": ["neutral output", "zero coverage", "transparent pixels", "alpha"],
+    "variants": [-100, -25, 0, 25, 100]
+  },
+  "photographic": {
+    "source": "Sony fog RAW DSC03280.ARW",
+    "removal": ["Neutral", "masked Contrast +25", "masked Contrast +50", "Dehaze +25"],
+    "addition": ["Neutral", "masked Contrast -25", "masked Contrast -50", "Dehaze -25"],
+    "stress": ["Dehaze +100", "Dehaze -100"],
+    "gate": "At Fit and identical native crops, removal makes the background tree easier to see while retaining atmosphere, and addition creates a convincing veil over the foreground rock. Both directions preserve protected fur and avoid visible halos, color casts, or objectionable new noise."
+  },
+  "stop": "End after one fixed candidate if numeric checks, resource admission or either photographic direction fail. Correct implementation defects against the same method. User photographic review precedes production integration."
+}

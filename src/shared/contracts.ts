@@ -71,6 +71,22 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi {
     toId: string,
   ): Promise<PhotoReference[]>
   getBrowseSection(query: import('./browse').BrowseQuery, key: string): Promise<PhotoReference[]>
+  getRetouchStatus(photoId: string, revision: number): Promise<import('./retouch').RetouchStatus>
+  setRetouchEnabled(enabled: boolean): Promise<void>
+  prepareRetouch(
+    request: import('./retouch').PrepareRetouchRequest,
+  ): Promise<import('./retouch').PreparedRetouch>
+  generateRetouch(id: string): Promise<import('./retouch').RetouchGenerationResult>
+  setRetouchColorMatch(id: string, enabled: boolean): Promise<void>
+  cancelRetouch(id: string, scope?: 'generation' | 'draft'): Promise<void>
+  previewRetouch(id: string, requestId: string): Promise<FullPreview>
+  applyRetouch(id: string, requestId: string): Promise<import('./edits').EditState>
+  updateRetouch(
+    request: import('./retouch').UpdateRetouchRequest,
+  ): Promise<import('./edits').EditState>
+  onRetouchProgress(handler: (progress: import('./retouch').RetouchProgress) => void): () => void
+  onRetouchProposal(handler: (proposal: import('./retouch').RetouchProposal) => void): () => void
+  setRetouchPhoto(photoId: string | null): Promise<void>
   reportForegroundActivity(activity: ForegroundActivity): Promise<void>
   listStacks(): Promise<import('./stacks').StackOverview>
   getPhotoStack(photoId: string): Promise<import('./stacks').StackSummary | null>

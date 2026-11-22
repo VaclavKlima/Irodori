@@ -57,6 +57,10 @@ export class AgentSessions {
     this.directory = join(options.profile, 'agent')
     this.runtime = options.runtimeDirectory ?? import.meta.dirname
   }
+  retouchExecutable() {
+    return this.executable
+  }
+
   async open() {
     try {
       const saved = JSON.parse(await readFile(join(this.directory, 'conversation.json'), 'utf8'))

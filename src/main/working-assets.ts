@@ -8,6 +8,7 @@ import {
   validateHdrSource,
 } from '../shared/hdr'
 import { frameByteLength } from '../shared/preview-frame'
+import { retouchPixelIdentity } from '../shared/retouch-render'
 import { CROP_POLICY, LENS_RENDER_VERSION } from './processing/lens-correction'
 import { rawDecoderDefinitions } from './processing/formats'
 import { cameraProfiles } from './processing/cameras'
@@ -87,6 +88,7 @@ export function workingSourceIdentity(
         options.metadata.lensProfile.identity,
         options.metadata.whiteBalance?.identity,
         options.settings,
+        ...retouchPixelIdentity(options.retouch),
       ]),
     )
     .digest('hex')

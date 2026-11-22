@@ -181,7 +181,7 @@ export async function prepareAgentConfig(
       'required = true',
       'default_tools_approval_mode = "approve"',
       'startup_timeout_sec = 30',
-      'tool_timeout_sec = 120',
+      'tool_timeout_sec = 180',
       `env_vars = ["IRODORI_AGENT_CONNECTION", "IRODORI_AGENT_REQUEST"]`,
       `enabled_tools = ${JSON.stringify(agentTools)}`,
       '[history]',

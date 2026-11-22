@@ -27,6 +27,7 @@ import { usePreviewTools } from './hooks/usePreviewTools'
 import { useEdits } from './hooks/useEdits'
 import { useEditCheckpoints } from './hooks/useEditCheckpoints'
 import { useMasks } from './hooks/useMasks'
+import { useRetouch } from './hooks/useRetouch'
 import { useMaskEdgeCoverage } from './hooks/useMaskEdgeCoverage'
 import { useInspectionRegion } from './hooks/useInspectionRegion'
 import { useWhiteBalancePicker } from './hooks/useWhiteBalancePicker'
@@ -326,27 +327,58 @@ export function App() {
   useLayoutEffect(() => {
     selectionPhotoRef.current = photo?.id
   }, [photo?.id])
+  const objectToolsReady =
+    workspace === 'editor' &&
+    !checkpoints.active &&
+    !!photo &&
+    interactivePhoto === photo.id &&
+    !crop.active &&
+    !crop.pending &&
+    !whiteBalancePicker.active &&
+    !mergeTargets &&
+    !exportTargets &&
+    !pasteTargets &&
+    !presetTargets &&
+    !preparingExport &&
+    !tasksOpen &&
+    !importOpen &&
+    !settingsOpen &&
+    !exportProofActive
+  const retouch = useRetouch({
+    photoId: photo?.id,
+    edits,
+    active: workspace === 'editor',
+    enabled: objectToolsReady && inspectorGroup === 'retouch',
+    displayMode: displayTarget.mode,
+    onActivate: () => {
+      objectSelection.close()
+      inspection.close()
+      masks.cancel()
+      whiteBalancePicker.cancel()
+      toneCurves.cancelTarget()
+      previewTools.update({ mode: 'after' })
+      setInspectorGroup('retouch')
+      saveWorkspace({ inspectorGroup: 'retouch' })
+    },
+    onSignIn: () => {
+      setConsoleOpen(true)
+      void window.irodori
+        .getAgentSession()
+        .then(async (session) => {
+          if (session.status === 'connected' && session.signInAvailable)
+            await window.irodori.openAgentSignIn(session.sessionId)
+          else if (session.status !== 'connecting' && session.status !== 'connected') {
+            const connected = await window.irodori.connectAgent('reconnect')
+            if (connected.signInAvailable) await window.irodori.openAgentSignIn(connected.sessionId)
+          }
+        })
+        .catch((cause) => setError(String(cause)))
+    },
+  })
   const objectSelection = useObjectSelection({
     photoId: photo?.id,
     revision: edits.state?.revision,
-    enabled:
-      workspace === 'editor' &&
-      !checkpoints.active &&
-      inspectorGroup === 'masks' &&
-      !!photo &&
-      interactivePhoto === photo.id &&
-      !crop.active &&
-      !crop.pending &&
-      !whiteBalancePicker.active &&
-      !mergeTargets &&
-      !exportTargets &&
-      !pasteTargets &&
-      !presetTargets &&
-      !preparingExport &&
-      !tasksOpen &&
-      !importOpen &&
-      !settingsOpen &&
-      !exportProofActive,
+    enabled: objectToolsReady && (inspectorGroup === 'masks' || inspectorGroup === 'retouch'),
     prepare: async () => {
       const id = photo?.id
       if (!id) throw new Error('Select a photograph first.')
@@ -360,6 +392,10 @@ export function App() {
     },
     accept: async (proposal) => {
       await edits.flush()
+      if (inspectorGroup === 'retouch') {
+        await retouch.acceptObject(proposal.id)
+        return
+      }
       await edits.acceptObjectSelection(proposal)
       if (selectionPhotoRef.current === proposal.photoId)
         changeMaskWorkspace({
@@ -383,7 +419,8 @@ export function App() {
       masks.cancel()
       whiteBalancePicker.cancel()
       toneCurves.cancelTarget()
-      changeMaskWorkspace({ ...maskWorkspace, detailTab: 'coverage', brush: false })
+      if (inspectorGroup === 'masks')
+        changeMaskWorkspace({ ...maskWorkspace, detailTab: 'coverage', brush: false })
       previewTools.update({ mode: 'after' })
     },
   })
@@ -449,6 +486,7 @@ export function App() {
     photoId: photo?.id ?? null,
     browserId: browserPhoto?.id ?? null,
     crop: crop.active || crop.pending,
+    retouch: !!retouch.session,
     saving: edits.saving,
     selected,
     inspection: inspection.pending,
@@ -459,6 +497,7 @@ export function App() {
       photoId: photo?.id ?? null,
       browserId: browserPhoto?.id ?? null,
       crop: crop.active || crop.pending,
+      retouch: !!retouch.session,
       saving: edits.saving,
       selected,
       inspection: inspection.pending,
@@ -490,6 +529,7 @@ export function App() {
           captured.browserId !== current.browserId ||
           captured.selected !== current.selected ||
           captured.crop !== current.crop ||
+          captured.retouch !== current.retouch ||
           JSON.stringify(captured.inspection) !== JSON.stringify(current.inspection)
         )
           throw new Error('The editor changed during submission. Submit the request again.')
@@ -497,7 +537,11 @@ export function App() {
           workspace: captured.workspace,
           activePhotoId: captured.workspace === 'editor' ? captured.photoId : captured.browserId,
           selectedIds: selection.map((item) => item.id),
-          transient: { crop: captured.crop, saving: captured.saving },
+          transient: {
+            crop: captured.crop,
+            saving: captured.saving,
+            ...(captured.retouch ? { retouch: true as const } : {}),
+          },
           ...(captured.inspection ? { inspection: structuredClone(captured.inspection) } : {}),
         }
       }),
@@ -505,7 +549,7 @@ export function App() {
   )
   const cropTool = { ...crop, start: startCrop }
   const presentationTools =
-    crop.active || checkpoints.active
+    crop.active || checkpoints.active || retouch.active
       ? {
           ...previewTools,
           mode: 'after' as const,
@@ -1540,6 +1584,7 @@ export function App() {
               </p>
             )}
             <PhotoPreview
+              retouch={retouch}
               comparison={checkpoints.comparison}
               onEndComparison={checkpoints.close}
               maskEdgeCoverage={maskEdgeCoverage}
@@ -1593,6 +1638,7 @@ export function App() {
           checkpoints={checkpoints}
           objectSelection={objectSelection}
           masks={masks}
+          retouch={retouch}
           presets={presetWorkspace}
           onPresetsChange={changePresetWorkspace}
           selectionCount={selected.size}
@@ -1600,14 +1646,16 @@ export function App() {
           toneCurves={toneCurves}
           group={inspectorGroup}
           colorTab={colorTab}
-          onGroupChange={(inspectorGroup) => {
-            if (inspectorGroup === 'masks') {
+          onGroupChange={(nextGroup) => {
+            if (nextGroup === inspectorGroup) return
+            objectSelection.close()
+            if (nextGroup === 'masks' || nextGroup === 'retouch') {
               whiteBalancePicker.cancel()
               toneCurves.cancelTarget()
               previewTools.update({ mode: 'after' })
             }
-            setInspectorGroup(inspectorGroup)
-            saveWorkspace({ inspectorGroup })
+            setInspectorGroup(nextGroup)
+            saveWorkspace({ inspectorGroup: nextGroup })
           }}
           onColorTabChange={(colorTab) => {
             setColorTab(colorTab)
