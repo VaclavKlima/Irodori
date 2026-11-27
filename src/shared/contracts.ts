@@ -77,9 +77,15 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi {
     request: import('./retouch').PrepareRetouchRequest,
   ): Promise<import('./retouch').PreparedRetouch>
   generateRetouch(id: string): Promise<import('./retouch').RetouchGenerationResult>
-  setRetouchColorMatch(id: string, enabled: boolean): Promise<void>
+  setRetouchColorMatch(id: string, enabled: boolean | 'native'): Promise<void>
   cancelRetouch(id: string, scope?: 'generation' | 'draft'): Promise<void>
-  previewRetouch(id: string, requestId: string): Promise<FullPreview>
+  refineRetouchTexture(id: string): Promise<import('./retouch').TextureRefinementResult>
+  discardRetouchTexture(id: string): Promise<void>
+  previewRetouch(
+    id: string,
+    requestId: string,
+    variant?: import('./retouch').RetouchPreviewVariant,
+  ): Promise<FullPreview>
   applyRetouch(id: string, requestId: string): Promise<import('./edits').EditState>
   updateRetouch(
     request: import('./retouch').UpdateRetouchRequest,

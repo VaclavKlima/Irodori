@@ -1562,7 +1562,8 @@ export class PhotoLibrary {
   }
 
   async installRetouch(
-    provider: Pick<CodexRetouchProvider, 'generate'>,
+    provider: Pick<CodexRetouchProvider, 'generate'> &
+      Partial<Pick<CodexRetouchProvider, 'refine'>>,
     qualified: boolean,
     progress: (event: RetouchProgress) => void,
     announce: (event: RetouchProposal) => void,

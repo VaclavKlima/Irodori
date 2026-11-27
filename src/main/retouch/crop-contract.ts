@@ -1,3 +1,4 @@
+import type { RGB } from '../../shared/hdr'
 import type { MaskGeometry } from '../../shared/mask-geometry'
 import type { HdrRetouchMapping, RetouchColorMatch } from '../../shared/retouch-render'
 import type {
@@ -31,10 +32,17 @@ export interface RetouchBaseJob extends NativeGrid {
     | { kind: 'saved'; bounds: RetouchBounds; pixelsBase64: string }
 }
 
+export interface SeamProbe {
+  x: number
+  y: number
+  reference: RGB
+}
+
 export interface RetouchCropResult {
   bounds: RetouchBounds
   providerSide: number
   hdr?: HdrRetouchMapping
+  probes: SeamProbe[]
   context: Uint8Array
   guide: Uint8Array
   targetOverlay: Uint8Array
@@ -46,6 +54,7 @@ export interface RetouchCropResult {
 
 export interface RetouchColorMatchJob {
   kind: 'color-match'
+  probes?: SeamProbe[]
   contextPng: string
   candidatePng: string
   coverage: string
@@ -59,8 +68,27 @@ export interface RetouchColorMatchResult {
   colorMatch: RetouchColorMatch | null
 }
 
-export type RetouchCropRequest = RetouchCropJob | RetouchBaseJob | RetouchColorMatchJob
-type CropMetadata = 'bounds' | 'providerSide' | 'hdr'
+export interface TextureMasks {
+  target: string[]
+  protect: string[]
+}
+export interface TextureImageJob extends NativeGrid {
+  kind: 'texture-image'
+  sourcePath: string
+  box?: import('../../shared/retouch-texture').TextureRect
+  masks?: TextureMasks
+}
+export interface TextureSampleJob extends NativeGrid {
+  kind: 'texture-sample'
+  sourcePath: string
+  suggestion: import('../../shared/retouch-texture').TextureSuggestion
+  bounds: RetouchBounds
+  masks: TextureMasks
+  coverage: string
+}
+export type RetouchCropRequest =
+  RetouchCropJob | RetouchBaseJob | RetouchColorMatchJob | TextureImageJob | TextureSampleJob
+type CropMetadata = 'bounds' | 'providerSide' | 'hdr' | 'probes'
 
 export type RetouchCropWireResult = Pick<RetouchCropResult, CropMetadata> &
   Record<Exclude<keyof RetouchCropResult, CropMetadata>, string>

@@ -257,14 +257,15 @@ export function useFullPreview(
         }
         displayedLease.current?.release()
         displayedLease.current = frame
-        setState({
+        const displayedBitmap = frame.bitmap
+        setState((previous) => ({
           cropRevision,
           preview,
-          pixels: frame.bitmap,
-          placeholder: null,
+          pixels: displayedBitmap,
+          placeholder: previous.placeholder === preview ? preview : null,
           error: null,
           firstSurface: null,
-        })
+        }))
         performance.measure('irodori.full-preview.load', {
           start: started,
           detail: { photoId, renderId: preview.renderId },

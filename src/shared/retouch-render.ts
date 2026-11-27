@@ -1,7 +1,9 @@
+import type { RetouchTextureRecipe } from './retouch-texture'
 import { REC2020_TO_SRGB, type RGB } from './hdr'
 import { retouchLimits, type RetouchBounds } from './retouch'
 
 export const RETOUCH_RENDER_VERSION = 'linear-srgb-retouch-v1'
+export const TEXTURE_RETOUCH_RENDER_VERSION = 'linear-srgb-retouch-texture-v1'
 export const HDR_RETOUCH_RENDER_VERSION = 'scene-linear-rec2020-retouch-v1'
 export const HDR_RETOUCH_KNEE = 0.18
 export const HDR_RETOUCH_MAX_PEAK = 32
@@ -183,6 +185,11 @@ export interface RetouchRenderRepair {
   readonly bounds: Readonly<RetouchBounds>
   readonly patch: { readonly path: string; readonly sha256: string }
   readonly coverage: { readonly path: string; readonly sha256: string }
+  readonly texture?: {
+    readonly path: string
+    readonly sha256: string
+    readonly recipe: RetouchTextureRecipe
+  }
   readonly hdr?: HdrRetouchMapping
   readonly colorMatch?: RetouchColorMatch
   /** Square disclosed to the provider for a larger repair. Native repairs omit it. */
@@ -210,7 +217,9 @@ export function retouchRenderVersion(repairs?: readonly RetouchRenderRepair[]) {
   return repairs?.length
     ? repairs[0].hdr
       ? HDR_RETOUCH_RENDER_VERSION
-      : RETOUCH_RENDER_VERSION
+      : repairs.some((repair) => repair.texture)
+        ? TEXTURE_RETOUCH_RENDER_VERSION
+        : RETOUCH_RENDER_VERSION
     : undefined
 }
 
@@ -219,7 +228,7 @@ export function retouchPixelIdentity(repairs?: readonly RetouchRenderRepair[]) {
   if (!repairs?.length) return []
   return [
     retouchRenderVersion(repairs),
-    repairs.map(({ bounds, patch, coverage, hdr, providerSide, colorMatch }) => [
+    repairs.map(({ bounds, patch, coverage, hdr, providerSide, colorMatch, texture }) => [
       bounds.x,
       bounds.y,
       bounds.size,
@@ -244,6 +253,20 @@ export function retouchPixelIdentity(repairs?: readonly RetouchRenderRepair[]) {
                 : []),
             ],
           ]),
+      ...(texture
+        ? [
+            [
+              'native-texture',
+              texture.recipe.version,
+              texture.sha256,
+              texture.recipe.target,
+              texture.recipe.donor,
+              texture.recipe.slope,
+              texture.recipe.leftBias,
+              texture.recipe.rightBias,
+            ],
+          ]
+        : []),
     ]),
   ]
 }

@@ -23,6 +23,8 @@ import {
   type RetouchGenerationResult,
   type RetouchProgress,
   type RetouchProposal,
+  type RetouchPreviewVariant,
+  type TextureRefinementResult,
   type RetouchRepair,
   type RetouchStatus,
   type UpdateRetouchRequest,
@@ -37,7 +39,9 @@ import type { WorkingAssetLease } from '../working-assets'
 import { prepareRetouchCrop } from './crop-process'
 import type { RetouchCropResult } from './crop-contract'
 import { RetouchProviderError, type CodexRetouchProvider } from './provider'
-import type { RetouchAsset, RetouchAssets } from './store'
+import type { RetouchAsset, RetouchAssets, NativeRetouchTexture } from './store'
+import { analyzeDraftTexture } from './texture-session'
+import type { TextureMasks } from './crop-contract'
 import {
   validatePrepareRetouch,
   validateRetouchId,
@@ -100,8 +104,13 @@ interface Draft {
   candidate?: Uint8Array
   matchInput?: MatchInput
   fittedColorMatch?: RetouchColorMatch
+  nativeColorMatch?: boolean
   colorMatch?: RetouchColorMatch
-  preview?: { token: string; ready: boolean }
+  textureMasks?: TextureMasks
+  baseTexture?: NativeRetouchTexture
+  refined?: NativeRetouchTexture
+  textureAbort?: AbortController
+  preview?: { token: string; ready: boolean; variant: RetouchPreviewVariant }
   directory?: string
   work?: Promise<unknown>
   applying?: boolean
@@ -136,10 +145,16 @@ const cancelled = () =>
   new Error('The Retouch draft was cancelled or superseded. Prepare it again.')
 const noReliableColorMatch = 'No reliable color correction was found in the surrounding pixels.'
 
-async function fitColorMatch(input: MatchInput, candidate: Uint8Array, signal: AbortSignal) {
+async function fitColorMatch(
+  input: MatchInput,
+  candidate: Uint8Array,
+  signal: AbortSignal,
+  probes?: RetouchCropResult['probes'],
+) {
   const { colorMatch } = await prepareRetouchCrop(
     {
       kind: 'color-match',
+      probes,
       contextPng: base64(input.context),
       candidatePng: base64(candidate),
       coverage: base64(input.coverage),
@@ -174,7 +189,8 @@ export class RetouchService {
   constructor(
     private root: string,
     private owner: RetouchOwner,
-    private provider: Pick<CodexRetouchProvider, 'generate'>,
+    private provider: Pick<CodexRetouchProvider, 'generate'> &
+      Partial<Pick<CodexRetouchProvider, 'refine'>>,
     private qualified: boolean,
     private progress: (event: RetouchProgress) => void,
     private announce: (event: RetouchProposal) => void,
@@ -197,6 +213,7 @@ export class RetouchService {
     this.enabled = enabled
     if (!enabled) {
       this.job?.abort.abort(cancelled())
+      this.draft?.textureAbort?.abort(cancelled())
       if (this.preparation?.consoleScope) this.preparation.abort.abort(cancelled())
       if (this.draft?.consoleScope) void this.releaseDraft(this.draft).catch(() => undefined)
     }
@@ -222,12 +239,17 @@ export class RetouchService {
     const available = !!kind && this.qualified
     return {
       available,
+      textureAvailable:
+        available &&
+        kind === 'sdr-raster' &&
+        process.platform === 'linux' &&
+        !!this.provider.refine,
       source: kind,
       enabled: this.enabled,
       reason: !kind
         ? retouchSourceRequirement
         : !this.qualified
-          ? 'Retouch generation is available on supported Apple Silicon Macs.'
+          ? 'Retouch generation is unavailable in this build.'
           : undefined,
       proposal:
         this.proposal?.photoId === photoId && this.proposal.expectedRevision === revision
@@ -472,7 +494,7 @@ export class RetouchService {
       request.regenerate || !matchingInstruction ? undefined : (prior?.candidate ?? saved?.patch)
     const contextRepairs = await this.owner.assets.render(
       photoId,
-      repairs.filter((item) => item !== repair),
+      repair ? repairs.slice(0, repairs.indexOf(repair)) : repairs,
     )
     const lease = await this.owner.acquire(photoId, revision, id, signal, contextRepairs)
     let crop: RetouchCropResult
@@ -525,12 +547,19 @@ export class RetouchService {
     const previous = this.draft
     const retainedDraft =
       prior?.candidate && prior.candidate === retainedCandidate ? prior : undefined
-    const matchInput = retainedDraft?.matchInput
-    const colorMatch = retainedCandidate
+    const matchInput = retainedDraft?.matchInput ? crop : undefined
+    let colorMatch = retainedCandidate
       ? retainedDraft
         ? retainedDraft.colorMatch
         : repair?.colorMatch
       : undefined
+    let nativeColorMatch = false
+    if (retainedDraft?.nativeColorMatch && retainedCandidate) {
+      const refreshed = await fitColorMatch(crop, retainedCandidate, signal, crop.probes)
+      nativeColorMatch = !!refreshed
+      colorMatch = refreshed ?? retainedDraft.fittedColorMatch ?? repair?.colorMatch
+      await this.check(photoId, snapshot, signal)
+    }
     signal.throwIfAborted()
     const draft: Draft = {
       id,
@@ -539,9 +568,29 @@ export class RetouchService {
       targetBase,
       protectBase,
       crop,
+      textureMasks:
+        kind === 'sdr-raster' && !consoleScope
+          ? {
+              target: [...new Set([target.final, target.unfeathered])],
+              protect: protect ? [...new Set([protect.final, protect.unfeathered])] : [],
+            }
+          : undefined,
+      baseTexture:
+        saved &&
+        retainedCandidate &&
+        !prior &&
+        !request.target.source &&
+        !request.protect.source &&
+        !request.target.strokes.length &&
+        !request.protect.strokes.length &&
+        request.target.featherPx === repair?.targetFeatherPx &&
+        request.protect.featherPx === repair?.protectFeatherPx
+          ? saved.texture
+          : undefined,
       candidate: retainedCandidate,
       matchInput,
       fittedColorMatch: retainedDraft?.fittedColorMatch,
+      nativeColorMatch,
       colorMatch,
       abort: new AbortController(),
       consoleScope,
@@ -564,7 +613,9 @@ export class RetouchService {
       protectPng: bitmap(crop.protectOverlay),
       hasCandidate: !!retainedCandidate,
       canColorMatch: !!matchInput,
+      canNativeColorMatch: crop.probes.length > 0,
       colorMatched: !!colorMatch,
+      nativeColorMatched: draft.nativeColorMatch,
       targetFeatherPx: request.target.featherPx,
       protectFeatherPx: request.protect.featherPx,
     }
@@ -601,6 +652,7 @@ export class RetouchService {
         throw new Error('This Console request has already used its Retouch generation.')
       this.consoleGenerations.add(draft.consoleScope)
     }
+    draft.refined = undefined
     const abort = new AbortController()
     const work = this.runGeneration(draft, instruction, abort.signal)
     const job = { draft, abort, work }
@@ -620,6 +672,7 @@ export class RetouchService {
     const signal = AbortSignal.any([jobSignal, draft.abort.signal])
     const id = draft.id
     try {
+      await this.dropPreview(draft)
       await this.check(draft.request.photoId, draft.witness, signal)
       const result = await this.provider.generate(
         {
@@ -657,9 +710,11 @@ export class RetouchService {
       await this.check(draft.request.photoId, draft.witness, signal)
       await this.dropPreview(draft)
       signal.throwIfAborted()
+      draft.baseTexture = undefined
       draft.candidate = result.png
       draft.matchInput = matchInput
       draft.fittedColorMatch = colorMatch
+      draft.nativeColorMatch = false
       draft.colorMatch = colorMatch
       return { phase: 'ready', colorMatched: !!colorMatch, message }
     } catch (error) {
@@ -672,14 +727,93 @@ export class RetouchService {
     }
   }
 
-  async setColorMatch(id: string, enabled: boolean) {
+  async refineTexture(id: string): Promise<TextureRefinementResult> {
     const draft = this.lookup(id)
-    if (typeof enabled !== 'boolean') throw new Error('Invalid Retouch color-match request.')
-    if (!draft.candidate || !draft.matchInput)
+    if (
+      !this.enabled ||
+      !this.qualified ||
+      process.platform !== 'linux' ||
+      !this.provider.refine ||
+      !draft.textureMasks ||
+      !draft.candidate ||
+      !draft.matchInput ||
+      draft.crop.hdr
+    )
+      throw new Error('Generate an opaque SDR fill before refining its texture.')
+    if (this.job || this.preparation || draft.work || draft.applying)
+      throw new Error('Finish the current Retouch operation first.')
+    const abort = new AbortController()
+    const signal = AbortSignal.any([draft.abort.signal, abort.signal])
+    draft.textureAbort = abort
+    const { photoId, expectedRevision: revision, repairId } = draft.request
+    const check = () => this.check(photoId, draft.witness, signal)
+    const run = async () => {
+      await check()
+      await this.dropPreview(draft)
+      draft.refined = undefined
+      const repairs = (await this.owner.edits(photoId)).settings.retouch ?? []
+      const previous = await this.owner.assets.render(
+        photoId,
+        repairId
+          ? repairs.slice(
+              0,
+              repairs.findIndex((r) => r.id === repairId),
+            )
+          : repairs,
+      )
+      const root = join(this.root, 'drafts')
+      await mkdir(root, { recursive: true, mode: 0o700 })
+      const directory = await mkdtemp(join(root, 'analysis-'))
+      try {
+        const { result, texture } = await analyzeDraftTexture({
+          directory,
+          prompt: draft.request.prompt,
+          previous,
+          assets: this.owner.assets,
+          bounds: draft.crop.bounds,
+          masks: draft.textureMasks!,
+          pixels: this.pixels(draft, 'fill'),
+          placement: placement(draft),
+          acquire: (repairs, activeSignal) =>
+            this.owner.acquire(photoId, revision, randomUUID(), activeSignal, repairs),
+          analyze: (session) => this.provider.refine!(session, signal),
+          check,
+          signal,
+        })
+        signal.throwIfAborted()
+        draft.refined = texture
+        return result
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
+    }
+    const work = run()
+    draft.work = work
+    try {
+      return await work
+    } finally {
+      if (draft.work === work) draft.work = undefined
+      draft.textureAbort = undefined
+    }
+  }
+
+  async discardTexture(id: string) {
+    const draft = this.lookup(id)
+    if (this.job || this.preparation || draft.work || draft.applying)
+      throw new Error('Finish the current Retouch operation first.')
+    draft.refined = undefined
+    await this.dropPreview(draft)
+  }
+
+  async setColorMatch(id: string, enabled: boolean | 'native') {
+    const draft = this.lookup(id)
+    if (typeof enabled !== 'boolean' && enabled !== 'native')
+      throw new Error('Invalid Retouch color-match request.')
+    if (!draft.candidate || (!draft.matchInput && enabled !== 'native'))
       throw new Error('Generate a new Retouch candidate to match its surroundings.')
     if (this.job || this.preparation || draft.work || draft.applying)
       throw new Error('Finish or cancel the current Retouch operation first.')
-    if (enabled === Boolean(draft.colorMatch)) return
+    if (enabled === Boolean(draft.colorMatch) && !draft.nativeColorMatch) return
     const work = this.updateColorMatch(draft, enabled)
     draft.work = work
     try {
@@ -689,35 +823,54 @@ export class RetouchService {
     }
   }
 
-  private async updateColorMatch(draft: Draft, enabled: boolean) {
+  private async updateColorMatch(draft: Draft, enabled: boolean | 'native') {
     const signal = draft.abort.signal
     const { photoId } = draft.request
     await this.check(photoId, draft.witness, signal)
-    const colorMatch = enabled
-      ? (draft.fittedColorMatch ??
-        (await fitColorMatch(draft.matchInput!, draft.candidate!, signal)))
-      : undefined
+    const colorMatch =
+      enabled === 'native'
+        ? await fitColorMatch(draft.crop, draft.candidate!, signal, draft.crop.probes)
+        : enabled
+          ? (draft.fittedColorMatch ??
+            (await fitColorMatch(draft.matchInput!, draft.candidate!, signal)))
+          : undefined
+    if (enabled === 'native' && !colorMatch)
+      throw new Error(
+        'No reliable native seam correction was found. The previous preview is still active.',
+      )
     if (enabled && !colorMatch) throw new Error(noReliableColorMatch)
     await this.check(photoId, draft.witness, signal)
     await this.dropPreview(draft)
     signal.throwIfAborted()
-    if (colorMatch) draft.fittedColorMatch = colorMatch
+    if (colorMatch && enabled === true) draft.fittedColorMatch = colorMatch
+    draft.nativeColorMatch = enabled === 'native'
     draft.colorMatch = colorMatch
+    draft.refined = undefined
+    draft.baseTexture = undefined
   }
 
-  async preview(id: string, token: string): Promise<FullPreview> {
+  async preview(
+    id: string,
+    token: string,
+    variant: RetouchPreviewVariant = 'fill',
+  ): Promise<FullPreview> {
     const draft = this.lookup(id)
     const { photoId, expectedRevision: revision } = draft.request
-    return this.reviewDraft(draft, token, async (repairs, signal) => {
-      const frame = await this.owner.preview(photoId, revision, token, repairs, signal)
-      if (
-        frame.requestId !== token ||
-        frame.photoId !== photoId ||
-        frame.settingsRevision !== revision
-      )
-        throw new Error('The Retouch preview does not match this revision.')
-      return frame
-    })
+    return this.reviewDraft(
+      draft,
+      token,
+      async (repairs, signal) => {
+        const frame = await this.owner.preview(photoId, revision, token, repairs, signal)
+        if (
+          frame.requestId !== token ||
+          frame.photoId !== photoId ||
+          frame.settingsRevision !== revision
+        )
+          throw new Error('The Retouch preview does not match this revision.')
+        return frame
+      },
+      variant,
+    )
   }
 
   async reviewForConsole<T>(
@@ -744,11 +897,17 @@ export class RetouchService {
     draft: Draft,
     token: string,
     inspect: (repairs: RetouchRenderRepair[], signal: AbortSignal) => Promise<T>,
+    variant: RetouchPreviewVariant = 'fill',
   ) {
     validateRetouchId(token)
+    if (
+      !['original', 'fill', 'refined'].includes(variant) ||
+      (variant === 'refined' && !draft.refined)
+    )
+      throw new Error('This Retouch preview variant is unavailable.')
     if (!draft.candidate || this.job || this.preparation || draft.work || draft.applying)
       throw new Error('Generate or open a Retouch candidate before reviewing it.')
-    const work = this.inspectDraft(draft, token, inspect)
+    const work = this.inspectDraft(draft, token, inspect, variant)
     draft.work = work
     try {
       return await work
@@ -761,6 +920,7 @@ export class RetouchService {
     draft: Draft,
     token: string,
     inspect: (repairs: RetouchRenderRepair[], signal: AbortSignal) => Promise<T>,
+    variant: RetouchPreviewVariant,
   ) {
     const { photoId, repairId } = draft.request
     const signal = draft.abort.signal
@@ -769,28 +929,35 @@ export class RetouchService {
     const repairs = (await this.owner.edits(photoId)).settings.retouch ?? []
     const active = await this.owner.assets.render(
       photoId,
-      repairs.filter((repair) => repair.id !== repairId),
+      variant === 'original' && repairId
+        ? repairs.slice(
+            0,
+            repairs.findIndex((r) => r.id === repairId),
+          )
+        : repairs.filter((repair) => repair.id !== repairId),
     )
     const parent = join(this.root, 'drafts')
     await mkdir(parent, { recursive: true, mode: 0o700 })
     const directory = await mkdtemp(join(parent, 'candidate-'))
     draft.directory = directory
-    draft.preview = { token, ready: false }
+    draft.preview = { token, ready: false, variant }
     try {
-      const candidate = await this.owner.assets.stage(
-        directory,
-        this.pixels(draft),
-        placement(draft),
-      )
-      const index = repairId
-        ? repairs
-            .slice(
-              0,
-              repairs.findIndex((repair) => repair.id === repairId),
-            )
-            .filter((repair) => repair.enabled).length
-        : active.length
-      active.splice(index, 0, candidate)
+      if (variant !== 'original') {
+        const candidate = await this.owner.assets.stage(
+          directory,
+          this.pixels(draft, variant),
+          placement(draft),
+        )
+        const index = repairId
+          ? repairs
+              .slice(
+                0,
+                repairs.findIndex((repair) => repair.id === repairId),
+              )
+              .filter((repair) => repair.enabled).length
+          : active.length
+        active.splice(index, 0, candidate)
+      }
       const result = await inspect(active, signal)
       await this.check(photoId, draft.witness, signal)
       draft.preview.ready = true
@@ -831,6 +998,8 @@ export class RetouchService {
       draft.work ||
       !draft.candidate ||
       !draft.preview?.ready ||
+      draft.preview.variant === 'original' ||
+      (draft.preview.variant === 'refined' && !draft.refined) ||
       draft.preview.token !== token
     )
       throw new Error('Review the matching Retouch preview before applying.')
@@ -858,7 +1027,7 @@ export class RetouchService {
     await this.check(photoId, draft.witness, draft.abort.signal)
     const repairs = (await this.owner.edits(photoId)).settings.retouch ?? []
     draft.abort.signal.throwIfAborted()
-    const asset = this.pixels(draft)
+    const asset = this.pixels(draft, draft.preview!.variant)
     const original = repairs.find((repair) => repair.id === repairId)
     const updated: RetouchRepair = {
       id: original?.id ?? randomUUID(),
@@ -868,6 +1037,7 @@ export class RetouchService {
       prompt: prompt.trim(),
       ...placement(draft),
       assetId: asset.id,
+      ...(asset.texture ? { textureSha256: hash(asset.texture.pixels) } : {}),
       targetFeatherPx: target.featherPx,
       protectFeatherPx: protect.featherPx,
     }
@@ -910,6 +1080,10 @@ export class RetouchService {
     validateRetouchId(id)
     if (scope !== 'generation' && scope !== 'draft')
       throw new Error('Invalid Retouch cancellation scope.')
+    if (this.draft?.id === id && this.draft.textureAbort && !this.draft.consoleScope) {
+      this.draft.textureAbort.abort(cancelled())
+      await this.draft.work?.catch(() => undefined)
+    }
     if (this.job?.draft.id === id && !this.job.draft.consoleScope) {
       const job = this.job
       job.abort.abort(cancelled())
@@ -983,10 +1157,11 @@ export class RetouchService {
       throw new Error('The photo or its Retouch source changed. Prepare the draft again.')
   }
 
-  private pixels(draft: Draft): RetouchAsset {
+  private pixels(draft: Draft, variant: RetouchPreviewVariant): RetouchAsset {
     return {
       id: randomUUID(),
       patch: draft.candidate!,
+      texture: variant === 'refined' ? draft.refined : draft.baseTexture,
       coverage: draft.crop.coverage,
       target: draft.crop.target,
       protect: draft.crop.protect,

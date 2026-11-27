@@ -126,3 +126,13 @@
 .repairName input {
   flex: 1;
 }
+
+.comparison {
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.comparison button[aria-pressed='true'] {
+  border-color: var(--accent);
+}

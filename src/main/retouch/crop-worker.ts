@@ -1,5 +1,8 @@
+import { textureImage, sampleTexture } from './texture-worker'
 import { fitRetouchColorMatch } from './color-match'
 import { readHdrRetouchContext } from './hdr-context'
+import { prepareMaskOutputPoint, maskOutputSize } from '../../shared/mask-geometry'
+import type { RGB } from '../../shared/hdr'
 import { open } from 'node:fs/promises'
 import sharp from 'sharp'
 import { retouchLimits, type RetouchBounds } from '../../shared/retouch'
@@ -12,6 +15,7 @@ import type {
   RetouchColorMatchJob,
   RetouchCropRequest,
   RetouchCropWireResult,
+  SeamProbe,
 } from './crop-contract'
 
 function png(
@@ -156,6 +160,86 @@ async function context(
   return png(rgb, bounds.size, bounds.size, 3, providerSide)
 }
 
+async function seamProbes(
+  job: RetouchCropJob,
+  bounds: RetouchBounds,
+  coverage: Buffer,
+  target: Buffer,
+  protect: Buffer,
+): Promise<SeamProbe[]> {
+  const { size } = bounds
+  const geometry = job.hdrSource?.geometry
+  const map = geometry && prepareMaskOutputPoint(geometry)
+  const output = geometry ? maskOutputSize(geometry) : job
+  const file = await open(job.sourcePath, 'r')
+  const pixel = Buffer.alloc(16)
+  const probes: SeamProbe[] = []
+  const read = async (x: number, y: number): Promise<RGB | undefined> => {
+    const nativeX = bounds.x + x + 0.5
+    const nativeY = bounds.y + y + 0.5
+    const point = map
+      ? map({ x: nativeX / job.width, y: nativeY / job.height })
+      : { x: nativeX, y: nativeY }
+    if (!point || point.x < 0 || point.y < 0 || point.x >= output.width || point.y >= output.height)
+      return
+    const i = Math.floor(point.y) * output.width + Math.floor(point.x)
+    if ((await file.read(pixel, 0, pixel.length, i * 16)).bytesRead !== pixel.length)
+      throw new Error('The native Retouch seam source ended early.')
+    const rgb: RGB = [pixel.readFloatLE(0), pixel.readFloatLE(4), pixel.readFloatLE(8)]
+    if (rgb.every((value) => Number.isFinite(value) && value > 0 && value < (geometry ? 32 : 1)))
+      return rgb
+  }
+  const clean = (i: number) => target[i] === 0 && protect[i] === 0
+  try {
+    const stride = Math.max(1, Math.ceil(size / 512))
+    for (let y = 2; y < size - 2; y++) {
+      for (let x = 2; x < size - 2; x++) {
+        const i = y * size + x
+        if (coverage[i] < 64 || protect[i]) continue
+        const core = target[i] >= 200
+        if (!core && !clean(i)) continue
+        for (const [dx, dy] of seamDirections) {
+          if ((dx ? y : x) % stride) continue
+          const neighbor = i + dx + dy * size
+          if (core ? target[neighbor] >= 200 : coverage[neighbor] >= 64) continue
+          // Antialiased selections can have several partly covered pixels between
+          // the repair core and clean source. Find a clean pair on the same ray.
+          let distance = 1
+          const room = dx < 0 ? x : dx > 0 ? size - 1 - x : dy < 0 ? y : size - 1 - y
+          const limit = Math.min(8, room - 1)
+          const step = dx + dy * size
+          while (distance <= limit && !clean(i + distance * step)) distance++
+          if (distance > limit || !clean(i + (distance + 1) * step)) continue
+          const near = await read(x + dx * distance, y + dy * distance)
+          const far = await read(x + dx * (distance + 1), y + dy * (distance + 1))
+          if (
+            !near ||
+            !far ||
+            near.some((value, c) => Math.abs(value - far[c]) * distance > 0.08 * value)
+          )
+            continue
+          const reference = core
+            ? (near.map((value, c) => value + distance * (value - far[c])) as RGB)
+            : await read(x, y)
+          if (reference) probes.push({ x: (x + 0.5) / size, y: (y + 0.5) / size, reference })
+          if (probes.length >= 8192) return []
+          break
+        }
+      }
+    }
+    return probes
+  } finally {
+    await file.close()
+  }
+}
+
+const seamDirections = [
+  [-1, 0],
+  [1, 0],
+  [0, -1],
+  [0, 1],
+] as const
+
 async function crop(job: RetouchCropJob): Promise<RetouchCropWireResult> {
   const { width, height } = job
   checkGrid(width, height)
@@ -231,6 +315,7 @@ async function crop(job: RetouchCropJob): Promise<RetouchCropWireResult> {
     : await context(job.sourcePath, width, height, bounds, providerSide)
   return {
     bounds,
+    probes: await seamProbes(job, bounds, coverage, savedTarget, savedProtect),
     providerSide,
     ...(hdr ? { hdr: hdr.mapping } : {}),
     context: contextPng.toString('base64'),
@@ -246,6 +331,7 @@ async function crop(job: RetouchCropJob): Promise<RetouchCropWireResult> {
 async function matchColor(job: RetouchColorMatchJob) {
   const bytes = (value: string) => Buffer.from(value, 'base64')
   const colorMatch = await fitRetouchColorMatch({
+    probes: job.probes,
     contextPng: bytes(job.contextPng),
     candidatePng: bytes(job.candidatePng),
     coverage: bytes(job.coverage),
@@ -259,6 +345,10 @@ async function matchColor(job: RetouchColorMatchJob) {
 
 function run(job: RetouchCropRequest) {
   switch (job.kind) {
+    case 'texture-image':
+      return textureImage(job)
+    case 'texture-sample':
+      return sampleTexture(job)
     case 'base':
       return base(job)
     case 'crop':

@@ -24,6 +24,7 @@ export class RetouchAppServer {
     cwd: string,
     env: NodeJS.ProcessEnv,
     onNotice: (method: string, params: Record<string, unknown>) => void,
+    onTool?: (params: Record<string, unknown>) => Promise<unknown>,
   ) {
     this.child = spawn(executable, args, {
       cwd,
@@ -59,7 +60,27 @@ export class RetouchAppServer {
           const { id, method, params } = message
           if (typeof method === 'string') {
             if (id === undefined) onNotice(method, object(params))
-            else {
+            else if (method === 'item/tool/call' && onTool) {
+              void onTool(object(params)).then(
+                (result) => this.send({ id, result }),
+                (error) =>
+                  this.send({
+                    id,
+                    result: {
+                      success: false,
+                      contentItems: [
+                        {
+                          type: 'inputText',
+                          text:
+                            error instanceof Error
+                              ? error.message
+                              : 'Unavailable texture operation.',
+                        },
+                      ],
+                    },
+                  }),
+              )
+            } else {
               this.send({
                 id,
                 error: { code: -32601, message: 'Unavailable in an Irodori Retouch job' },

@@ -792,7 +792,11 @@ export class PreviewPresenter {
   draw(image: Size, viewport: Size, view: View, parameters: AdjustmentParameters) {
     if (this.disposed || !viewport.width || !viewport.height) return
     this.view = { image, viewport, view, parameters, clippingContext: this.clippingContext }
-    if (this.preparedPending || this.preparedFailedFrame === this.working) return
+    if (
+      this.preparedPending ||
+      (this.preparedFailedFrame && this.preparedFailedFrame === this.working)
+    )
+      return
     if (
       this.preparedOverlay &&
       this.preparedOverlay.descriptor.pointKey !== adjustmentPixelKey(parameters)

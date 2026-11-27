@@ -4,6 +4,7 @@ import { open } from 'node:fs/promises'
 import sharp, { type Metadata } from 'sharp'
 import type { DetailAdmission } from '../../shared/detail-resources'
 import { validateExportAdmission } from '../../shared/export-resources'
+import { validateTextureRecipe } from '../../shared/retouch-texture'
 import { retouchLimits } from '../../shared/retouch'
 import {
   validateHdrRetouchMapping,
@@ -112,6 +113,13 @@ export async function composeRetouch(
       y + size > canonicalHeight
     )
       throw new Error('Retouch placement is outside the current source geometry.')
+    if (repair.texture) {
+      if (domain !== 'linear-srgb') throw new Error('Texture refinement requires an SDR repair.')
+      validateTextureRecipe(repair.texture.recipe, canonicalWidth, canonicalHeight, repair.bounds)
+    }
+    const textureBytes = repair.texture
+      ? repair.texture.recipe.donor[2] * repair.texture.recipe.donor[3] * 4
+      : 0
     const minimumCandidateSide = validateRetouchProviderSide(size, repair.providerSide),
       region = retouchCompositeRegion(repair.bounds, width, height, maskGeometry),
       bandBytes = region.width * Math.min(region.height, RETOUCH_BAND_ROWS) * 16,
@@ -119,6 +127,7 @@ export async function composeRetouch(
       calibrationBytes = distortionBytes + retouchColorCalibrationBytes(repair.colorMatch)
     if (
       admission.reservation.ramBytes +
+        textureBytes * 2 +
         data.buffer.byteLength +
         retouchLimits.candidateBytes +
         4 * patchLimit +
@@ -127,6 +136,7 @@ export async function composeRetouch(
         calibrationBytes >
         admission.policy.ram.effectiveBytes ||
       admission.reservation.vramBytes +
+        textureBytes +
         patchLimit +
         coverageBytes +
         2 * bandBytes +
@@ -135,12 +145,12 @@ export async function composeRetouch(
         admission.policy.vram.effectiveBytes
     )
       throw new Error('Retouch exceeds the managed image memory budget.')
-    return { repair, region, minimumCandidateSide }
+    return { repair, region, minimumCandidateSide, textureBytes }
   })
   signal.throwIfAborted()
   const gpu = await createRetouchGpu()
   try {
-    for (const { repair, region, minimumCandidateSide } of jobs) {
+    for (const { repair, region, minimumCandidateSide, textureBytes } of jobs) {
       const { size } = repair.bounds,
         { content } = await readRepairAsset(repair.patch, retouchLimits.candidateBytes, signal),
         { padded } = await readRepairAsset(repair.coverage, size * size, signal, true),
@@ -179,6 +189,12 @@ export async function composeRetouch(
         signal,
         repair.hdr,
         repair.colorMatch,
+        repair.texture
+          ? {
+              recipe: repair.texture.recipe,
+              pixels: (await readRepairAsset(repair.texture, textureBytes, signal, true)).content,
+            }
+          : undefined,
       )
     }
   } finally {

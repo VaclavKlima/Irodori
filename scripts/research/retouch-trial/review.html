@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>SDR Retouch comparison</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font:
+          15px/1.4 Inter,
+          system-ui,
+          sans-serif;
+        color: #eee;
+        background: #18191b;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+      header,
+      footer,
+      .options {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 16px;
+      }
+      header {
+        border-bottom: 1px solid #45474a;
+      }
+      h1 {
+        font-size: 19px;
+        margin: 0 auto 0 0;
+      }
+      select,
+      button,
+      textarea {
+        font: inherit;
+        color: inherit;
+        background: #282a2d;
+        border: 1px solid #57595e;
+        border-radius: 4px;
+        padding: 4px 8px;
+      }
+      button {
+        cursor: pointer;
+      }
+      button[aria-pressed='true'] {
+        background: #d9c982;
+        color: #151515;
+      }
+      :focus-visible {
+        outline: 2px solid #e4d28a;
+        outline-offset: 2px;
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 2px;
+        background: #515255;
+      }
+      section {
+        min-width: 0;
+        background: #111214;
+      }
+      .pane {
+        height: clamp(260px, calc(100vh - 235px), 85vh);
+        position: relative;
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      .fit {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .fit img {
+        display: block;
+        max-width: 100%;
+        max-height: 100%;
+        width: auto;
+        height: auto;
+      }
+      .native {
+        cursor: grab;
+      }
+      .native img {
+        display: block;
+        max-width: none;
+        max-height: none;
+        margin: auto;
+      }
+      .native:active {
+        cursor: grabbing;
+      }
+      .options {
+        padding: 7px 12px;
+        color: #d6d7d8;
+      }
+      footer {
+        align-items: flex-end;
+      }
+      label {
+        display: inline-flex;
+        gap: 6px;
+        align-items: center;
+      }
+      textarea {
+        height: 38px;
+        min-width: 160px;
+      }
+      small,
+      output {
+        color: #c4c5c8;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>SDR Retouch comparison</h1>
+      <label
+        >Photograph
+        <select id="photo"></select
+      ></label>
+      <button id="fit" aria-pressed="true">Fit</button
+      ><button id="native" aria-pressed="false">100%</button>
+      <label
+        >Detail
+        <select id="detail"></select
+      ></label>
+    </header>
+    <main>
+      <section>
+        <div class="options">
+          <label
+            >Left
+            <select id="left"></select
+          ></label>
+        </div>
+        <div class="pane fit" tabindex="0" aria-label="Left photograph">
+          <img draggable="false" alt="Left comparison" />
+        </div>
+      </section>
+      <section>
+        <div class="options">
+          <label
+            >Right
+            <select id="right"></select
+          ></label>
+        </div>
+        <div class="pane fit" tabindex="0" aria-label="Right photograph">
+          <img draggable="false" alt="Right comparison" />
+        </div>
+      </section>
+    </main>
+    <footer>
+      <label
+        >Preference
+        <select id="choice">
+          <option value="">Choose…</option>
+          <option value="left">Left</option>
+          <option value="right">Right</option>
+          <option value="tie">Tie</option>
+          <option value="unsure">Can’t tell</option>
+          <option value="reject">Reject both</option>
+        </select></label
+      >
+      <label
+        >Visible defects
+        <textarea id="notes" aria-label="Visible defects" maxlength="2000"></textarea>
+      </label>
+      <button id="save">Record verdict</button><button id="download">Download verdicts</button>
+      <output id="status" aria-live="polite"></output>
+    </footer>
+    <script>
+      const trial = /* REVIEW_DATA */ null
+      const el = (id) => document.getElementById(id)
+      const panes = [...document.querySelectorAll('.pane')],
+        selects = [el('left'), el('right')]
+      const photo = el('photo'),
+        detail = el('detail'),
+        key = 'irodori-retouch-' + trial.reviewId
+      let current,
+        mode = 'fit',
+        drag = null,
+        selection = 0,
+        records = {}
+      try {
+        records = JSON.parse(localStorage.getItem(key) || '{}')
+      } catch {}
+      const options = (select, items) =>
+        select.replaceChildren(...items.map(([text, value]) => new Option(text, value)))
+      const status = (text) => {
+        el('status').textContent = text
+      }
+      const pairKey = () => [current.id, ...selects.map((s) => s.value)].join('/')
+      function previous() {
+        const record = records[pairKey()]
+        el('notes').value = record?.notes || ''
+        el('choice').value = record?.choice || ''
+        status(
+          record ? 'Verdict recorded.' : mode === 'native' ? 'Drag either image to pan both.' : '',
+        )
+      }
+      function center() {
+        if (mode !== 'native') return
+        const [, x, y] = current.views[Number(detail.value)]
+        for (const p of panes) {
+          p.scrollLeft = x - p.clientWidth / 2
+          p.scrollTop = y - p.clientHeight / 2
+        }
+      }
+      function show() {
+        const ticket = ++selection
+        for (const [i, p] of panes.entries()) {
+          p.className = 'pane ' + mode
+          const img = p.firstElementChild
+          img.src = current.versions.find((v) => v.letter === selects[i].value).file
+          img
+            .decode()
+            .then(() => {
+              if (selection === ticket) center()
+            })
+            .catch(() => {
+              if (selection === ticket)
+                status(
+                  'The photograph could not be loaded. Open the local review link or its comparison board.',
+                )
+            })
+        }
+        for (const id of ['fit', 'native']) el(id).setAttribute('aria-pressed', String(id === mode))
+        center()
+        previous()
+      }
+      function changePhoto() {
+        current = trial.cases[Number(photo.value)]
+        options(
+          detail,
+          current.views.map(([name], i) => [name, i]),
+        )
+        for (const [i, s] of selects.entries()) {
+          options(
+            s,
+            current.versions.map((v) => [v.letter, v.letter]),
+          )
+          s.value = current.pair[i]
+        }
+        mode = 'fit'
+        show()
+      }
+      options(
+        photo,
+        trial.cases.map((c, i) => [c.title, i]),
+      )
+      photo.onchange = changePhoto
+      el('fit').onclick = () => {
+        mode = 'fit'
+        show()
+      }
+      el('native').onclick = () => {
+        mode = 'native'
+        show()
+      }
+      detail.onchange = () => {
+        mode = 'native'
+        show()
+      }
+      for (const [i, s] of selects.entries()) {
+        let last = ''
+        s.onfocus = () => {
+          last = s.value
+        }
+        s.onchange = () => {
+          if (s.value === selects[1 - i].value)
+            selects[1 - i].value =
+              last && last !== s.value
+                ? last
+                : current.versions.find((v) => v.letter !== s.value).letter
+          last = s.value
+          show()
+        }
+      }
+      for (const [i, p] of panes.entries()) {
+        p.onscroll = () => {
+          if (mode === 'native') {
+            const q = panes[1 - i]
+            if (Math.abs(q.scrollLeft - p.scrollLeft) > 1) q.scrollLeft = p.scrollLeft
+            if (Math.abs(q.scrollTop - p.scrollTop) > 1) q.scrollTop = p.scrollTop
+          }
+        }
+        p.onpointerdown = (e) => {
+          if (mode !== 'native' || e.button !== 0 || e.target !== p.firstElementChild) return
+          drag = [p, e.clientX, e.clientY, p.scrollLeft, p.scrollTop]
+          p.setPointerCapture(e.pointerId)
+        }
+        p.onpointermove = (e) => {
+          if (drag?.[0] === p) {
+            p.scrollLeft = drag[3] + drag[1] - e.clientX
+            p.scrollTop = drag[4] + drag[2] - e.clientY
+          }
+        }
+        p.onlostpointercapture = () => {
+          drag = null
+        }
+      }
+      el('save').onclick = async () => {
+        const choice = el('choice').value
+        if (!choice) {
+          status('Choose a preference first.')
+          return
+        }
+        records[pairKey()] = {
+          photo: current.id,
+          left: selects[0].value,
+          right: selects[1].value,
+          choice,
+          notes: el('notes').value,
+          at: new Date().toISOString(),
+        }
+        try {
+          localStorage.setItem(key, JSON.stringify(records))
+          status('Verdict recorded on this device.')
+        } catch {
+          status('Verdict recorded in this tab. Download to keep it.')
+        }
+        if (location.protocol === 'http:') {
+          try {
+            const response = await fetch('verdict', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ reviewId: trial.reviewId, ...records[pairKey()] }),
+            })
+            if (!response.ok) throw Error()
+            status('Verdict saved with the trial.')
+          } catch {
+            status('Download your verdict to keep a copy.')
+          }
+        }
+      }
+      el('download').onclick = () => {
+        const blob = new Blob(
+          [
+            JSON.stringify(
+              { reviewId: trial.reviewId, photographerVerdicts: Object.values(records) },
+              null,
+              2,
+            ),
+          ],
+          { type: 'application/json' },
+        )
+        const url = URL.createObjectURL(blob),
+          link = document.createElement('a')
+        link.href = url
+        link.download = 'retouch-photographer-verdicts.json'
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
+      changePhoto()
+    </script>
+  </body>
+</html>

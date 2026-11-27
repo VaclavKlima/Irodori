@@ -464,3 +464,57 @@ test('Sony RAW Retouch preserves HDR, lens and crop geometry through preview and
     await previews.close()
   }
 })
+
+test('native texture on a scaled fill blends partial Protect once and preserves untouched words', async () => {
+  const dir = test.info().outputPath('texture')
+  await mkdir(dir, { recursive: true })
+  const size = 1030,
+    width = size + 12,
+    height = size + 8,
+    bounds = { x: 3, y: 2, size }
+  const coverage = Buffer.alloc(size * size)
+  // One column has full Protect, one partial, and the last has full effective coverage.
+  for (let y = 10; y < 35; y++) {
+    coverage[y * size + 18] = 128
+    coverage[y * size + 19] = 255
+    coverage[y * size + 20] = 255
+  }
+  const fill = await fixtureRepair(dir, 'fill', bounds, [255, 0, 0], coverage, 1024 / size)
+  const donor = Buffer.alloc(16 * 16 * 4)
+  donor.fill(Buffer.from([0, 255, 0, 255]))
+  const path = join(dir, 'texture.rgba')
+  await writeFile(path, donor)
+  const recipe = {
+    version: 1 as const,
+    target: [
+      [13, 7],
+      [23, 7],
+      [23, 38],
+      [13, 38],
+    ] as [number, number][],
+    donor: [0, 0, 16, 16] as [number, number, number, number],
+    slope: 0,
+    leftBias: [0, 0, 0] as [number, number, number],
+    rightBias: [0, 0, 0] as [number, number, number],
+  }
+  const repair = { ...fill, providerSide: 1024, texture: { path, sha256: sha(donor), recipe } }
+  const data = new Float32Array(width * height * 4).fill(1),
+    original = data.slice()
+  const frame = { width, height, data }
+  await composeRetouch(frame, [repair], cropAdmission(), new AbortController().signal)
+  const at = (localX: number) => ((bounds.y + 21) * width + bounds.x + localX) * 4
+  const weight = 128 / 255,
+    feather = (t: number) => t * t * (3 - 2 * t)
+  expect(Array.from(data.slice(at(17), at(17) + 4))).toEqual([1, 1, 1, 1])
+  const alpha = feather(1.5 / 5)
+  expect(data[at(18)]).toBeCloseTo(1 - alpha * weight, 6)
+  expect(data[at(18) + 1]).toBeCloseTo(1 - weight + alpha * weight, 6)
+  expect(data[at(18) + 2]).toBeCloseTo(1 - weight, 6)
+  expect(data[at(19) + 1]).toBeCloseTo(feather(0.5 / 5), 6)
+  expect(Array.from(data.slice(at(20), at(20) + 4))).toEqual([1, 0, 0, 1])
+  expect(data.slice(0, width * 8)).toEqual(original.slice(0, width * 8))
+  await writeFile(path, Buffer.alloc(donor.length))
+  await expect(
+    composeRetouch(frame, [repair], cropAdmission(), new AbortController().signal),
+  ).rejects.toThrow('saved pixels')
+})

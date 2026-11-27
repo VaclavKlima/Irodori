@@ -170,6 +170,12 @@
   border-radius: 4px;
   background: var(--surface-overlay);
 }
+.previewStage[data-retouch-comparison='true'] > .previewToolbar {
+  position: relative;
+  inset: auto;
+  align-self: flex-start;
+  margin: 8px 9px 0;
+}
 .filename {
   display: flex;
   align-items: center;

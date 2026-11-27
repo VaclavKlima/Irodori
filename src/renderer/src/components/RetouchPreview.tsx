@@ -171,7 +171,9 @@ function Candidate({
       return
     }
     const target = canvas.current
-    const context = target.getContext('2d')
+    // This canvas only blits the verified SDR bitmap. A readback-backed surface also
+    // allows presentation to confirm the opaque frame on Wayland.
+    const context = target.getContext('2d', { willReadFrequently: true })
     if (!context) {
       presented(frame.requestId, 'The repair preview could not be displayed.')
       return
@@ -179,9 +181,12 @@ function Candidate({
     const dpr = window.devicePixelRatio || 1
     const { width, height } = geometry.viewport
     const { x, y, scale } = geometry.view
-    target.width = Math.max(1, Math.round(width * dpr))
-    target.height = Math.max(1, Math.round(height * dpr))
+    const rasterWidth = Math.max(1, Math.round(width * dpr)),
+      rasterHeight = Math.max(1, Math.round(height * dpr))
+    if (target.width !== rasterWidth) target.width = rasterWidth
+    if (target.height !== rasterHeight) target.height = rasterHeight
     context.setTransform(dpr, 0, 0, dpr, 0, 0)
+    context.clearRect(0, 0, width, height)
     context.imageSmoothingEnabled = Math.abs(scale - 1) > 1e-6
     context.drawImage(
       loaded.bitmap,
@@ -190,7 +195,21 @@ function Candidate({
       frame.width * scale,
       frame.height * scale,
     )
-    const notification = requestAnimationFrame(() => presented(frame.requestId))
+    const left = (width - frame.width * scale) / 2 + x,
+      top = (height - frame.height * scale) / 2 + y
+    const sampleX = Math.floor(
+      ((Math.max(0, left) + Math.min(width, left + frame.width * scale)) * dpr) / 2,
+    )
+    const sampleY = Math.floor(
+      ((Math.max(0, top) + Math.min(height, top + frame.height * scale)) * dpr) / 2,
+    )
+    const shown = context.getImageData(sampleX, sampleY, 1, 1).data[3] !== 0
+    const notification = requestAnimationFrame(() =>
+      presented(
+        frame.requestId,
+        shown ? undefined : 'The repair bitmap could not be presented. Retry preview.',
+      ),
+    )
     return () => cancelAnimationFrame(notification)
   }, [frame, geometry, loaded, matching, presented, visible])
   return (
@@ -200,6 +219,7 @@ function Candidate({
       role="img"
       aria-label="Retouch candidate"
       data-testid="retouch-candidate"
+      data-frame-sha256={frame.sha256}
       hidden={!visible || !matching || loaded?.requestId !== frame.requestId}
     />
   )

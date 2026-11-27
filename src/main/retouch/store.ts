@@ -5,7 +5,13 @@ import type { DatabaseSync } from 'node:sqlite'
 import { retouchLimits, type RetouchRepair } from '../../shared/retouch'
 import type { RetouchRenderRepair } from '../../shared/retouch-render'
 
+export interface NativeRetouchTexture {
+  recipe: import('../../shared/retouch-texture').RetouchTextureRecipe
+  pixels: Uint8Array
+}
+
 export interface RetouchAsset {
+  texture?: NativeRetouchTexture
   id: string
   patch: Uint8Array
   coverage: Uint8Array
@@ -23,6 +29,12 @@ export function installRetouchSchema(db: DatabaseSync): void {
       patch_sha256 TEXT NOT NULL, coverage_sha256 TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS retouch_photo_assets ON retouch_assets(photo_id);
+    CREATE TABLE IF NOT EXISTS retouch_textures (
+      asset_id TEXT PRIMARY KEY REFERENCES retouch_assets(id) ON DELETE CASCADE,
+      recipe TEXT NOT NULL, pixels BLOB NOT NULL, sha256 TEXT NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS remove_retouch_texture AFTER DELETE ON retouch_assets
+      BEGIN DELETE FROM retouch_textures WHERE asset_id = old.id; END;
     CREATE TRIGGER IF NOT EXISTS remove_retouch AFTER DELETE ON photos
       BEGIN DELETE FROM retouch_assets WHERE photo_id = old.id; END;
   `)
@@ -48,6 +60,15 @@ export function publishRetouchAsset(
       sha256(asset.patch),
       sha256(asset.coverage),
     )
+    if (asset.texture) {
+      const { recipe, pixels } = asset.texture
+      db.prepare('INSERT INTO retouch_textures VALUES (?, ?, ?, ?)').run(
+        asset.id,
+        JSON.stringify(recipe),
+        pixels,
+        sha256(pixels),
+      )
+    }
   }
   validateRetouchAssetReferences(db, photoId, repairs)
 }
@@ -58,14 +79,23 @@ export function validateRetouchAssetReferences(
   repairs?: RetouchRepair[],
 ) {
   if (!repairs?.length) return
-  const hasAsset = db.prepare('SELECT 1 FROM retouch_assets WHERE photo_id = ? AND id = ?')
-  for (const repair of repairs)
-    if (!hasAsset.get(photoId, repair.assetId))
+  const lookup = db.prepare(
+    'SELECT sha256 FROM retouch_assets LEFT JOIN retouch_textures ON asset_id=id WHERE photo_id=? AND id=?',
+  )
+  for (const repair of repairs) {
+    const row = lookup.get(photoId, repair.assetId)
+    if (!row || (row.sha256 ?? undefined) !== repair.textureSha256)
       throw new Error('This edit refers to unavailable Retouch pixels.')
+  }
 }
 
 function validateAsset(asset: RetouchAsset, side: number): void {
   if (
+    (asset.texture &&
+      (!(asset.texture.pixels instanceof Uint8Array) ||
+        asset.texture.pixels.byteLength !==
+          asset.texture.recipe.donor[2] * asset.texture.recipe.donor[3] * 4 ||
+        asset.texture.pixels.byteLength > retouchLimits.nativeContextSide ** 2 * 4)) ||
     !(asset.patch instanceof Uint8Array) ||
     asset.patch.byteLength === 0 ||
     asset.patch.byteLength > retouchLimits.candidateBytes ||
@@ -92,6 +122,12 @@ export class RetouchAssets {
       )
       .get(photoId, repair.assetId) as RetouchAsset | undefined
     if (!asset) throw new Error('The saved Retouch pixels are unavailable.')
+    const texture = this.db
+      .prepare('SELECT recipe, pixels FROM retouch_textures WHERE asset_id = ?')
+      .get(asset.id) as { recipe: string; pixels: Uint8Array } | undefined
+    if ((texture ? sha256(texture.pixels) : undefined) !== repair.textureSha256)
+      throw new Error('The saved native texture pixels changed.')
+    if (texture) asset.texture = { recipe: JSON.parse(texture.recipe), pixels: texture.pixels }
     validateAsset(asset, repair.bounds.size)
     return asset
   }
@@ -107,17 +143,28 @@ export class RetouchAssets {
 
   references(photoId: string, repairs: RetouchRepair[]): RetouchRenderRepair[] {
     const statement = this.db.prepare(
-      'SELECT patch_sha256, coverage_sha256 FROM retouch_assets WHERE photo_id = ? AND id = ?',
+      'SELECT patch_sha256, coverage_sha256, recipe, sha256 FROM retouch_assets LEFT JOIN retouch_textures ON asset_id = id WHERE photo_id = ? AND id = ?',
     )
     return repairs
       .filter((repair) => repair.enabled)
       .map((repair) => {
         const row = statement.get(photoId, repair.assetId) as
-          { patch_sha256: string; coverage_sha256: string } | undefined
-        if (!row) throw new Error('The saved Retouch pixels are unavailable.')
+          | { patch_sha256: string; coverage_sha256: string; recipe: string | null; sha256: string }
+          | undefined
+        if (!row || (row.sha256 ?? undefined) !== repair.textureSha256)
+          throw new Error('The saved Retouch pixels are unavailable.')
         const directory = join(this.cache, photoId, repair.assetId)
         return {
           bounds: repair.bounds,
+          ...(row.recipe
+            ? {
+                texture: {
+                  path: join(directory, 'texture.rgba'),
+                  sha256: row.sha256,
+                  recipe: JSON.parse(row.recipe),
+                },
+              }
+            : {}),
           ...(repair.hdr ? { hdr: repair.hdr } : {}),
           ...(repair.colorMatch ? { colorMatch: repair.colorMatch } : {}),
           ...(repair.providerSide === undefined ? {} : { providerSide: repair.providerSide }),
@@ -168,6 +215,8 @@ export class RetouchAssets {
       { path: patch, data: asset.patch },
       { path: coverage, data: asset.coverage },
     ]
+    const texturePath = join(directory, 'texture.rgba')
+    if (asset.texture) outputs.push({ path: texturePath, data: asset.texture.pixels })
     for (const { path, data } of outputs) {
       const temp = join(directory, randomUUID())
       try {
@@ -178,6 +227,15 @@ export class RetouchAssets {
       }
     }
     return {
+      ...(asset.texture
+        ? {
+            texture: {
+              path: texturePath,
+              sha256: sha256(asset.texture.pixels),
+              recipe: asset.texture.recipe,
+            },
+          }
+        : {}),
       patch: { path: patch, sha256: sha256(asset.patch) },
       coverage: { path: coverage, sha256: sha256(asset.coverage) },
     }

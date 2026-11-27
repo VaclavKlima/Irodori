@@ -78,8 +78,27 @@ const cwd = process.cwd()
 const response = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
 const notice = (method, params) => response({ method, params })
 let publishCandidate
+const texture = readdirSync(cwd).length===0
+let step=0,box,suggestion
+const invoke=(tool,args,turn=turnId)=>response({id:'tool-'+(++step),method:'item/tool/call',params:{threadId,turnId:turn,callId:'call-'+step,namespace:'irodori_texture',tool,arguments:args}})
 for await (const line of createInterface({ input: process.stdin })) {
-  const { id, method, params } = JSON.parse(line)
+  const { id, method, params, result } = JSON.parse(line)
+  if (typeof id==='string' && id.startsWith('tool-')) {
+    if(step===1) {assert.equal(result.success,false);invoke('texture_context',{});continue}
+    assert.equal(result.success,true,JSON.stringify(result.contentItems[0]))
+    if(step===2) {
+      const {repairBounds:b}=JSON.parse(result.contentItems[0].text), edge=Math.min(900,b.size)
+      box=[b.x+Math.floor((b.size-edge)/2),b.y+Math.floor((b.size-edge)/2),edge,edge]
+      suggestion={target:[[b.x,b.y],[b.x+b.size,b.y],[b.x+b.size,b.y+b.size],[b.x,b.y+b.size]],donor:[0,0,16,16],slope:0.1}
+      invoke('texture_inspect',{view:'original',box})
+    } else if(step===3) invoke('texture_inspect',{view:'original',box:[0,0,16,16]})
+    else if(step===4) invoke('texture_inspect',{view:'fill',box})
+    else if(step===5) invoke('texture_preview',suggestion)
+    else if(step===6) invoke('texture_inspect',{view:'refined',box})
+    else if(step===7) invoke('texture_finish',{choice:'refined',reason:'The sampled texture follows the surface.'})
+    else notice('turn/completed',{threadId,turn:{id:turnId,status:'completed'}})
+    continue
+  }
   if (id === undefined) continue
   const reply = (result) => response({ id, result })
   appendFileSync(log, method + '\\n')
@@ -93,14 +112,24 @@ for await (const line of createInterface({ input: process.stdin })) {
     model_provider: 'openai', cli_auth_credentials_store: 'file',
     agents: { enabled: false }, skills: { include_instructions: false, bundled: { enabled: false } },
     plugins: { _default: { enabled: false } },
-    features: { ...flags, image_generation: true, code_mode: { enabled: false, direct_only_tool_namespaces: ['image_gen'] } },
+    features: { ...flags, image_generation: !texture, code_mode: { enabled: false, direct_only_tool_namespaces: [texture?'irodori_texture':'image_gen'] } },
   } })
   if (method === 'account/read') reply({ account: { type: 'chatgpt' } })
+  if (method === 'thread/start' && texture) {
+    assert.equal(params.dynamicTools.length,1)
+    assert.equal(params.dynamicTools[0].name,'irodori_texture')
+    assert.deepEqual(params.dynamicTools[0].tools.map(t=>t.name),['texture_context','texture_inspect','texture_preview','texture_finish'])
+  }
   if (method === 'thread/start') reply({
     thread: { id: threadId }, cwd, runtimeWorkspaceRoots: [cwd],
     activePermissionProfile: { id: 'irodori-retouch', extends: null },
     approvalPolicy: 'never', modelProvider: 'openai', instructionSources: [],
   })
+  if(method==='turn/start' && texture) {
+    reply({turn:{id:turnId}})
+    invoke('texture_context',{},oldTurn)
+    continue
+  }
   if (method === 'turn/start') {
     assert.deepEqual(readdirSync(cwd).sort(), ['context.png', 'guide.png'])
     assert(params.input[0].text.includes('Red marks the repair area'))
@@ -144,7 +173,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (method === 'turn/interrupt') {
     assert.deepEqual(params, { threadId, turnId })
-    publishCandidate()
+    publishCandidate?.()
     appendFileSync(log, 'late-candidate' + '\\n')
     notice('turn/completed', { threadId, turn: { id: turnId, status: 'completed' } })
     reply({})

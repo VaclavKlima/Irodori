@@ -264,3 +264,29 @@ test('rejects masks and images that do not share the disclosed geometry', async 
     'The Retouch color match does not share the disclosed crop.',
   )
 })
+
+test('native seam evidence supports dark pixels and shifts confined to the feather', async () => {
+  const side = 256
+  const context = await contextPng(side, () => [0.008, 0.013, 0.022])
+  for (const reference of [
+    [0.008, 0.013, 0.022],
+    [0.16, 0.25, 0.38],
+  ] as RGB[]) {
+    const candidate = await contextPng(side, (x) =>
+      x < 0.27 ? (reference.map((value) => value * 1.28) as RGB) : reference,
+    )
+    const probes = Array.from({ length: 140 }, (_, i) => ({
+      x: 0.25,
+      y: (i + 55.5) / side,
+      reference,
+    }))
+    const fit = await fitRetouchColorMatch({
+      ...masks(side),
+      contextPng: context,
+      candidatePng: candidate,
+      probes,
+    })
+    validateRetouchColorMatch(fit)
+    expect(fit.anchors.some(({ gain }) => gain[1] < 0.85)).toBe(true)
+  }
+})

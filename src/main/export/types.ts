@@ -47,6 +47,7 @@ export interface ExportManifest {
   pipeline: {
     retouch?: string
     hdrRetouch?: string
+    textureRetouch?: string
     display: string
     hdrContent: string
     adjustments: string

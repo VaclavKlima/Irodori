@@ -1,3 +1,4 @@
+import type { SeamProbe } from './crop-contract'
 import sharp from 'sharp'
 import { SRGB_TO_2020, type RGB } from '../../shared/hdr'
 import { retouchLimits } from '../../shared/retouch'
@@ -14,6 +15,7 @@ import {
 } from '../../shared/retouch-render'
 
 interface ColorMatchInput {
+  probes?: SeamProbe[]
   contextPng: Uint8Array
   candidatePng: Uint8Array
   coverage: Uint8Array
@@ -552,6 +554,50 @@ function fitEdgeResiduals(boundary: Samples[], side: number, base: Anchor[], max
   return anchors
 }
 
+function fitNativeSeam(
+  probes: SeamProbe[],
+  candidate: Awaited<ReturnType<typeof decodePng>>,
+  peak: number,
+  hdr?: HdrRetouchMapping,
+): RetouchColorMatch | undefined {
+  const samples: Samples = { training: [], heldOut: [] }
+  const weights = lumaWeights(!!hdr)
+  const logRange = hdr ? hdrRetouchLogRange(hdr) : 0
+  for (const { x, y, reference } of probes) {
+    const pixel =
+      (Math.floor(y * candidate.width) * candidate.width + Math.floor(x * candidate.width)) * 4
+    const rgb = channels.map((c) => linearByByte[candidate.data[pixel + c]]) as RGB
+    if (rgb.some((value) => value === 0 || value === 1)) continue
+    const maximum = Math.max(...rgb)
+    const scale = hdr ? (HDR_RETOUCH_KNEE * Math.expm1(maximum * logRange)) / maximum : 1
+    const linear = hdr
+      ? (channels.map(
+          (c) =>
+            scale * channels.reduce<number>((sum, j) => sum + SRGB_TO_2020[c * 3 + j] * rgb[j], 0),
+        ) as RGB)
+      : rgb
+    const sample = matchedSample(reference, linear, x, y, weights, 0.8)
+    if (sample) recordSample(samples, sample, x * fittingEdge, y * fittingEdge)
+  }
+  const anchors = fitAnchors(samples.training)
+  if (verifyFit(samples.heldOut, anchors, peak)) {
+    const edgeAnchors = fitEdgeResiduals([samples], fittingEdge, anchors, peak)
+    return {
+      version: RETOUCH_COLOR_MATCH_VERSION,
+      anchors,
+      ...(edgeAnchors.length ? { edgeAnchors } : {}),
+    }
+  }
+  const edgeAnchors = fitEdgeResiduals([samples], fittingEdge, [], peak)
+  if (!edgeAnchors.length) return
+  // The existing GPU recipe requires a base anchor. Identity leaves only the local offsets.
+  return {
+    version: RETOUCH_COLOR_MATCH_VERSION,
+    anchors: [{ x: 0.5, y: 0.5, gain: [1, 1, 1], color: [0, 1 / 3, 1 / 3], radius: [1, 0.1, 0.1] }],
+    edgeAnchors,
+  }
+}
+
 /** Estimate a reviewable correction from unchanged, locally smooth context outside the repair. */
 export async function fitRetouchColorMatch(
   input: ColorMatchInput,
@@ -574,6 +620,7 @@ export async function fitRetouchColorMatch(
     candidate.width < reference.width
   )
     throw new Error('The Retouch color match does not share the disclosed crop.')
+  if (input.probes) return fitNativeSeam(input.probes, candidate, hdr?.peak ?? 1, hdr)
   const side = Math.min(fittingEdge, reference.width)
   if (side < 24) return
   const masks = excludedPixels(input, side)

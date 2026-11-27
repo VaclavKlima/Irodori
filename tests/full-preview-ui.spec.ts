@@ -6,6 +6,11 @@ import { PREVIEW_VERSION } from '../src/main/full-previews'
 import { expect, test } from './electron.fixture'
 import { choose, expectImportComplete, importPhotos } from './import.helpers'
 
+interface HandoffGates {
+  releaseFrame(): void
+  releaseWorking(): void
+}
+
 async function openMinimumConsole(app: ElectronApplication, page: Page) {
   const nativeWindow = await app.browserWindow(page)
   await nativeWindow.evaluate((window) => {
@@ -90,17 +95,29 @@ test('opens cached photos with only a matching blurred placeholder, including af
   // Reload drops the bounded bitmap cache while preserving the leased disk cache.
   await page.addInitScript(() => {
     const original = window.fetch
-    let release!: () => void
-    const pending = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    ;(window as unknown as { releaseFrame: () => void }).releaseFrame = release
+    function gate() {
+      let release!: () => void
+      const promise = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return { promise, release }
+    }
+    const frame = gate()
+    const working = gate()
+    Object.assign(window, {
+      releaseFrame: frame.release,
+      releaseWorking: working.release,
+    } satisfies HandoffGates)
     window.fetch = async (...args) => {
-      if (String(args[0]).includes('/full/')) await pending
+      const url = String(args[0])
+      if (url.includes('/full/')) await frame.promise
+      if (url.includes('/linear/')) await working.promise
       return original(...args)
     }
   })
   await page.reload()
+  const canvas = page.getByTestId('main-preview')
+  const loading = page.getByText('Loading preview…', { exact: true })
   try {
     await expect(viewport).toHaveAttribute('data-resolution', 'placeholder')
     const placeholder = page.getByTestId('preview-placeholder')
@@ -109,15 +126,42 @@ test('opens cached photos with only a matching blurred placeholder, including af
     expect(placeholderUrl).toContain(`/placeholder/${PREVIEW_VERSION}/`)
     await expect(page.getByTestId('main-preview')).not.toBeVisible()
     await expect(viewport.locator('img[src*="/preview"]')).toHaveCount(0)
-    await page.evaluate(() => (window as unknown as { releaseFrame: () => void }).releaseFrame())
+    await expect(placeholder).toHaveJSProperty('complete', true)
+    await expect(loading).toBeHidden()
+    await page.evaluate(() => (window as unknown as HandoffGates).releaseFrame())
     await expect(viewport).toHaveAttribute('data-resolution', 'full')
-    await expect(page.getByTestId('main-preview')).toHaveAttribute(
+    await expect(canvas).toHaveAttribute(
       'data-src',
       placeholderUrl.replace('/placeholder/', '/full/'),
     )
+    await expect(canvas).toHaveAttribute('data-backend', 'canvas2d')
+    await expect(canvas).toHaveAttribute('data-presentation-serial', /[1-9]/)
+    await expect(canvas).toBeVisible()
     await expect(placeholder).toHaveCount(0)
+    await expect
+      .poll(() =>
+        page.evaluate(
+          async () =>
+            (await window.irodori.getPreviewDiagnostics()).presentation?.timings.firstUsefulMs,
+        ),
+      )
+      .toBeGreaterThan(0)
+    expect(
+      await page.evaluate(
+        async () =>
+          (await window.irodori.getPreviewDiagnostics()).presentation?.timings.nativeEditingReadyMs,
+      ),
+    ).toBeUndefined()
+    await page.evaluate(() => (window as unknown as HandoffGates).releaseWorking())
+    await expect(canvas).toHaveAttribute('data-backend', 'webgl2')
+    await expect(canvas).toHaveAttribute('data-presentation-serial', /[1-9]/)
+    await expect(canvas).toBeVisible()
   } finally {
-    await page.evaluate(() => (window as unknown as { releaseFrame: () => void }).releaseFrame())
+    await page.evaluate(() => {
+      const gates = window as unknown as HandoffGates
+      gates.releaseFrame()
+      gates.releaseWorking()
+    })
   }
 })
 

@@ -45,6 +45,7 @@ import type { WhiteBalancePickerController } from '../hooks/useWhiteBalancePicke
 import type { ToneCurvesController } from '../hooks/useToneCurves'
 import type { MasksController } from '../hooks/useMasks'
 import type { RetouchController } from '../hooks/useRetouch'
+import { RetouchComparison } from './Retouch'
 import { RetouchPreview } from './RetouchPreview'
 import { hasMaskedTexture, pointOnlyMaskAdjustments } from '../../../shared/masked-texture'
 import { maskCanonicalPoint } from '../../../shared/mask-geometry'
@@ -67,6 +68,7 @@ import {
   type View,
 } from '../preview/geometry'
 import { HdrPresenter } from '../preview/hdr-presenter'
+import { imageResourceOwners } from '../preview/image-resource-owners'
 import { clippingOverlayPixels } from '../preview/clipping-overlay'
 import {
   confirmedAdjustments,
@@ -93,6 +95,12 @@ import { EditComparisonPreview } from './EditComparisonPreview'
 import { selectionScreenPoint } from '../preview/object-selection-geometry'
 import { neutralMaskColor, neutralMaskLight } from '../../../shared/masks'
 import { maskCoverageNodes, maskTreeHasEdges } from '../../../shared/masks-gpu'
+
+function retainBitmapCanvas(canvas: HTMLCanvasElement | null) {
+  if (!canvas) return
+  const bytes = canvas.width * canvas.height * 4
+  return imageResourceOwners.register(() => ({ ramBytes: bytes, vramBytes: bytes })).release
+}
 
 interface Model {
   loaded: boolean
@@ -580,7 +588,8 @@ function CurrentPhotoPreview({
     !suspended,
   )
   const [displayedUrl, setDisplayedUrl] = useState('')
-  const [rasterReady, setRasterReady] = useState(false)
+  const [rasterFrame, setRasterFrame] = useState<{ key: string; url?: string } | null>(null)
+  const [loadedPlaceholder, setLoadedPlaceholder] = useState('')
   const [hdrReady, setHdrReady] = useState(false)
   const [analysisPresentationSerial, setAnalysisPresentationSerial] = useState(0)
   const [rasterHistogramError, setRasterHistogramError] = useState<string | undefined>()
@@ -632,6 +641,7 @@ function CurrentPhotoPreview({
   const selectedAt = useRef(0)
   const firstPresentedMs = useRef<number | undefined>(undefined)
   const firstUsefulMs = useRef<number | undefined>(undefined)
+  const nativeEditingReadyMs = useRef<number | undefined>(undefined)
   const firstSurfacePresented = useCallback(
     (offer: HdrFirstSurfaceOffer, phase: 'fenced' | 'painted' | 'invalidated') => {
       if (phase === 'invalidated') {
@@ -697,6 +707,7 @@ function CurrentPhotoPreview({
     selectedAt.current = performance.now()
     firstPresentedMs.current = undefined
     firstUsefulMs.current = undefined
+    nativeEditingReadyMs.current = undefined
   }, [photo?.id, suspended])
   const cachedPresented = useCallback(
     (presented: boolean) => {
@@ -709,8 +720,10 @@ function CurrentPhotoPreview({
     },
     [publishMaskPresentation],
   )
-  const fullVisible = Boolean(full.preview && (displayedUrl || full.preview.linear?.hdr))
-  const live = useWorkingPreview(full.preview, fullVisible && !suspended)
+  const sourceReady = Boolean(
+    full.preview && (displayedUrl === full.preview.url || full.preview.linear?.hdr),
+  )
+  const live = useWorkingPreview(full.preview, sourceReady && !suspended)
   const { generation } = live
   const working = live.working
   const { mode, split, hdrRanges, analyze, update } = tools
@@ -726,7 +739,7 @@ function CurrentPhotoPreview({
     !!full.preview?.requiresUnfilteredComparison && mode !== 'after' && !cropping
   const comparison = useComparisonPreview(
     full.preview,
-    comparisonRequired && !suspended && fullVisible,
+    comparisonRequired && !suspended && sourceReady,
   )
   const comparisonAlias =
     !!comparison.preview?.linear &&
@@ -773,6 +786,10 @@ function CurrentPhotoPreview({
         'pending')
   const presenterRoute = hdrSurface ? 'hdr' : editingSurface ? 'raster-edit' : 'raster-preview'
   const hdrPresentationOwner = JSON.stringify([hdrOwnerKey, generation, hdrAttempt])
+  const canvasKey = `${hdrPresentationOwner}-${presenterRoute}`
+  const rasterReady =
+    rasterFrame?.key === canvasKey &&
+    (presenterRoute !== 'raster-preview' || rasterFrame.url === full.preview?.url)
   const retryOwner = useRef(hdrPresentationOwner)
   useLayoutEffect(() => {
     retryOwner.current = hdrPresentationOwner
@@ -951,6 +968,8 @@ function CurrentPhotoPreview({
       if (cancelled) return
       if (ready) firstPresentedMs.current ??= performance.now() - selectedAt.current
       if (ready) firstUsefulMs.current ??= firstPresentedMs.current
+      if (ready && editingSurface)
+        nativeEditingReadyMs.current ??= performance.now() - selectedAt.current
       void window.irodori.reportPreviewPresentation({
         photoId: preview?.photoId ?? firstSurface!.photoId,
         revision: preview
@@ -966,11 +985,9 @@ function CurrentPhotoPreview({
             ? {
                 ...JSON.parse(image.current?.dataset.loadTimings ?? '{}'),
                 firstUsefulMs: firstUsefulMs.current!,
-                ...(ready
-                  ? {
-                      selectionToPresentedMs: firstPresentedMs.current!,
-                      nativeEditingReadyMs: firstPresentedMs.current!,
-                    }
+                ...(ready ? { selectionToPresentedMs: firstPresentedMs.current! } : {}),
+                ...(ready && editingSurface
+                  ? { nativeEditingReadyMs: nativeEditingReadyMs.current! }
                   : {}),
                 cachedPresentation: Number(cachedDisplayReady),
                 firstSurfacePresentation: Number(firstSurfacePainted),
@@ -990,6 +1007,7 @@ function CurrentPhotoPreview({
     firstSurface,
     firstSurfacePainted,
     hdrSurface,
+    editingSurface,
     working?.hdr,
     rasterReady,
     hdrReady,
@@ -1135,6 +1153,21 @@ function CurrentPhotoPreview({
     !gpuError &&
     !full.error,
   )
+  const canShowPhoto = !suspended && !full.error && !gpuError && comparisonReady
+  const canvasVisible =
+    canShowPhoto && ((sourceReady && ready) || cachedDisplayReady || firstSurfaceReady)
+  const bitmapHandoff =
+    canShowPhoto &&
+    presenterRoute === 'raster-edit' &&
+    mode === 'after' &&
+    rasterFrame?.key === `${hdrPresentationOwner}-raster-preview` &&
+    rasterFrame.url === full.preview?.url
+  const retainedVisible = canShowPhoto && retained && !canvasVisible && !bitmapHandoff
+  const showingFrame = canvasVisible || bitmapHandoff || retainedVisible
+  const placeholder = canShowPhoto && !showingFrame && mode === 'after' ? full.placeholder : null
+  const hasVisiblePhoto =
+    showingFrame ||
+    (!!placeholder?.placeholderUrl && loadedPlaceholder === placeholder.placeholderUrl)
   useLayoutEffect(() => {
     // A replacement canvas can still be hidden when its ref attaches.
     const canvas = image.current
@@ -1301,7 +1334,7 @@ function CurrentPhotoPreview({
       canvas.style.visibility = 'hidden'
       canvas.dataset.editing = 'unavailable'
       canvas.dataset.presentationError = reason.slice(0, 512)
-      setRasterReady(false)
+      setRasterFrame(null)
       setHdrFailure({
         owner: hdrPresentationOwner,
         capabilityGeneration: currentTarget.current.generation,
@@ -1357,7 +1390,7 @@ function CurrentPhotoPreview({
           .catch((error) => fail(String(error)))
       }
     } else if (!gpuError) {
-      setRasterReady(false)
+      setRasterFrame((previous) => (previous?.key === canvasKey ? null : previous))
       void hdrRetirement.current
         .then(() => {
           if (!active || image.current !== canvas) return
@@ -1368,7 +1401,12 @@ function CurrentPhotoPreview({
             () => {
               if (active && !failed && presenter.current === activePresenter) {
                 publishMaskPresentation(activePresenter!)
-                setRasterReady(true)
+                const url = canvas.dataset.src
+                setRasterFrame((previous) =>
+                  previous?.key === canvasKey && previous.url === url
+                    ? previous
+                    : { key: canvasKey, url },
+                )
               }
             },
             analyze,
@@ -1410,6 +1448,7 @@ function CurrentPhotoPreview({
   }, [
     generation,
     presenterRoute,
+    canvasKey,
     hdrOwnerKey,
     hdrPresentationOwner,
     gpuError,
@@ -2041,6 +2080,7 @@ function CurrentPhotoPreview({
   return (
     <section className={styles.preview} aria-label="Image preview" onKeyDown={keyDown}>
       <div className={layout.previewArea}>
+        {retouch && <RetouchComparison retouch={retouch} />}
         <div
           ref={viewport}
           className={`${styles.viewport} ${ready && (panX || panY) ? styles.pannable : ''} ${dragging ? styles.dragging : ''} ${whiteBalancePicker?.active || toneCurves?.active || brush?.active || masks?.editingGradient || masks?.creatingGradient || masks?.rangePicking || (objectSelection?.active && !objectSelection.selection) ? styles.picking : ''}`}
@@ -2049,17 +2089,15 @@ function CurrentPhotoPreview({
           data-scale={view.scale}
           data-pan-x={view.x}
           data-pan-y={view.y}
-          data-loading={Boolean(
-            photo && !fullVisible && !firstSurfaceReady && !full.error && !gpuError,
-          )}
+          data-loading={Boolean(photo && !showingFrame && !full.error && !gpuError)}
           data-resolution={
             cachedDisplayReady && !hdrReady
               ? 'cached-exact'
               : firstSurfaceReady && !hdrReady
                 ? 'first-surface'
-                : fullVisible
+                : showingFrame
                   ? 'full'
-                  : full.placeholder
+                  : placeholder
                     ? 'placeholder'
                     : 'loading'
           }
@@ -2188,8 +2226,23 @@ function CurrentPhotoPreview({
                   }}
                 />
               )}
+              {bitmapHandoff && (
+                // Keep the already painted DOM canvas until the editable canvas submits its first draw.
+                <canvas
+                  key={rasterFrame.key}
+                  ref={retainBitmapCanvas}
+                  className={styles.canvas}
+                  aria-hidden="true"
+                  data-testid="bitmap-handoff"
+                  style={{
+                    width: model.viewport.width,
+                    height: model.viewport.height,
+                    pointerEvents: 'none',
+                  }}
+                />
+              )}
               <canvas
-                key={`${generation}-${presenterRoute}-${hdrPresentationOwner}-${hdrSurface ? 'hdr' : editingSurface}`}
+                key={canvasKey}
                 ref={attachCanvas}
                 className={styles.canvas}
                 role="img"
@@ -2215,13 +2268,7 @@ function CurrentPhotoPreview({
                 style={{
                   width: model.viewport.width || undefined,
                   height: model.viewport.height || undefined,
-                  visibility:
-                    !gpuError &&
-                    comparisonReady &&
-                    ((!suspended && !full.error && (cachedDisplayReady || firstSurfaceReady)) ||
-                      (fullVisible && ready && (!full.preview?.linear?.hdr || hdrReady)))
-                      ? 'visible'
-                      : 'hidden',
+                  visibility: canvasVisible ? 'visible' : 'hidden',
                 }}
               />
               <canvas
@@ -2232,10 +2279,7 @@ function CurrentPhotoPreview({
                 style={{
                   width: model.viewport.width || undefined,
                   height: model.viewport.height || undefined,
-                  visibility:
-                    !gpuError && retained && !hdrReady && !cachedDisplayReady && !firstSurfaceReady
-                      ? 'visible'
-                      : 'hidden',
+                  visibility: retainedVisible ? 'visible' : 'hidden',
                   pointerEvents: 'none',
                 }}
               />
@@ -2449,31 +2493,29 @@ function CurrentPhotoPreview({
                   />
                 </>
               )}
-              {!fullVisible && full.placeholder?.placeholderUrl && (
+              {placeholder?.placeholderUrl && (
                 <img
+                  key={placeholder.placeholderUrl}
                   className={`${styles.image} ${styles.placeholder}`}
-                  src={full.placeholder.placeholderUrl}
+                  src={placeholder.placeholderUrl}
+                  onLoad={(event) => setLoadedPlaceholder(event.currentTarget.src)}
                   alt=""
                   aria-hidden="true"
                   data-testid="preview-placeholder"
                   style={{
-                    width: full.placeholder.width,
-                    height: full.placeholder.height,
+                    width: placeholder.width,
+                    height: placeholder.height,
                     transform: `translate(-50%, -50%) translate(${placeholderView.x}px, ${placeholderView.y}px) scale(${placeholderView.scale})`,
                   }}
                 />
               )}
               {(!!gpuError ||
                 !!maskEdgeCoverage?.error ||
+                !!full.error ||
                 (comparisonRequired && !comparisonReady) ||
-                (!fullVisible && !firstSurfaceReady) ||
-                (!!full.preview?.linear?.hdr &&
-                  !hdrReady &&
-                  !retained &&
-                  !cachedDisplayReady &&
-                  !firstSurfaceReady)) && (
+                !hasVisiblePhoto) && (
                 <div
-                  className={styles.message}
+                  className={`${styles.message} ${!gpuError && !full.error && !maskEdgeCoverage?.error && !comparisonRequired ? styles.loadingMessage : ''}`}
                   role={
                     gpuError || maskEdgeCoverage?.error || full.error || comparisonError
                       ? 'alert'
@@ -2611,7 +2653,7 @@ function CurrentPhotoPreview({
                 full.error ||
                 live.error ||
                 comparisonError ||
-                (fullVisible
+                (sourceReady
                   ? `${model.image.width} × ${model.image.height} · ${working?.hdr ? 'Rec.2020 linear working data' : 'sRGB'} · Original preserved`
                   : 'Loading the full-resolution image.')
               }
@@ -2652,7 +2694,7 @@ function CurrentPhotoPreview({
                 </>
               ) : firstSurfaceReady && !hdrReady ? (
                 <span>Loading full detail…</span>
-              ) : fullVisible ? (
+              ) : sourceReady ? (
                 live.error ? (
                   <>
                     <span>Live preview unavailable</span>
@@ -2660,7 +2702,7 @@ function CurrentPhotoPreview({
                       Retry live preview
                     </button>
                   </>
-                ) : working ? (
+                ) : working && showingFrame ? (
                   'Full resolution'
                 ) : (
                   'Preparing live preview…'

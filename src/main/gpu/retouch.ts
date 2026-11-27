@@ -8,6 +8,7 @@ import {
   type HdrRetouchMapping,
   type RetouchColorMatch,
 } from '../../shared/retouch-render'
+import { textureExtent, type RetouchTextureRecipe } from '../../shared/retouch-texture'
 import { RawGpuRenderer } from './raw-renderer'
 
 const srgbToRec2020 = [0, 1, 2]
@@ -19,7 +20,7 @@ const srgbToRec2020 = [0, 1, 2]
 
 const colorAnchorFloats = 11
 const edgeColorAnchorFloats = colorAnchorFloats + 1
-const retouchParameterWords = 24
+const retouchParameterWords = 72
 export const RETOUCH_PARAMETER_BYTES = retouchParameterWords * Uint32Array.BYTES_PER_ELEMENT
 
 export function retouchColorCalibrationBytes(colorMatch?: RetouchColorMatch) {
@@ -37,13 +38,16 @@ struct Params {
   repairOrigin:vec2f, outputOrigin:vec2f,
   sourceSize:vec2f, correctedSize:vec2f,
   correctionOffset:vec2f, regionWidth:u32, colorMatchCount:u32,
-  edgeColorMatchCount:u32
+  edgeColorMatchCount:u32, vertices:u32,
+  donor:vec4f, extent:vec4f, leftBias:vec4f, rightBias:vec4f,
+  polygon:array<vec4f,8>
 }
 @group(0) @binding(0) var<uniform> p:Params;
 @group(0) @binding(1) var<storage,read_write> source:array<vec4u>;
 @group(0) @binding(2) var<storage,read> candidatePixels:array<u32>;
 @group(0) @binding(3) var<storage,read> coverage:array<u32>;
 @group(0) @binding(4) var<storage,read> calibration:array<f32>;
+@group(0) @binding(5) var<storage,read> donorPixels:array<u32>;
 fn maskDistortionAt(index:u32)->f32 { return calibration[index]; }
 ${maskCanonicalLensWgsl}
 
@@ -127,6 +131,46 @@ fn matchSurroundings(rgb:vec3f, point:vec2f)->vec3f {
   return matchEdges(base,feature,position,edgeStart,peak);
 }
 
+fn vertex(i:u32)->vec2f {
+  return select(p.polygon[i/2u].xy, p.polygon[i/2u].zw, i%2u!=0u);
+}
+fn mirror(value:f32, size:f32)->f32 {
+  let end=size-1.;
+  return end-abs(value-2.*end*floor(value/(2.*end))-end);
+}
+fn donorAt(x:u32,y:u32)->vec3f {
+  let word=donorPixels[y*u32(p.donor.z)+x];
+  return vec3f(vec3u(word,word>>8u,word>>16u)&vec3u(255u));
+}
+fn refineTexture(fill:vec3f,center:vec2f)->vec3f {
+  if(p.vertices==0u || any(center<p.extent.xy) || any(center>=p.extent.xy+p.extent.zw)){return fill;}
+  var inside=false;
+  var distance=5.;
+  var a=vertex(p.vertices-1u);
+  for(var i=0u;i<p.vertices;i++){
+    let b=vertex(i);
+    if((a.y>center.y)!=(b.y>center.y)){
+      if(center.x<a.x+(b.x-a.x)*(center.y-a.y)/(b.y-a.y)){inside=!inside;}
+    }
+    let segment=b-a;
+    let t=clamp(dot(center-a,segment)/max(dot(segment,segment),1.),0.,1.);
+    distance=min(distance,length(a+t*segment-center));
+    a=b;
+  }
+  if(!inside){return fill;}
+  let pos=center-0.5;
+  let offset=p.donor.xy-p.extent.xy+(p.donor.zw-p.extent.zw)*0.5;
+  let dx=pos.x+offset.x-p.donor.x;
+  let sx=mirror(dx,p.donor.z);
+  let sy=mirror(pos.y+offset.y-p.donor.y+(sx-dx)*p.leftBias.w,p.donor.w);
+  let lo=vec2u(floor(vec2f(sx,sy)));
+  let hi=min(lo+1u,vec2u(p.donor.zw)-1u);
+  let sample=mix(mix(donorAt(lo.x,lo.y),donorAt(hi.x,lo.y),fract(sx)),
+    mix(donorAt(lo.x,hi.y),donorAt(hi.x,hi.y),fract(sx)),fract(sy));
+  let bias=mix(p.leftBias.xyz,p.rightBias.xyz,clamp((pos.x-p.extent.x)/p.extent.z,0.,1.));
+  return mix(fill,linear(clamp((sample+bias)/255.,vec3f(0.),vec3f(1.))),smoothstep(0.,5.,distance));
+}
+
 @compute @workgroup_size(64) fn blend(@builtin(global_invocation_id) id:vec3u) {
   if(id.x>=p.count){return;}
   let pixel=id.x+p.top*p.regionWidth;
@@ -153,9 +197,10 @@ fn matchSurroundings(rgb:vec3f, point:vec2f)->vec3f {
   let lo=vec2u(floor(centered));
   let hi=min(lo+1u,vec2u(p.patchEdge-1u));
   let fraction=fract(centered);
-  let patchRgb=matchSurroundings(mix(
+  let fill=matchSurroundings(mix(
     mix(patchAt(lo),patchAt(vec2u(hi.x,lo.y)),fraction.x),
     mix(patchAt(vec2u(lo.x,hi.y)),patchAt(hi),fraction.x),fraction.y),point);
+  let patchRgb=refineTexture(fill,point+p.repairOrigin);
   let original=source[id.x];
   let rgb=select(mix(bitcast<vec3f>(original.xyz),patchRgb,weight),
     patchRgb,weight==1.);
@@ -219,6 +264,7 @@ export async function createRetouchGpu() {
         signal: AbortSignal,
         hdr?: HdrRetouchMapping,
         colorMatch?: RetouchColorMatch,
+        texture?: { recipe: RetouchTextureRecipe; pixels: Uint8Array<ArrayBuffer> },
       ) {
         if (!region.width || !region.height) return
         const { x: outputX, y: outputY, width, height, geometry } = region,
@@ -266,6 +312,15 @@ export async function createRetouchGpu() {
             )
           })
           parameters.set([size, patchEdge])
+          floats.set([x, y], 8)
+          if (texture) {
+            const { donor, target, slope, leftBias, rightBias } = texture.recipe
+            parameters[21] = target.length
+            floats.set(donor, 24)
+            floats.set(textureExtent(target), 28)
+            floats.set([...leftBias, slope, ...rightBias, 0], 32)
+            floats.set(target.flat(), 40)
+          }
           if (hdr) floats.set([hdr.peak, hdrRetouchLogRange(hdr)], 4)
           if (c && geometry) {
             parameters.set([geometry.flip, 1], 6)
@@ -291,18 +346,25 @@ export async function createRetouchGpu() {
             patchBuffer = allocate(patch.byteLength, storage),
             coverageBuffer = allocate(coverage.byteLength, storage),
             calibrationBuffer = allocate(calibration.byteLength, storage),
+            donorBuffer = allocate(texture?.pixels.byteLength ?? 4, storage),
             staging = allocate(bandWords * 4, write | GPUBufferUsage.MAP_READ),
             band = new Uint32Array(bandWords),
             words = new Uint32Array(source.buffer, source.byteOffset, source.length),
             group = device.createBindGroup({
               layout: pipeline.getBindGroupLayout(0),
-              entries: [uniform, working, patchBuffer, coverageBuffer, calibrationBuffer].map(
-                (buffer, binding) => ({
-                  binding,
-                  resource: { buffer },
-                }),
-              ),
+              entries: [
+                uniform,
+                working,
+                patchBuffer,
+                coverageBuffer,
+                calibrationBuffer,
+                donorBuffer,
+              ].map((buffer, binding) => ({
+                binding,
+                resource: { buffer },
+              })),
             })
+          if (texture) device.queue.writeBuffer(donorBuffer, 0, texture.pixels)
           device.queue.writeBuffer(patchBuffer, 0, patch)
           device.queue.writeBuffer(coverageBuffer, 0, coverage)
           device.queue.writeBuffer(calibrationBuffer, 0, calibration)

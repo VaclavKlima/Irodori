@@ -6,7 +6,7 @@ import { expect, test } from '@playwright/test'
 import sharp from 'sharp'
 import { assertCandidateHeader } from '../src/main/retouch/candidate'
 import { decodeOpaqueCandidate } from '../src/main/retouch/candidate-worker'
-import { CodexRetouchProvider } from '../src/main/retouch/provider'
+import { CodexRetouchProvider, retouchGenerationAvailable } from '../src/main/retouch/provider'
 import { installRetouchTestProvider } from './retouch-provider.helpers'
 
 const approved = () =>
@@ -45,10 +45,7 @@ test('Retouch accepts square opaque decoded PNGs at adequate native resolution',
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
 test.describe('short-lived Codex Retouch provider', () => {
-  test.skip(
-    process.platform !== 'darwin' || process.arch !== 'arm64',
-    'Generation is enabled on Apple Silicon only',
-  )
+  test.skip(!retouchGenerationAvailable(true), 'Requires Apple Silicon or Linux x64')
 
   for (const [mode, version] of [
     ['valid', '0.170.0'],
@@ -73,6 +70,7 @@ test.describe('short-lived Codex Retouch provider', () => {
           async (png) => {
             await decodeOpaqueCandidate(Buffer.from(png))
           },
+          true,
         )
         const abort = new AbortController()
         const input = { context, guide: context, side: 2, instruction: 'Remove this object.' }
@@ -114,7 +112,7 @@ test.describe('short-lived Codex Retouch provider', () => {
       const profile = await realpath(await mkdtemp(join(tmpdir(), 'irodori-retouch-test-')))
       try {
         const { executable, log } = await installRetouchTestProvider(profile, 'valid', version)
-        const provider = new CodexRetouchProvider(profile, () => executable)
+        const provider = new CodexRetouchProvider(profile, () => executable, undefined, true)
         const context = await approved()
         await expect(
           provider.generate(
@@ -132,4 +130,114 @@ test.describe('short-lived Codex Retouch provider', () => {
       }
     })
   }
+})
+
+test('texture analysis restricts the native views and permits one reviewed correction', async () => {
+  const { createTextureAnalysis } = await import('../src/main/retouch/texture-analysis')
+  const seen: string[] = []
+  const session = createTextureAnalysis(
+    1200,
+    800,
+    { x: 520, y: 320, size: 128 },
+    async (view, box) => {
+      seen.push(view + ' ' + (box ?? 'fit'))
+      return { png: new Uint8Array([1]), changed: true }
+    },
+    async () => {},
+  )
+  const suggestion = {
+    target: [
+      [540, 330],
+      [630, 330],
+      [630, 420],
+      [540, 420],
+    ],
+    donor: [20, 30, 80, 90],
+    slope: 0.2,
+  }
+  await expect(session.call('texture_preview', suggestion)).rejects.toThrow('context')
+  await session.call('texture_context', {})
+  for (const view of ['original', 'fill'])
+    await session.call('texture_inspect', { view, box: [520, 320, 128, 128] })
+  await session.call('texture_inspect', { view: 'original', box: suggestion.donor })
+  await expect(
+    session.call('texture_inspect', { view: 'original', box: [0, 0, 901, 200] }),
+  ).rejects.toThrow('900')
+  await session.call('texture_preview', suggestion)
+  await expect(session.call('texture_preview', suggestion)).rejects.toThrow('inspecting')
+  const keep = { choice: 'refined', reason: 'The water matches.' }
+  await expect(session.call('texture_finish', keep)).rejects.toThrow('reviewed')
+  await session.call('texture_inspect', { view: 'refined', box: [540, 330, 90, 90] })
+  await session.call('texture_preview', { ...suggestion, slope: 0 })
+  await session.call('texture_inspect', { view: 'refined', box: [540, 330, 90, 90] })
+  await expect(session.call('texture_preview', suggestion)).rejects.toThrow('One correction')
+  await session.call('texture_finish', keep)
+  expect(session.result()).toEqual({ available: true, message: keep.reason })
+  expect(seen).toContain('original 20,30,80,90')
+  await expect(session.call('texture_context', {})).rejects.toThrow('ended')
+
+  const decline = createTextureAnalysis(
+    1200,
+    800,
+    { x: 520, y: 320, size: 128 },
+    async () => ({ png: new Uint8Array([1]) }),
+    async () => {},
+  )
+  await decline.call('texture_context', {})
+  await decline.call('texture_finish', { choice: 'fill', reason: 'No clean water at this scale.' })
+  expect(decline.result().available).toBe(false)
+})
+
+test('native donor sampling honors frozen removal and feathered Protect beyond the context square', async () => {
+  const { sampleTexture } = await import('../src/main/retouch/texture-worker')
+  const dir = test.info().outputPath('native-donor')
+  await mkdir(dir, { recursive: true })
+  const width = 96,
+    height = 64,
+    bounds = { x: 44, y: 20, size: 20 },
+    path = join(dir, 'working.f32')
+  const source = new Float32Array(width * height * 4)
+  for (let i = 0; i < width * height; i++) source.set([0.25, 0.5, 0.75, 1], i * 4)
+  await writeFile(path, Buffer.from(source.buffer))
+  const plane = async (x: number, y: number, v: number) => {
+    const bytes = Buffer.alloc(width * height)
+    bytes[y * width + x] = v
+    return (
+      await sharp(bytes, { raw: { width, height, channels: 1 } })
+        .toColourspace('b-w')
+        .png()
+        .toBuffer()
+    ).toString('base64')
+  }
+  const clean = await plane(0, 0, 0),
+    marked = await plane(6, 7, 1)
+  const job: import('../src/main/retouch/crop-contract').TextureSampleJob = {
+    kind: 'texture-sample',
+    sourcePath: path,
+    width,
+    height,
+    bounds,
+    masks: { target: [clean], protect: [] },
+    coverage: Buffer.alloc(400, 255).toString('base64'),
+    suggestion: {
+      target: [
+        [47, 20],
+        [60, 20],
+        [60, 37],
+        [47, 37],
+      ],
+      donor: [4, 5, 14, 12],
+      slope: 0.1,
+    },
+  }
+  const native = await sampleTexture(job)
+  expect(Buffer.from(native.pixels, 'base64').length).toBe(14 * 12 * 4)
+  for (const masks of [
+    { target: [marked], protect: [] },
+    { target: [clean], protect: [clean, marked] },
+  ])
+    await expect(sampleTexture({ ...job, masks })).rejects.toThrow('source rectangle crosses')
+  await expect(
+    sampleTexture({ ...job, coverage: Buffer.alloc(400).toString('base64') }),
+  ).rejects.toThrow('no editable')
 })

@@ -11,6 +11,8 @@ import {
   type RetouchGenerationResult,
   type RetouchProgress,
   type RetouchProposal,
+  type RetouchPreviewVariant,
+  type TextureRefinementResult,
   type RetouchRepair,
   type RetouchStatus,
   type UpdateRetouchRequest,
@@ -19,10 +21,16 @@ import type { EditController } from './useEdits'
 
 export type RetouchArea = 'target' | 'protect'
 type Draft = Omit<PrepareRetouchRequest, 'reuseCandidateId' | 'regenerate'>
-type Display = { id: string; frame: FullPreview; presented: boolean; candidate: boolean }
+type Display = {
+  id: string
+  frame: FullPreview
+  presented: boolean
+  candidate: boolean
+  variant: RetouchPreviewVariant
+}
 type Preparation = { input: Draft; response: PreparedRetouch }
 type Operation =
-  'prepare' | 'generate' | 'color-match' | 'preview' | 'apply' | 'update' | 'preference'
+  'prepare' | 'generate' | 'texture' | 'color-match' | 'preview' | 'apply' | 'update' | 'preference'
 
 interface Session {
   draft: Draft
@@ -30,6 +38,9 @@ interface Session {
   display?: Display
   progress?: RetouchProgress | RetouchGenerationResult
   error?: string
+  texture?: TextureRefinementResult
+  retryVariant?: RetouchPreviewVariant
+  colorMatchError?: string
 }
 
 interface Options {
@@ -170,11 +181,11 @@ export function useRetouch(options: Options) {
     )
   }, [])
   const showCandidate = useCallback(
-    async (preparation: Preparation, token: number) => {
+    async (preparation: Preparation, token: number, variant: RetouchPreviewVariant = 'fill') => {
       const requestId = crypto.randomUUID()
       const { id } = preparation.response
       try {
-        const frame = await window.irodori.previewRetouch(id, requestId)
+        const frame = await window.irodori.previewRetouch(id, requestId, variant)
         if (!isCurrent(token, preparation.input) || live.current?.preparation?.response.id !== id) {
           void releasePreview(requestId)
           return
@@ -187,14 +198,20 @@ export function useRetouch(options: Options) {
           throw new Error('The repair preview does not match the current photograph.')
         publish({
           ...live.current,
-          display: { id, frame, presented: false, candidate: true },
+          display: { id, frame, presented: false, candidate: true, variant },
+          retryVariant: undefined,
           error: undefined,
         })
       } catch (cause) {
         void releasePreview(requestId)
         const value = live.current
         if (value && isCurrent(token, preparation.input))
-          publish({ ...value, error: errorMessage(cause) })
+          publish({
+            ...value,
+            display: undefined,
+            retryVariant: variant,
+            error: errorMessage(cause),
+          })
       }
     },
     [isCurrent, publish],
@@ -291,9 +308,16 @@ export function useRetouch(options: Options) {
   const changeDraft = (change: Partial<Draft>) => {
     const value = live.current
     if (!value || running.current) return
+    if (value.preparation?.input === value.draft) {
+      void window.irodori.discardRetouchTexture(value.preparation.response.id).catch((cause) => {
+        if (live.current?.preparation === value.preparation)
+          publish({ ...live.current!, error: errorMessage(cause) })
+      })
+    }
     publish({
       ...value,
       draft: { ...value.draft, ...change },
+      texture: undefined,
       display: undefined,
       progress: undefined,
       error: undefined,
@@ -336,6 +360,7 @@ export function useRetouch(options: Options) {
           hasCandidate: true,
           canColorMatch: true,
           colorMatched: progress.colorMatched,
+          nativeColorMatched: false,
         },
       }
       publish({ ...value, preparation: ready, progress, error: undefined })
@@ -352,7 +377,12 @@ export function useRetouch(options: Options) {
   }
   const cancelGeneration = () => {
     const id = live.current?.preparation?.response.id
-    if (!id || running.current !== 'generate' || cancelling.current === id) return
+    if (
+      !id ||
+      (running.current !== 'generate' && running.current !== 'texture') ||
+      cancelling.current === id
+    )
+      return
     cancelling.current = id
     void window.irodori.cancelRetouch(id, 'generation').catch((cause) => {
       if (cancelling.current === id) cancelling.current = null
@@ -360,13 +390,15 @@ export function useRetouch(options: Options) {
       if (value?.preparation?.response.id === id) publish({ ...value, error: errorMessage(cause) })
     })
   }
-  const changeColorMatch = async (enabled: boolean) => {
+  const changeColorMatch = async (enabled: boolean | 'native') => {
     const value = live.current
     const preparation = value?.preparation
     if (
       !value ||
       !preparation?.response.hasCandidate ||
-      !preparation.response.canColorMatch ||
+      !(enabled === 'native'
+        ? preparation.response.canNativeColorMatch
+        : preparation.response.canColorMatch) ||
       preparation.input !== value.draft ||
       sdrReviewBlocked ||
       running.current
@@ -374,20 +406,32 @@ export function useRetouch(options: Options) {
       return
     const { id } = preparation.response
     const token = ++epoch.current
+    setBrushMode(null)
     work('color-match')
-    publish({ ...value, error: undefined })
+    publish({ ...value, error: undefined, colorMatchError: undefined })
     try {
       await window.irodori.setRetouchColorMatch(id, enabled)
       if (!isCurrent(token, value.draft)) return
       const updated = {
         ...preparation,
-        response: { ...preparation.response, colorMatched: enabled },
+        response: {
+          ...preparation.response,
+          colorMatched: Boolean(enabled),
+          nativeColorMatched: enabled === 'native',
+        },
       }
-      publish({ ...value, preparation: updated, display: undefined, error: undefined })
+      publish({
+        ...value,
+        preparation: updated,
+        texture: undefined,
+        display: undefined,
+        error: undefined,
+        colorMatchError: undefined,
+      })
       work('preview')
       await showCandidate(updated, token)
     } catch (cause) {
-      if (isCurrent(token, value.draft)) publish({ ...value, error: errorMessage(cause) })
+      if (isCurrent(token, value.draft)) publish({ ...value, colorMatchError: errorMessage(cause) })
     } finally {
       if (token === epoch.current) work(null)
     }
@@ -396,15 +440,75 @@ export function useRetouch(options: Options) {
     (requestId: string, failure?: string) => {
       const value = live.current
       const display = value?.display
-      if (!value || !display || display.frame.requestId !== requestId || display.presented) return
+      if (!value || !display || display.frame.requestId !== requestId) return
       if (failure) {
-        if (value.error !== failure) publish({ ...value, error: failure })
+        if (value.error !== failure || display.presented)
+          publish({ ...value, display: { ...display, presented: false }, error: failure })
         return
       }
-      publish({ ...value, display: { ...display, presented: true }, error: undefined })
+      if (!display.presented)
+        publish({ ...value, display: { ...display, presented: true }, error: undefined })
     },
     [publish],
   )
+  const textureReview =
+    !!status?.textureAvailable &&
+    !!session?.preparation?.response.canColorMatch &&
+    session.preparation.input === session.draft &&
+    !!session.preparation.response.hasCandidate
+  const changeVariant = async (variant: RetouchPreviewVariant) => {
+    const value = live.current,
+      preparation = value?.preparation
+    if (
+      !preparation ||
+      !value ||
+      value.draft !== preparation.input ||
+      running.current ||
+      (variant === 'refined' && !value.texture?.available)
+    )
+      return
+    const token = ++epoch.current
+    setBrushMode(null)
+    work('preview')
+    try {
+      await showCandidate(preparation, token, variant)
+    } finally {
+      if (token === epoch.current) work(null)
+    }
+  }
+  const refineTexture = async (discardOnly = false) => {
+    const value = live.current,
+      preparation = value?.preparation
+    if (!value || !preparation || !textureReview || running.current) return
+    const token = ++epoch.current
+    cancelling.current = null
+    setBrushMode(null)
+    work('texture')
+    let result: TextureRefinementResult | undefined
+    try {
+      if (discardOnly) await window.irodori.discardRetouchTexture(preparation.response.id)
+      else result = await window.irodori.refineRetouchTexture(preparation.response.id)
+    } catch (error) {
+      result = {
+        available: false,
+        message:
+          cancelling.current === preparation.response.id
+            ? 'Texture analysis cancelled.'
+            : errorMessage(error),
+      }
+    }
+    if (!isCurrent(token, value.draft)) return
+    publish({ ...value, texture: result, error: undefined })
+    work('preview')
+    try {
+      await showCandidate(preparation, token, result?.available ? 'refined' : 'fill')
+    } finally {
+      if (token === epoch.current) {
+        cancelling.current = null
+        work(null)
+      }
+    }
+  }
   const retryPreview = () => {
     const value = live.current
     if (!value?.preparation?.response.hasCandidate || running.current) return
@@ -412,14 +516,24 @@ export function useRetouch(options: Options) {
     const preparation = value.preparation
     work('preview')
     publish({ ...value, display: undefined, error: undefined })
-    void showCandidate(preparation, token).finally(() => {
-      if (token === epoch.current) work(null)
-    })
+    void showCandidate(preparation, token, value.display?.variant ?? value.retryVariant).finally(
+      () => {
+        if (token === epoch.current) work(null)
+      },
+    )
   }
   const apply = async () => {
     const value = live.current
     const display = value?.display
-    if (!value || !display?.presented || sdrReviewBlocked || running.current) return
+    if (
+      !value ||
+      !display?.presented ||
+      !display.candidate ||
+      display.variant === 'original' ||
+      sdrReviewBlocked ||
+      running.current
+    )
+      return
     const token = ++epoch.current
     work('apply')
     try {
@@ -553,6 +667,9 @@ export function useRetouch(options: Options) {
         ? session.preparation.response
         : undefined,
     canGenerate,
+    textureReview,
+    changeVariant,
+    refineTexture,
     canStart: options.enabled && !!status?.available && !!status.enabled && !operation && !session,
     canUpdate: options.enabled && !operation && !session,
     start,

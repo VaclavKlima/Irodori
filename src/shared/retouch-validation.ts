@@ -210,8 +210,15 @@ export function validateRetouchStack(value: unknown): asserts value is RetouchRe
         'targetFeatherPx',
         'protectFeatherPx',
       ],
-      ['hdr', 'providerSide', 'colorMatch'],
+      ['hdr', 'providerSide', 'colorMatch', 'textureSha256'],
     )
+    if (
+      repair.textureSha256 !== undefined &&
+      (repair.hdr ||
+        typeof repair.textureSha256 !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(repair.textureSha256))
+    )
+      throw new Error('Invalid saved SDR texture identity.')
     if (repair.hdr !== undefined) validateHdrRetouchMapping(repair.hdr)
     if (repair.colorMatch !== undefined) validateRetouchColorMatch(repair.colorMatch)
     validateRetouchId(repair.id)

@@ -134,8 +134,12 @@ const api: IrodoriApi = {
   setRetouchColorMatch: (id, enabled) =>
     editTransferResult(ipcRenderer.invoke('retouch:color-match', id, enabled)),
   cancelRetouch: (id, scope) => editTransferResult(ipcRenderer.invoke('retouch:cancel', id, scope)),
-  previewRetouch: (id, token) =>
-    editTransferResult(ipcRenderer.invoke('retouch:preview', id, token)),
+  refineRetouchTexture: (id) =>
+    editTransferResult(ipcRenderer.invoke('retouch:refine-texture', id)),
+  discardRetouchTexture: (id) =>
+    editTransferResult(ipcRenderer.invoke('retouch:discard-texture', id)),
+  previewRetouch: (id, token, variant) =>
+    editTransferResult(ipcRenderer.invoke('retouch:preview', id, token, variant)),
   applyRetouch: (id, token) => editTransferResult(ipcRenderer.invoke('retouch:apply', id, token)),
   updateRetouch: (request) => editTransferResult(ipcRenderer.invoke('retouch:update', request)),
   onRetouchProgress: (callback) => {

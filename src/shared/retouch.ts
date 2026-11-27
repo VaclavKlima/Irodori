@@ -2,6 +2,11 @@ import type { HdrRetouchMapping, RetouchColorMatch } from './retouch-render'
 import type { MaskStroke } from './mask-brush'
 
 export type RetouchMode = 'remove' | 'fill'
+export type RetouchPreviewVariant = 'original' | 'fill' | 'refined'
+export interface TextureRefinementResult {
+  available: boolean
+  message: string
+}
 export type RetouchSourceKind = 'sdr-raster' | 'sony-raw-hdr'
 
 /** An integer square on the original oriented native grid. */
@@ -20,6 +25,8 @@ export interface RetouchRepair {
   bounds: RetouchBounds
   /** Immutable catalog version containing painted coverage and candidate pixels. */
   assetId: string
+  /** Pins the optional native texture in this immutable asset version. */
+  textureSha256?: string
   targetFeatherPx: number
   protectFeatherPx: number
   /** Disclosed provider square for a patch generated below the native grid size. */
@@ -67,7 +74,9 @@ export interface PreparedRetouch {
   protectPng: string
   hasCandidate: boolean
   canColorMatch: boolean
+  canNativeColorMatch?: boolean
   colorMatched: boolean
+  nativeColorMatched?: boolean
   targetFeatherPx: number
   protectFeatherPx: number
 }
@@ -83,6 +92,7 @@ export interface RetouchProposal {
 export interface RetouchStatus {
   source?: RetouchSourceKind
   available: boolean
+  textureAvailable?: boolean
   enabled: boolean
   reason?: string
   proposal?: RetouchProposal

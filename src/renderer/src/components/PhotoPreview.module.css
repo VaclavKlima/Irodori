@@ -95,6 +95,17 @@
   color: var(--muted);
   font-size: 12px;
 }
+.loadingMessage {
+  animation: showLoadingMessage 160ms step-end;
+}
+@keyframes showLoadingMessage {
+  from {
+    visibility: hidden;
+  }
+  to {
+    visibility: visible;
+  }
+}
 .message button {
   border: 1px solid var(--line);
   border-radius: 4px;

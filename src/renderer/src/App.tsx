@@ -1456,6 +1456,7 @@ export function App() {
           <div
             className={styles.previewStage}
             data-hover-controls={hoverControls}
+            data-retouch-comparison={(retouch.active && retouch.textureReview) || undefined}
             data-controls-open={
               !!contextMenu ||
               !!deleteTargets ||

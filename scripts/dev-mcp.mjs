@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { createDevelopmentSupervisor } from './development-supervisor.mjs'
 import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
+import { loadEnv } from 'vite'
 
 // Fail early instead of accidentally attaching the agent to a different application.
 const probe = createServer()
@@ -33,14 +34,20 @@ try {
 const cli = fileURLToPath(
   new URL('../node_modules/electron-vite/bin/electron-vite.js', import.meta.url),
 )
+const projectDirectory = fileURLToPath(new URL('..', import.meta.url))
+const { IRODORI_RETOUCH_LINUX } = loadEnv('development', projectDirectory, 'IRODORI_RETOUCH_LINUX')
 const supervisor = await createDevelopmentSupervisor()
 const child = spawn(
   process.execPath,
   [cli, 'dev', '--remote-debugging-port=9222', ...process.argv.slice(2)],
   {
     stdio: 'inherit',
-    env: { ...process.env, ...supervisor.env },
-    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    env: {
+      ...(IRODORI_RETOUCH_LINUX === '1' && { IRODORI_RETOUCH_LINUX: '1' }),
+      ...process.env,
+      ...supervisor.env,
+    },
+    cwd: projectDirectory,
     // Own the whole Vite/Electron process group so programmatic shutdown is reliable.
     detached: process.platform !== 'win32',
   },

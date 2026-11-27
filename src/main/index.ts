@@ -1,4 +1,4 @@
-import { CodexRetouchProvider } from './retouch/provider'
+import { CodexRetouchProvider, retouchGenerationAvailable } from './retouch/provider'
 import {
   app,
   BrowserWindow,
@@ -67,7 +67,11 @@ app.commandLine.appendSwitch('enable-blink-features', 'ScreenDetailedHdrHeadroom
 if (process.platform === 'linux' && process.env.WAYLAND_DISPLAY) {
   app.commandLine.appendSwitch('ozone-platform', 'wayland')
   const features = app.commandLine.getSwitchValue('enable-features').split(',').filter(Boolean)
-  app.commandLine.appendSwitch('enable-features', [...new Set([...features, 'Vulkan'])].join(','))
+  // Share ANGLE's Vulkan device with the compositor so a submitted WebGL photo reaches the window.
+  app.commandLine.appendSwitch(
+    'enable-features',
+    [...new Set([...features, 'Vulkan', 'DefaultANGLEVulkan', 'VulkanFromANGLE'])].join(','),
+  )
   app.commandLine.appendSwitch('enable-unsafe-webgpu')
 }
 if (process.env.IRODORI_HDR_TEST === '1') app.commandLine.removeSwitch('force-color-profile')
@@ -755,10 +759,14 @@ app
       },
     })
     await agentSessions.open()
-    const retouchProvider = new CodexRetouchProvider(app.getPath('userData'), () =>
-      agentSessions?.retouchExecutable(),
+    const allowLinuxRetouch = !app.isPackaged && process.env.IRODORI_RETOUCH_LINUX === '1'
+    const retouchProvider = new CodexRetouchProvider(
+      app.getPath('userData'),
+      () => agentSessions?.retouchExecutable(),
+      undefined,
+      allowLinuxRetouch,
     )
-    const retouchQualified = process.platform === 'darwin' && process.arch === 'arm64'
+    const retouchQualified = retouchGenerationAvailable(allowLinuxRetouch)
     if (retouchQualified) await retouchProvider.open()
     await library.installRetouch(
       retouchProvider,
@@ -804,8 +812,14 @@ app
     handleLibraryRequest('retouch:color-match', (event, id, enabled) =>
       retouchReply(event, () => library!.retouch!.setColorMatch(id, enabled)),
     )
-    handleLibraryRequest('retouch:preview', (event, id, token) =>
-      retouchReply(event, () => library!.retouch!.preview(id, token)),
+    handleLibraryRequest('retouch:refine-texture', (event, id) =>
+      retouchReply(event, () => library!.retouch!.refineTexture(id)),
+    )
+    handleLibraryRequest('retouch:discard-texture', (event, id) =>
+      retouchReply(event, () => library!.retouch!.discardTexture(id)),
+    )
+    handleLibraryRequest('retouch:preview', (event, id, token, variant) =>
+      retouchReply(event, () => library!.retouch!.preview(id, token, variant)),
     )
     handleLibraryRequest('retouch:apply', (event, id, token) =>
       retouchReply(event, () => library!.retouch!.apply(id, token)),

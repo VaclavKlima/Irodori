@@ -16,7 +16,21 @@ import { basename, delimiter, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { bundledNodeExecutable, discoverCodex } from '../agent/config'
 import { object, RetouchAppServer } from './app-server'
+import {
+  textureNamespace,
+  textureTools,
+  textureInstruction,
+  type TextureAnalysis,
+} from './texture-analysis'
+import type { TextureRefinementResult } from '../../shared/retouch'
 import { assertCandidateHeader, verifyCandidate } from './candidate'
+
+export function retouchGenerationAvailable(allowLinuxDevelopment = false) {
+  return (
+    (process.platform === 'darwin' && process.arch === 'arm64') ||
+    (allowLinuxDevelopment && process.platform === 'linux' && process.arch === 'x64')
+  )
+}
 
 export interface RetouchProviderInput {
   context: Uint8Array
@@ -48,7 +62,7 @@ const jobTimeout = 120_000
 const supportedVersion = /^codex-cli 0\.17\d\.(?:0|[1-9]\d*)$/
 const permissionName = 'irodori-retouch'
 const filesystem = { ':root': 'deny', ':minimal': 'read', ':workspace_roots': { '.': 'read' } }
-const codeMode = { enabled: false, direct_only_tool_namespaces: ['image_gen'] }
+const directNamespace = (generation: boolean) => (generation ? 'image_gen' : textureNamespace)
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const signIn = () =>
   new RetouchProviderError('sign-in', 'Sign in to ChatGPT in the Irodori Console, then retry.')
@@ -92,13 +106,14 @@ async function launchArguments(
   cwd: string,
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
+  generation: boolean,
 ) {
   const options = { cwd, env, signal, timeout: 10_000, maxBuffer: 256 * 1024 }
   const { stdout: version } = await run(executable, ['--version'], options)
   if (!supportedVersion.test(version.trim()))
     throw new RetouchProviderError(
       'unavailable',
-      'Retouch requires a stable Codex CLI release in the 0.170.x–0.179.x range on this Mac.',
+      'Retouch requires a stable Codex CLI release in the 0.170.x–0.179.x range.',
     )
   const { stdout } = await run(executable, ['--no-daemon', '-C', cwd, 'features', 'list'], options)
   const flags: Record<string, boolean> = {}
@@ -107,14 +122,17 @@ async function launchArguments(
       /^([a-z][a-z0-9_.]*)\s+(stable|under development|experimental|deprecated|removed)\s+(true|false)\s*$/,
     )
     if (!match) throw new Error('Invalid Codex feature inventory.')
-    if (match[2] !== 'removed') flags[match[1]] = match[1] === 'image_generation'
+    if (match[2] !== 'removed') flags[match[1]] = generation && match[1] === 'image_generation'
   }
-  if (!flags.image_generation || flags.hooks !== false || flags.shell_tool !== false)
+  if (flags.image_generation !== generation || flags.hooks !== false || flags.shell_tool !== false)
     throw new Error('The required Retouch features are unavailable.')
   const overrides = Object.entries({
     default_permissions: permissionName,
     permissions: { [permissionName]: { filesystem } },
-    features: { ...flags, code_mode: codeMode },
+    features: {
+      ...flags,
+      code_mode: { enabled: false, direct_only_tool_namespaces: [directNamespace(generation)] },
+    },
     model: 'gpt-6.2-sol',
     model_provider: 'openai',
     cli_auth_credentials_store: 'file',
@@ -169,9 +187,10 @@ function verifyConfig(config: Record<string, unknown>, flags: Record<string, boo
     object(config.skills).include_instructions !== false ||
     object(object(config.skills).bundled).enabled !== false ||
     object(object(config.plugins)._default).enabled !== false ||
-    features.image_generation !== true ||
+    features.image_generation !== flags.image_generation ||
     mode.enabled !== false ||
-    JSON.stringify(mode.direct_only_tool_namespaces) !== '["image_gen"]' ||
+    JSON.stringify(mode.direct_only_tool_namespaces) !==
+      JSON.stringify([directNamespace(flags.image_generation)]) ||
     disabled.some((key) => features[key] !== false) ||
     Object.entries(features).some(
       ([key, value]) => key !== 'code_mode' && value !== false && flags[key] !== true,
@@ -232,6 +251,7 @@ export class CodexRetouchProvider {
     private profile: string,
     private executable?: () => string | undefined,
     private validate = verifyCandidate,
+    private allowLinuxDevelopment = false,
   ) {
     this.directory = join(profile, 'agent', 'retouch-jobs')
   }
@@ -255,26 +275,59 @@ export class CodexRetouchProvider {
     cancellation: AbortSignal,
     onProgress?: (phase: RetouchProviderPhase) => void,
   ): Promise<RetouchProviderResult> {
-    if (this.running) throw new RetouchProviderError('failed', 'A Retouch job is already running.')
-    if (process.platform !== 'darwin' || process.arch !== 'arm64')
+    return this.run(input, cancellation, onProgress)
+  }
+
+  async refine(
+    analysis: TextureAnalysis,
+    cancellation: AbortSignal,
+  ): Promise<TextureRefinementResult> {
+    if (process.platform !== 'linux' || !this.allowLinuxDevelopment)
       throw new RetouchProviderError(
         'unavailable',
-        'Retouch generation is available on Apple Silicon Mac.',
+        'Texture analysis requires the Bazzite Retouch development opt-in.',
+      )
+    return this.run(analysis, cancellation)
+  }
+
+  private async run(
+    input: TextureAnalysis,
+    cancellation: AbortSignal,
+  ): Promise<TextureRefinementResult>
+  private async run(
+    input: RetouchProviderInput,
+    cancellation: AbortSignal,
+    onProgress?: (phase: RetouchProviderPhase) => void,
+  ): Promise<RetouchProviderResult>
+  private async run(
+    input: RetouchProviderInput | TextureAnalysis,
+    cancellation: AbortSignal,
+    onProgress?: (phase: RetouchProviderPhase) => void,
+  ): Promise<RetouchProviderResult | TextureRefinementResult> {
+    const analysis = 'call' in input ? input : undefined
+    if (this.running) throw new RetouchProviderError('failed', 'A Retouch job is already running.')
+    if (!retouchGenerationAvailable(this.allowLinuxDevelopment))
+      throw new RetouchProviderError(
+        'unavailable',
+        'Retouch generation is unavailable on this device.',
       )
     this.running = true
-    const deadline = AbortSignal.timeout(jobTimeout)
+    const deadline = AbortSignal.timeout(analysis ? 300_000 : jobTimeout)
     const signal = AbortSignal.any([cancellation, deadline])
     let job: string | undefined
     let client: RetouchAppServer | undefined
     let activeTurn: { threadId: string; turnId: string } | undefined
+    let stopTools: (() => void) | undefined
     let ready = false
     try {
       signal.throwIfAborted()
       onProgress?.('connecting')
-      assertCandidateHeader(input.context, input.side, 1024, true)
-      assertCandidateHeader(input.guide, input.side, 1024, true)
-      if (!input.instruction.trim() || input.instruction.length > 2000)
-        throw new Error('Invalid Retouch instruction.')
+      if ('context' in input) {
+        assertCandidateHeader(input.context, input.side, 1024, true)
+        assertCandidateHeader(input.guide, input.side, 1024, true)
+        if (!input.instruction.trim() || input.instruction.length > 2000)
+          throw new Error('Invalid Retouch instruction.')
+      }
       const executable = await discoverCodex(this.executable?.()).catch(() => {
         throw new RetouchProviderError(
           'unavailable',
@@ -299,18 +352,21 @@ export class CodexRetouchProvider {
       // Codex follows the credential link for atomic renewal and commit locking.
       // Both depend on one sign-in file. The link and credentials are outside the model workspace.
       await symlink(authPath, join(codex, 'auth.json'))
-      const references = await Promise.all(
-        (
-          [
-            ['context.png', input.context],
-            ['guide.png', input.guide],
-          ] as const
-        ).map(async ([name, bytes]) => {
-          const path = join(cwd, name)
-          await writeFile(path, bytes, { mode: 0o400, flag: 'wx' })
-          return { path, sha256: digest(bytes) }
-        }),
-      )
+      const references =
+        'context' in input
+          ? await Promise.all(
+              (
+                [
+                  ['context.png', input.context],
+                  ['guide.png', input.guide],
+                ] as const
+              ).map(async ([name, bytes]) => {
+                const path = join(cwd, name)
+                await writeFile(path, bytes, { mode: 0o400, flag: 'wx' })
+                return { path, sha256: digest(bytes) }
+              }),
+            )
+          : []
       await chmod(cwd, 0o500)
       const env = {
         HOME: home,
@@ -318,7 +374,7 @@ export class CodexRetouchProvider {
         PATH: [dirname(bundledNodeExecutable()), process.env.PATH].filter(Boolean).join(delimiter),
         LANG: 'en_US.UTF-8',
       }
-      const { args, flags } = await launchArguments(executable, cwd, env, signal)
+      const { args, flags } = await launchArguments(executable, cwd, env, signal, !analysis)
       const scope: { threadId?: string; turnId?: string } = {}
       const completions = new Map<unknown, Record<string, unknown>>()
       let finish!: (params: Record<string, unknown>) => void
@@ -327,26 +383,61 @@ export class CodexRetouchProvider {
       })
       const images: Record<string, unknown>[] = []
       signal.throwIfAborted()
-      client = new RetouchAppServer(executable, args, cwd, env, (method, params) => {
-        if (signal.aborted || !scope.threadId || params.threadId !== scope.threadId) return
-        if (method === 'turn/completed') {
-          const id = object(params.turn).id
-          if (!completions.has(id) && completions.size < 32) {
-            completions.set(id, params)
-            if (scope.turnId === id) finish(params)
-          }
-        }
-        if (
-          method === 'item/completed' &&
-          object(params.item).type === 'imageGeneration' &&
-          (!scope.turnId || params.turnId === scope.turnId) &&
-          !completions.has(params.turnId)
-        ) {
-          if (images.length >= 32) throw new Error('Too many generated images.')
-          const { status, savedPath, inputImages } = object(params.item)
-          images.push({ turnId: params.turnId, item: { status, savedPath, inputImages } })
-        }
+      let confirmTurn!: () => void
+      const turnReady = new Promise<void>((resolve) => {
+        confirmTurn = resolve
       })
+      let acceptingTools = true
+      stopTools = () => {
+        acceptingTools = false
+        confirmTurn()
+      }
+      client = new RetouchAppServer(
+        executable,
+        args,
+        cwd,
+        env,
+        (method, params) => {
+          if (signal.aborted || !scope.threadId || params.threadId !== scope.threadId) return
+          if (method === 'turn/completed') {
+            const id = object(params.turn).id
+            if (!completions.has(id) && completions.size < 32) {
+              completions.set(id, params)
+              if (scope.turnId === id) finish(params)
+            }
+          }
+          if (
+            method === 'item/completed' &&
+            object(params.item).type === 'imageGeneration' &&
+            (!scope.turnId || params.turnId === scope.turnId) &&
+            !completions.has(params.turnId)
+          ) {
+            if (images.length >= 32) throw new Error('Too many generated images.')
+            const { status, savedPath, inputImages } = object(params.item)
+            images.push({ turnId: params.turnId, item: { status, savedPath, inputImages } })
+          }
+        },
+        analysis
+          ? async (params) => {
+              if (!scope.threadId || params.threadId !== scope.threadId)
+                throw new Error('Inactive texture thread.')
+              await turnReady
+              signal.throwIfAborted()
+              if (
+                !acceptingTools ||
+                !scope.turnId ||
+                params.turnId !== scope.turnId ||
+                completions.has(scope.turnId) ||
+                params.namespace !== textureNamespace ||
+                typeof params.tool !== 'string'
+              )
+                throw new Error('Inactive texture turn.')
+              const contentItems = await analysis.call(params.tool, object(params.arguments))
+              signal.throwIfAborted()
+              return { success: true, contentItems }
+            }
+          : undefined,
+      )
       await client.request(
         'initialize',
         {
@@ -368,6 +459,18 @@ export class CodexRetouchProvider {
       const started = await client.request(
         'thread/start',
         {
+          ...(analysis
+            ? {
+                dynamicTools: [
+                  {
+                    type: 'namespace',
+                    name: textureNamespace,
+                    description: 'Review and sample texture on this frozen Irodori photograph.',
+                    tools: textureTools,
+                  },
+                ],
+              }
+            : {}),
           ephemeral: true,
           cwd,
           runtimeWorkspaceRoots: [cwd],
@@ -397,7 +500,13 @@ export class CodexRetouchProvider {
         {
           threadId,
           input: [
-            { type: 'text', text: prompt(references, input.instruction, input.alignmentGuides) },
+            {
+              type: 'text',
+              text:
+                'context' in input
+                  ? prompt(references, input.instruction, input.alignmentGuides)
+                  : textureInstruction,
+            },
           ],
         },
         signal,
@@ -405,15 +514,19 @@ export class CodexRetouchProvider {
       const turnId = object(turn).id
       if (typeof turnId !== 'string' || !uuid.test(turnId)) throw new Error('Invalid Codex turn.')
       scope.turnId = turnId
+      confirmTurn()
       activeTurn = { threadId, turnId }
       const finished = completions.get(turnId) ?? (await waitForTurn(client, completed, signal))
       if (object(object(finished.turn).error).codexErrorInfo === 'unauthorized') throw signIn()
       if (object(finished.turn).id !== turnId || object(finished.turn).status !== 'completed')
         throw new Error('Codex did not complete the approved Retouch turn.')
+      acceptingTools = false
       activeTurn = undefined
       await client.stop()
       client = undefined
       signal.throwIfAborted()
+      if (analysis) return analysis.result()
+      if (!('context' in input)) throw new Error('Invalid Retouch job.')
       onProgress?.('validating')
       await Promise.all(
         references.map(async ({ path, sha256 }) => {
@@ -455,18 +568,28 @@ export class CodexRetouchProvider {
       if (deadline.aborted)
         throw new RetouchProviderError(
           'timeout',
-          'Codex Retouch timed out after 120 seconds. Retry to generate again.',
+          analysis
+            ? 'Console texture analysis timed out.'
+            : 'Codex Retouch timed out after 120 seconds. Retry to generate again.',
         )
       if (error instanceof RetouchProviderError) throw error
       throw new RetouchProviderError(
         ready ? 'failed' : 'unavailable',
         ready
-          ? 'Codex could not complete this Retouch job. Retry to generate again.'
+          ? analysis
+            ? error instanceof Error &&
+              /^(?:Codex |Console ended |Invalid Codex turn|The Codex connection)/.test(
+                error.message,
+              )
+              ? error.message
+              : 'Console could not complete the texture review.'
+            : 'Codex could not complete this Retouch job. Retry to generate again.'
           : 'Codex could not start an isolated Retouch job. Check the Console connection and retry.',
         error,
       )
     } finally {
       try {
+        stopTools?.()
         await client?.stop(activeTurn)
       } finally {
         try {

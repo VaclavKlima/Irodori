@@ -20,6 +20,7 @@ export interface OutputProofRequest {
 export interface OutputProofPipeline {
   retouch?: string
   hdrRetouch?: string
+  textureRetouch?: string
   texture?: { stage: string; algorithm: string }
   rendering: string
   codec: string

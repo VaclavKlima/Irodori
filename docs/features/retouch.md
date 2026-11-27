@@ -7,6 +7,53 @@ supported Sony ARW photos with scene-linear HDR working data. Turn on the
 prototype in Editor → Retouch on Apple Silicon. Saved repairs remain available
 with generation switched off.
 
+On Bazzite x64, add `IRODORI_RETOUCH_LINUX=1` to the checkout's ignored
+`.env.local` and start the Editor with `npm run dev`. For a single launch, use
+`IRODORI_RETOUCH_LINUX=1 npm run dev`. In Editor → Retouch, check **Enable
+Retouch prototype**. Irodori remembers that choice in the application profile.
+Generate uses the dedicated Irodori Console sign-in. Linux release qualification
+continues in [#135](https://github.com/VaclavKlima/Irodori/issues/135).
+
+### Refine texture on Bazzite
+
+After generating an opaque SDR JPEG or PNG fill, choose **Refine texture** to
+try sampling water or pavement from the same photo. This starts one separate
+turn using the dedicated Console sign-in. The turn can inspect the whole
+frozen photo, the removal and Protect masks, and the current fill. It can zoom
+into a native region anywhere in the photo, select a clean donor rectangle,
+outline a target and follow the surface slope. It can correct its proposal
+once after inspecting the rendered result. If it recommends keeping the fill,
+the Editor shows its reason.
+
+Use **Original**, **Current fill** and **Refined** above the photo to compare at
+Fit or 100%. Switching preserves zoom and pan. **Discard refinement** restores
+the current fill. **Apply** saves the displayed fill or refinement as one edit.
+The saved texture includes its native donor pixels and sampling recipe. Preview,
+Undo/Redo, reopening and SDR export use the same compositor. It feathers the
+sampled texture into the fill and applies the combined removal and Protect
+coverage once. The original file stays in the managed library.
+
+This development feature covers simple surfaces. The Apple Silicon check is
+tracked separately. [Bazzite implementation](https://github.com/VaclavKlima/Irodori/issues/144),
+[Apple Silicon verification](https://github.com/VaclavKlima/Irodori/issues/145).
+
+On November 27, two signed-in Codex CLI 0.172.0 turns reviewed the retained
+boat and pedestrian fills in isolated Bazzite Editors. Both recommended the
+sampled texture. At 100%, ripples continue through the former hull without an
+obvious repeated pattern. The smooth strip along the former mooring remains
+visible. On the plaza, the dark diagonal in the pavement is softer, and the
+railing stays continuous. The private comparisons include matched Fit and
+native views. [Boat](../../artifacts/research/retouch-editor-144/review-wHHbFf/boat/compare-100.png),
+[mooring](../../artifacts/research/retouch-editor-144/review-wHHbFf/boat/mooring-100.png),
+[pedestrian](../../artifacts/research/retouch-editor-144/review-wHHbFf/pedestrian/compare-100.png).
+
+The four focused targets passed with 1,142 checks in 107.90 seconds. They
+covered partial Protect on a scaled fill, exact untouched pixels, the
+1100 × 700 Editor with Console open, discard, Apply, Undo/Redo, the selected
+frame after cache removal and restart, and the frozen SDR JPEG pixels. The
+partial-Protect compositor case also passed on the integrated Radeon.
+[Bazzite verification](../../artifacts/verification/2026-11-27T20-20-26.998Z-check-CSbi9c/summary.md).
+
 ## Editing a repair
 
 Start with Brush, Select object, or Use for retouch from Masks. Paint, Erase,
@@ -43,6 +90,14 @@ both appearances using the same generated pixels. If the surroundings provide
 too little evidence, the panel explains why and keeps the generated candidate
 available. Apply saves the reviewed result. Generate a new candidate to update
 the color match on a saved repair.
+
+**Compare native seam match** is an experimental Editor review option. It samples
+the native working image near the repair boundary and the clean portion of its
+feather. Switch between this result and **Match surrounding color** at the same
+zoom using the same generated patch. For a saved repair, **Current edit** shows
+the accepted version. At Fit, look for a visible outline. At 100%,
+check corners, texture and remnants of the removed object before applying either
+result. The existing match remains the default while photographic review is open.
 
 ## Console Retouch
 
@@ -191,6 +246,168 @@ loopback test in 29.2 seconds. The approved edit returned both reference hashes
 and the expected PNG. Direct and symlinked outside-file references sent zero
 image requests. The loopback used a synthetic account and a mock image endpoint.
 [Local receipt](../../artifacts/research/generative-retouch/codex-0.171.0-loopback.json)
+
+## SDR visual research checkpoint (2026-11-24)
+
+The photographer reviewed three gallery repairs on Bazzite with a Radeon RX
+7900 XTX and found the revised patches hard to spot. Use these previews as
+the visual baseline for the local SDR workflow in [issue #119](https://github.com/VaclavKlima/Irodori/issues/119#sdr-visual-research-checkpoint-2026-11-24).
+The left side of each board shows the prior repair and the right shows the
+reviewed revision. Fit boards and full-resolution composites are retained
+alongside the 100% views.
+
+- **Boat removal** reuses nearby water at the same image height, keeping the
+  larger ripples and matching their tone to the surrounding water.
+  [100% board](../../artifacts/research/generative-retouch/gallery-followup-eFPkxA/boat/detail-100.png)
+- **Pedestrian removal** matches the pavement tone and texture along its slope
+  while retaining the generated railing.
+  [100% board](../../artifacts/research/generative-retouch/gallery-followup-eFPkxA/pedestrian/detail-100.png)
+- **Train removal** includes the overlapping pole and wire in the offline
+  PowerPaint generation mask and restores the foreground in the final
+  composite. The pole core uses original pixels, with separately treated
+  edges and a reconstructed wire.
+  [100% board](../../artifacts/research/generative-retouch/gallery-followup-eFPkxA/train/pole-100.png)
+
+All three results preserve decoded SDR pixels exactly outside their final
+coverage. The local evidence includes alignment, mask and donor choices specific
+to each photograph. Automatic selection of those inputs, Editor integration of
+this workflow and HDR quality remain open.
+[Local results and measurements](../../artifacts/research/generative-retouch/gallery-followup-eFPkxA/summary.md)
+
+### Automatic texture selection trial
+
+A local SDR proof reused saved fills and searched for nearby source texture
+using the same rules for water, pavement, and a separate person-removal
+fixture. The water gained texture but remained visibly uneven. The pavement
+picked up a dark diagonal mark, and the separate fixture kept broken
+horizontal lines despite a better texture match. Exact decoded RGB outside
+final coverage passed in all three cases. The hand-guided previews remain the
+quality baseline. [Local comparisons](../../artifacts/research/generative-retouch/auto-texture-sdr-vPRy3h/summary.md)
+
+### Signed-in Console selection trial
+
+On November 27 the Bazzite trial used Codex CLI 0.172.0, the dedicated
+Irodori ChatGPT sign-in, and the Console's configured GPT-6.2 Sol model at
+low reasoning effort. Four ephemeral threads inspected frozen SDR images
+through the ordinary trusted Irodori request hooks and a research-only MCP.
+The model saw each original context, removal mask and saved fill. It could
+inspect native crops across the photograph, supply source rectangles and
+pair stripe edges, inspect the local preview, and revise it once. Hand-picked
+checkpoints and the clean bridge reference were withheld. The street and
+bridge sessions used their retained 2,227 px and 1,024 px crops.
+[Trial implementation and reproduction](../../scripts/research/retouch-trial/README.md)
+
+The Console produced seven previews. It preferred the first boat repair and
+the second pedestrian and crosswalk repairs. It rejected the bridge repair
+after its second preview. One hand-guided control per case used the identical
+renderer. All eleven decoded PNGs preserved the original outside coverage.
+The photographic masks contained zero fully protected pixels. A separate
+synthetic stdio check exercised active Protect, frozen ownership and the
+two-preview limit.
+
+- The boat's hull ripple measurement moved from 1.24 to 2.36 RMS luma
+  levels, close to 2.34 in surrounding source water. The agent recognized
+  a smooth trace along the old mooring. The hand-guided control restored
+  water texture farther along that path.
+- Both pedestrian revisions preserved the saved railing. The second changed
+  2,826 pixels of pavement. Its median step at 26 boundary probes was 3.00
+  RGB levels, compared with 1.67 for the approved checkpoint and 2.67
+  for the hand-guided control. The earlier automatic donor's conspicuous
+  diagonal is visible in its own comparison.
+- At nine frozen left crosswalk joins, the second preview reduced mean edge
+  offset from 2.17 to 1.93 native pixels. Mean left stripe-width error held
+  at 4.35 pixels. The control reduced width error to 2.72 pixels but
+  produced conspicuous repeated paving. The agent caught mirrored joints
+  and poor stripe widths in its first proposal.
+- The bridge's second preview brought high-frequency texture closer to the
+  withheld photograph. Covered mean absolute RGB error rose from 4.50 to
+  5.17 levels, and the measured lane contrast moved farther from the
+  reference. The agent correctly rejected the result. Its explanation
+  mistook part of a real curb shadow for a heel. The angular break in
+  that shadow is a repair defect.
+
+In the blind review the photographer preferred the Console boat repair to
+the hand-picked checkpoint, tied the second pedestrian repair with its
+checkpoint, and slightly preferred the second crosswalk repair to the
+saved fill after inspecting the original photograph. They preferred the
+clean bridge photograph to the second Console preview, which the agent
+also rejected. [Crosswalk with original and both repairs](../../artifacts/research/generative-retouch/console-sdr-ErGmrE/crosswalk-original.html)
+
+The [private trial record](../../artifacts/research/generative-retouch/console-sdr-ErGmrE/summary.md)
+contains the photographer's blind preferences, method key, control receipts
+and verification. The [self-contained comparisons](../../artifacts/research/generative-retouch/console-sdr-ErGmrE/comparisons.html)
+include Fit and native-size views. The private [review plan](../../artifacts/research/generative-retouch/console-sdr-ErGmrE/review-plan.json)
+identifies the exact comparisons. All candidates remained research previews.
+
+### Repairing one road marking from its visible ends
+
+On November 27, two new signed-in Bazzite sessions each reviewed one fixed
+SDR repair. The operator measured the visible ends of one stripe on the
+original with the subject present. The renderer used those profiles to
+continue the paint's direction, width and brightness through the saved fill,
+while retaining local pavement texture. The Console inspected original,
+saved and revised native views before the operator scored the bridge against
+the withheld photograph. Both scenes used the same renderer.
+
+On the bridge, mean absolute RGB error around the marking fell from 9.46 to
+5.25 levels across 2,269 covered pixels. Mean line contrast rose from −3.22
+to +13.28, compared with +20.14 in the real photograph. The revised line
+faded too early through the middle third. The photographer and the Console
+preferred the revised marking, and the photographer could still see the
+patch where the person had stood. The repair changed 1,953 pixels.
+[Original, saved fill, revised marking and clean bridge](../../artifacts/research/generative-retouch/marking-sdr-BEcWSA/bridge-review.html)
+
+On the fourth street stripe, the left width error fell from 4.35 to 1.09
+native pixels. The error at the upper left edge fell from 3.26 to 2.17
+pixels, while the lower right edge moved from zero to 1.09. Mean edge error
+across all 18 joins held at 1.57 pixels. The Console preferred the saved
+fill because it saw a pale rim and lengthwise bands in the new paint.
+The photographer leaned toward the saved fill because its color difference
+was harder to see. The earlier B was available separately in the viewer.
+[Street comparison with original context and the earlier B](../../artifacts/research/generative-retouch/marking-sdr-BEcWSA/crosswalk-review.html)
+
+Each decoded PNG preserved the saved fill outside the strip and the original
+at zero coverage. The photographic cases had zero fully protected pixels.
+The sloped synthetic stripe exercised full and partial Protect, single-render
+ownership and native inspection. Background verification recorded 1,133 passes
+with zero failures or skips in 63.26 seconds.
+[Verification](../../artifacts/verification/2026-11-27T19-12-25.515Z-check-wmNW0g/summary.md)
+
+Structured marking repair remains experimental in
+[#141](https://github.com/VaclavKlima/Irodori/issues/141).
+The opt-in SDR Editor follow-up covers source texture for simple water
+and pavement, matched native comparisons and an explicit Apply.
+[#144](https://github.com/VaclavKlima/Irodori/issues/144)
+The trials used saved SDR pixels on Bazzite and left the gallery untouched.
+[Private trial record](../../artifacts/research/generative-retouch/marking-sdr-BEcWSA/summary.md)
+
+### Responsiveness requirement for local generation
+
+Generate and Regenerate may take longer to leave the desktop responsive.
+Consider one cancellable background worker, lower CPU scheduling priority and
+a worker CPU budget. Pace GPU submissions at inference checkpoints with bounded
+queued work and pauses that leave time for interactive rendering. Preserve the
+model settings, output resolution and quality. AMD's GPU-busy percentage
+reports aggregate device activity, so use it as a diagnostic alongside VRAM
+use and foreground frame times. [Linux CPU controls](https://docs.kernel.org/admin-guide/cgroup-v2.html#cpu-interface-files), [AMD GPU monitoring](https://docs.kernel.org/gpu/amdgpu/thermal.html#busy-percent)
+
+Before enabling a local model in the Editor, compare idle and active generation
+on the Bazzite desktop with the same quality settings. Check typing, scrolling,
+photo pan and zoom, and cancellation during both cold loading and warm
+inference. Include model load and final decode in the check. The scheduler and
+foreground behavior are pending implementation and verification.
+
+An offline PowerPaint trial on Bazzite and the Radeon RX 7900 XTX used a
+two-CPU quota and synchronized GPU pauses at model block boundaries. The 45-step
+896 × 896 train fill completed with the checkpoint settings. The photographer
+reviewed the side-by-side model fills and approved the paced result. Warm
+Regenerate cancelled in 6.6 ms in one trial. After the first step, measured
+work windows accounted for 57% of work plus pause time through denoising. The first step
+took 147 seconds and the final decode took about 193 seconds, with individual
+decode windows as long as 82 seconds. This pacing design still leaves long
+gaps between cancellation opportunities in cold processing. The application
+needs a separate solution for those stages and a foreground latency check.
+[Local test results and comparison](../../artifacts/research/generative-retouch/paced-sdr-avikh4/summary.md)
 
 ## Mac verification
 

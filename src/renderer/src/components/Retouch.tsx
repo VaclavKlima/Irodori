@@ -20,6 +20,7 @@ const phaseText = {
 }
 const operationText = {
   prepare: 'Preparing repair coverage…',
+  texture: 'Console is reviewing the texture…',
   'color-match': 'Updating color match…',
   preview: 'Rendering candidate…',
   apply: 'Saving repair…',
@@ -145,6 +146,33 @@ function RepairRow({ repair, retouch }: { repair: RetouchRepair; retouch: Retouc
         </>
       )}
     </li>
+  )
+}
+
+export function RetouchComparison({ retouch }: { retouch: RetouchController }) {
+  if (!retouch.active || !retouch.textureReview) return null
+  const display = retouch.session?.display
+  return (
+    <div className={styles.comparison} role="group" aria-label="Repair comparison">
+      {(
+        [
+          ['original', 'Original'],
+          ['fill', 'Current fill'],
+          ['refined', 'Refined'],
+        ] as const
+      ).map(([variant, label]) => (
+        <Button
+          key={variant}
+          aria-pressed={!!display?.candidate && display.presented && display.variant === variant}
+          disabled={
+            !!retouch.operation || (variant === 'refined' && !retouch.session?.texture?.available)
+          }
+          onClick={() => void retouch.changeVariant(variant)}
+        >
+          {label}
+        </Button>
+      ))}
+    </div>
   )
 }
 
@@ -384,7 +412,7 @@ export function Retouch({
               {rawReviewNote}
             </p>
           )}
-          {display && !retouch.sdrReviewBlocked && (
+          {display && !retouch.textureReview && !retouch.sdrReviewBlocked && (
             <div className={styles.actions} role="group" aria-label="Repair comparison">
               <Button
                 aria-pressed={!display.candidate}
@@ -402,18 +430,76 @@ export function Retouch({
               </Button>
             </div>
           )}
+          {retouch.textureReview && status?.enabled && (
+            <>
+              <div className={styles.actions}>
+                <Button
+                  disabled={busy || selecting}
+                  aria-describedby="texture-allowance"
+                  onClick={() => void retouch.refineTexture()}
+                >
+                  Refine texture
+                </Button>
+                {session?.texture?.available && (
+                  <Button
+                    disabled={busy || selecting}
+                    onClick={() => void retouch.refineTexture(true)}
+                  >
+                    Discard refinement
+                  </Button>
+                )}
+              </div>
+              <p className={styles.note} id="texture-allowance">
+                Console can inspect this whole photo at native size using your signed-in account’s
+                Codex allowance.
+              </p>
+              {session?.texture?.message && (
+                <p className={styles.note} role="status">
+                  {session.texture.message}
+                </p>
+              )}
+            </>
+          )}
           {prepared?.canColorMatch && (
             <div className={styles.actions}>
               <Button
-                aria-pressed={!!prepared.colorMatched}
+                aria-pressed={prepared.colorMatched && !prepared.nativeColorMatched}
                 disabled={busy || selecting || retouch.sdrReviewBlocked}
-                onClick={() => void retouch.changeColorMatch(!prepared.colorMatched)}
+                onClick={() =>
+                  void retouch.changeColorMatch(
+                    !prepared.colorMatched || !!prepared.nativeColorMatched,
+                  )
+                }
               >
                 Match surrounding color
               </Button>
             </div>
           )}
-          {prepared?.colorMatched && !prepared.canColorMatch && (
+          {prepared?.hasCandidate && prepared.canNativeColorMatch && (
+            <div className={styles.actions}>
+              <Button
+                aria-pressed={!!prepared.nativeColorMatched}
+                disabled={busy || selecting || retouch.sdrReviewBlocked}
+                onClick={() => void retouch.changeColorMatch('native')}
+              >
+                Compare native seam match
+              </Button>
+            </div>
+          )}
+          {session?.colorMatchError ? (
+            <p role="alert" className={styles.error}>
+              {session.colorMatchError}
+            </p>
+          ) : (
+            prepared?.nativeColorMatched &&
+            display?.presented &&
+            display.candidate && (
+              <p role="status" className={styles.note}>
+                Showing native seam match.
+              </p>
+            )
+          )}
+          {prepared?.colorMatched && !prepared.canColorMatch && !prepared.nativeColorMatched && (
             <p className={styles.note}>Surrounding color matched.</p>
           )}
           {prepared?.hasCandidate &&
@@ -475,13 +561,20 @@ export function Retouch({
               <Button
                 ref={nextAction}
                 variant="primary"
-                disabled={busy || selecting || retouch.sdrReviewBlocked || !display?.presented}
+                disabled={
+                  busy ||
+                  selecting ||
+                  retouch.sdrReviewBlocked ||
+                  !display?.presented ||
+                  !display.candidate ||
+                  display.variant === 'original'
+                }
                 onClick={() => void retouch.apply()}
               >
                 {draft.repairId ? 'Save refinement' : 'Apply'}
               </Button>
             )}
-            {operation === 'generate' ? (
+            {operation === 'generate' || operation === 'texture' ? (
               <Button ref={nextAction} onClick={retouch.cancelGeneration}>
                 Cancel
               </Button>

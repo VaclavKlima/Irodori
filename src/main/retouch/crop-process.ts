@@ -2,6 +2,8 @@ import { fork } from 'node:child_process'
 import { join } from 'node:path'
 import { bundledNodeExecutable } from '../agent/config'
 import type {
+  TextureImageJob,
+  TextureSampleJob,
   RetouchBaseJob,
   RetouchColorMatchJob,
   RetouchColorMatchResult,
@@ -11,7 +13,15 @@ import type {
   RetouchCropWireResult,
 } from './crop-contract'
 
-export function prepareRetouchCrop(job: RetouchBaseJob, signal: AbortSignal): Promise<Uint8Array>
+type NativeTexture = import('./store').NativeRetouchTexture
+export function prepareRetouchCrop(
+  job: TextureSampleJob,
+  signal: AbortSignal,
+): Promise<NativeTexture>
+export function prepareRetouchCrop(
+  job: RetouchBaseJob | TextureImageJob,
+  signal: AbortSignal,
+): Promise<Uint8Array>
 export function prepareRetouchCrop(
   job: RetouchCropJob,
   signal: AbortSignal,
@@ -23,7 +33,7 @@ export function prepareRetouchCrop(
 export function prepareRetouchCrop(
   job: RetouchCropRequest,
   signal: AbortSignal,
-): Promise<RetouchCropResult | Uint8Array | RetouchColorMatchResult> {
+): Promise<RetouchCropResult | Uint8Array | RetouchColorMatchResult | NativeTexture> {
   signal.throwIfAborted()
   return new Promise((resolve, reject) => {
     const child = fork(join(import.meta.dirname, 'retouch-crop-worker.js'), {
@@ -37,7 +47,14 @@ export function prepareRetouchCrop(
       killSignal: 'SIGKILL',
     })
     let reply:
-      | { result?: RetouchCropWireResult | RetouchColorMatchResult | string; error?: string }
+      | {
+          result?:
+            | RetouchCropWireResult
+            | RetouchColorMatchResult
+            | { recipe: NativeTexture['recipe']; pixels: string }
+            | string
+          error?: string
+        }
       | undefined
     let failure: unknown
     let diagnostics = ''
@@ -57,15 +74,18 @@ export function prepareRetouchCrop(
       else if (code === 0 && reply?.result) {
         const value = reply.result
         if (typeof value === 'string') resolve(Buffer.from(value, 'base64'))
+        else if ('recipe' in value)
+          resolve({ recipe: value.recipe, pixels: Buffer.from(value.pixels, 'base64') })
         else if ('colorMatch' in value) resolve(value)
         else {
           const bytes = (
-            field: keyof Omit<RetouchCropWireResult, 'bounds' | 'providerSide' | 'hdr'>,
+            field: keyof Omit<RetouchCropWireResult, 'bounds' | 'providerSide' | 'hdr' | 'probes'>,
           ) => Buffer.from(value[field], 'base64')
           resolve({
             bounds: value.bounds,
             providerSide: value.providerSide,
             hdr: value.hdr,
+            probes: value.probes,
             context: bytes('context'),
             guide: bytes('guide'),
             targetOverlay: bytes('targetOverlay'),
