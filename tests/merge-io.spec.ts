@@ -21,6 +21,7 @@ import { nativePlane } from '../src/main/merge/native-plane'
 import { mergeReadMeasurements } from '../src/main/merge/read-metrics'
 import {
   recoverMerges,
+  pendingMasterPath,
   verifyMaster,
   type MasterVerificationMeasurements,
 } from '../src/main/merge/store'
@@ -208,7 +209,7 @@ test('master verification attributes disjoint work without changing partial-stri
       photo: {
         id,
         assetKind: 'derived',
-        filename: 'independent-io-fixture.luminance',
+        filename: 'independent-io-fixture.irodori',
         format: 'IRODORI HDR',
         bytes: f.bytes.length,
         width: f.source.width,
@@ -333,7 +334,7 @@ test('master verification attributes disjoint work without changing partial-stri
       const recoveryRoot = await mkdtemp(join(tmpdir(), 'irodori-retired-publication-'))
       let db: DatabaseSync | undefined
       try {
-        const stage = join(recoveryRoot, 'merge-publications', id),
+        const stage = pendingMasterPath(recoveryRoot, id),
           originals = join(recoveryRoot, 'originals'),
           names = ['linear.f32', 'motion.mask', 'thumb.jpg', 'preview.jpg', 'manifest.json'],
           retiredBytes = Buffer.from(JSON.stringify(retired)),
@@ -345,12 +346,17 @@ test('master verification attributes disjoint work without changing partial-stri
         const before = await Promise.all(names.map((name) => readFile(join(stage, name))))
         db = new DatabaseSync(join(recoveryRoot, 'catalog.sqlite'))
         db.exec(
-          'CREATE TABLE merge_publications (id TEXT PRIMARY KEY, manifest_sha256 TEXT NOT NULL)',
+          'CREATE TABLE merge_publications (id TEXT PRIMARY KEY, manifest_sha256 TEXT NOT NULL,destination TEXT NOT NULL, filename TEXT NOT NULL)',
         )
-        db.prepare('INSERT INTO merge_publications VALUES (?, ?)').run(id, retiredHash)
+        db.prepare('INSERT INTO merge_publications VALUES (?,?,?,?)').run(
+          id,
+          retiredHash,
+          recoveryRoot,
+          retired.photo.filename,
+        )
         let publications = 0
         const recover = () =>
-          recoverMerges(recoveryRoot, db!, () => {
+          recoverMerges(db!, () => {
             publications++
           })
         await expect(verifyMaster(stage, retired)).rejects.toThrow(unsupportedReason)
@@ -395,7 +401,7 @@ test('master verification attributes disjoint work without changing partial-stri
               createHash('sha256').update(bytes).digest('hex'),
               id,
             )
-            await expect(recover()).rejects.toThrow(/dimensions|strip manifest|merge manifest/)
+            expect((await recover())[0]?.reason).toMatch(/dimensions|strip manifest|merge manifest/)
           }
         } finally {
           await rename(heldMaster, join(stage, 'linear.f32'))
@@ -424,7 +430,7 @@ test('master verification attributes disjoint work without changing partial-stri
           createHash('sha256').update(invalidBytes).digest('hex'),
           id,
         )
-        await expect(recover()).rejects.toThrow('Invalid master pixels.')
+        expect((await recover())[0]?.reason).toMatch('Invalid master pixels.')
         await writeFile(join(stage, 'linear.f32'), f.bytes)
         await writeFile(join(stage, 'manifest.json'), retiredBytes)
         db.prepare('UPDATE merge_publications SET manifest_sha256 = ? WHERE id = ?').run(
@@ -435,7 +441,7 @@ test('master verification attributes disjoint work without changing partial-stri
         const pixelDamage = Buffer.from(f.bytes)
         pixelDamage[pixelDamage.length - 1] ^= 0xff
         await writeFile(join(stage, 'linear.f32'), pixelDamage)
-        await expect(recover()).rejects.toThrow('Damaged master strip.')
+        expect((await recover())[0]?.reason).toMatch('Damaged master strip.')
         await writeFile(join(stage, 'linear.f32'), f.bytes)
         const oversizedMask = await open(join(stage, 'motion.mask'), 'r+')
         try {
@@ -445,11 +451,11 @@ test('master verification attributes disjoint work without changing partial-stri
         } finally {
           await oversizedMask.close()
         }
-        await expect(recover()).rejects.toThrow('Damaged merge mask.')
+        expect((await recover())[0]?.reason).toMatch('Damaged merge mask.')
         await writeFile(join(stage, 'motion.mask'), mask.subarray(0, mask.length - 1))
-        await expect(recover()).rejects.toThrow('Damaged merge mask.')
+        expect((await recover())[0]?.reason).toMatch('Damaged merge mask.')
         await writeFile(join(stage, 'motion.mask'), Buffer.alloc(mask.length, 7))
-        await expect(recover()).rejects.toThrow('Damaged merge mask.')
+        expect((await recover())[0]?.reason).toMatch('Damaged merge mask.')
         await writeFile(join(stage, 'motion.mask'), mask)
         const malformed = structuredClone(retired)
         malformed.asset.source.normalization.referenceWhite = 0
@@ -459,7 +465,7 @@ test('master verification attributes disjoint work without changing partial-stri
           createHash('sha256').update(malformedBytes).digest('hex'),
           id,
         )
-        await expect(recover()).rejects.toThrow('Invalid HDR source provenance.')
+        expect((await recover())[0]?.reason).toMatch('Invalid HDR source provenance.')
         const currentBytes = Buffer.from(JSON.stringify(manifest))
         await writeFile(join(stage, 'manifest.json'), currentBytes)
         db.prepare('UPDATE merge_publications SET manifest_sha256 = ? WHERE id = ?').run(
@@ -467,7 +473,7 @@ test('master verification attributes disjoint work without changing partial-stri
           id,
         )
         await writeFile(join(stage, 'linear.f32'), pixelDamage)
-        await expect(recover()).rejects.toThrow('Damaged master strip.')
+        expect((await recover())[0]?.reason).toMatch('Damaged master strip.')
         await writeFile(join(stage, 'linear.f32'), f.bytes)
         await writeFile(join(stage, 'manifest.json'), retiredBytes)
         db.prepare('UPDATE merge_publications SET manifest_sha256 = ? WHERE id = ?').run(

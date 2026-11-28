@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { open, mkdir, readFile, readdir, rename, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { open, readFile, lstat, realpath, rename, stat } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   MERGE_VERSION,
@@ -139,6 +139,9 @@ async function verifyMasterContents(
       unsupported ??= error
     }
     stage('readingMs')
+    for (const name of ['linear.f32', 'motion.mask', 'thumb.jpg', 'preview.jpg'])
+      if (!(await lstat(join(directory, name))).isFile())
+        throw new Error('Invalid file in the Irodori master.')
     const file = await open(join(directory, 'linear.f32'), 'r')
     stage('hashingMs')
     const digest = createHash('sha256')
@@ -248,49 +251,78 @@ export interface RetainedUnsupportedMergePublication {
   reason: string
 }
 
-/** Verify all bytes before classifying unsupported journals; never publish or erase them. */
+/** A published result is self-contained. Its manifest and pixels are read from the same bundle. */
+export async function readPortableMaster(directory: string): Promise<Buffer> {
+  if ((await realpath(directory)) !== directory || !(await lstat(directory)).isDirectory())
+    throw new Error('Choose a local Irodori master folder.')
+  const info = await lstat(join(directory, 'manifest.json'))
+  if (!info.isFile() || info.size > 16 * 1024 ** 2)
+    throw new Error('Invalid Irodori master manifest.')
+  return readFile(join(directory, 'manifest.json'))
+}
+
+export function pendingMasterPath(destination: string, id: string) {
+  return join(destination, `.irodori-merge-${id}.partial`)
+}
+
 export async function recoverMerges(
-  root: string,
   db: DatabaseSync,
-  publish: (manifest: MergeManifest) => void | Promise<void>,
+  publish: (manifest: MergeManifest, directory: string) => void | Promise<void>,
 ): Promise<RetainedUnsupportedMergePublication[]> {
   const retained: RetainedUnsupportedMergePublication[] = []
-  const pending = join(root, 'merge-publications')
-  await mkdir(pending, { recursive: true })
-  for (const row of db.prepare('SELECT id, manifest_sha256 FROM merge_publications').all() as {
+  for (const row of db.prepare('SELECT * FROM merge_publications').all() as {
     id: string
     manifest_sha256: string
+    destination: string
+    filename: string
   }[]) {
     if (!/^[a-f0-9]{64}$/.test(row.id)) throw new Error('Invalid merge publication journal.')
-    const final = join(root, 'originals', row.id),
-      stage = join(pending, row.id)
-    const directory = await stat(final).then(
-      () => final,
-      () => stage,
+    if (
+      !isAbsolute(row.destination) ||
+      !row.filename.endsWith('.irodori') ||
+      basename(row.filename) !== row.filename
     )
-    const manifestBytes = await readFile(join(directory, 'manifest.json'))
-    if (createHash('sha256').update(manifestBytes).digest('hex') !== row.manifest_sha256)
-      throw new Error('Damaged merge publication manifest.')
-    const manifest = JSON.parse(manifestBytes.toString()) as MergeBundleManifest
-    if (manifest.photo.id !== row.id) throw new Error('Merge journal identity mismatch.')
-    const unsupported = await verifyMasterContents(directory, manifest, undefined, true)
-    if (unsupported) {
+      throw new Error('Invalid merge publication destination.')
+    const final = join(row.destination, row.filename)
+    const stage = pendingMasterPath(row.destination, row.id)
+    try {
+      const directory = await lstat(final).then(
+        () => final,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return stage
+          throw error
+        },
+      )
+      const bytes = await readPortableMaster(directory)
+      if (createHash('sha256').update(bytes).digest('hex') !== row.manifest_sha256)
+        throw new Error('Damaged merge publication manifest.')
+      const manifest = JSON.parse(bytes.toString()) as MergeBundleManifest
+      if (manifest.photo.id !== row.id || manifest.photo.filename !== row.filename)
+        throw new Error('Merge journal identity mismatch.')
+      const unsupported = await verifyMasterContents(directory, manifest, undefined, true)
+      if (unsupported) {
+        retained.push({
+          id: row.id,
+          manifestSha256: row.manifest_sha256,
+          filename: manifest.photo.filename,
+          reason: unsupported.message,
+        })
+        continue
+      }
+      if (directory !== final) {
+        await rename(directory, final)
+        await syncDirectory(dirname(final))
+      }
+      await publish(manifest as MergeManifest, row.destination)
+    } catch (error) {
       retained.push({
         id: row.id,
         manifestSha256: row.manifest_sha256,
-        filename: manifest.photo.filename,
-        reason: unsupported.message,
+        filename: row.filename,
+        reason:
+          error instanceof Error ? error.message : 'The merge publication folder is unavailable.',
       })
-      continue
     }
-    if (directory !== final) {
-      await rename(directory, final)
-      await syncDirectory(join(root, 'originals'))
-    }
-    // No unsupported error means both version fields are verified current.
-    await publish(manifest as MergeManifest)
   }
-  // Unjournaled directories are retained for recovery, never mistaken for imported RAWs.
-  await readdir(pending)
   return retained
 }

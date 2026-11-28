@@ -64,6 +64,8 @@ import {
   type PresetWorkspace,
 } from '../../shared/presets'
 import { Console } from './components/Console'
+import { OpenPhotoActions } from './components/OpenPhotoActions'
+import { usePhotoFolders } from './hooks/usePhotoFolders'
 import { ImportDialog } from './components/ImportDialog'
 import { TaskCenter } from './components/TaskCenter'
 import { useLibrary } from './hooks/useLibrary'
@@ -217,8 +219,24 @@ export function App() {
     getSelection,
     hydrate,
   } = library
-  const edits = useEdits(photo?.id, workspace === 'editor')
+  const folders = usePhotoFolders(hydrated, setError)
+  const source = photo?.sourceStatus
+  const writable = !source || source === 'online'
+  const sourceMissing = source === 'offline' || source === 'changed'
+  const edits = useEdits(photo?.id, workspace === 'editor', writable)
   const checkpoints = useEditCheckpoints(photo?.id, edits, workspace === 'editor')
+  const changeFolder = async (id?: string) => {
+    try {
+      await edits.flush()
+      await library.setFolder(id)
+    } catch (error) {
+      setError(String(error))
+    }
+  }
+  const openSources = async (kind: 'folder' | 'files', recursive = false) => {
+    const opened = await folders.open(kind, recursive)
+    if (opened) await changeFolder(opened.folderId)
+  }
   const flushEdits = edits.flush
   const flushPresentationFailure = useCallback(() => {
     // Save the active draft before its input is disabled; useEdits owns history and errors.
@@ -231,6 +249,7 @@ export function App() {
     edits,
     photo?.id,
     workspace === 'editor' &&
+      writable &&
       !checkpoints.active &&
       !!photo &&
       !mergeTargets &&
@@ -242,7 +261,12 @@ export function App() {
   const whiteBalancePicker = useWhiteBalancePicker(
     edits,
     photo?.id,
-    workspace === 'editor' && !checkpoints.active && !!photo && !crop.active && !crop.pending,
+    workspace === 'editor' &&
+      writable &&
+      !checkpoints.active &&
+      !!photo &&
+      !crop.active &&
+      !crop.pending,
     !!photo && interactivePhoto === photo.id,
   )
   const toneCurves = useToneCurves(
@@ -250,6 +274,7 @@ export function App() {
     photo?.id,
     workspace === 'editor' &&
       !checkpoints.active &&
+      writable &&
       inspectorGroup === 'light' &&
       !!photo &&
       !crop.active &&
@@ -266,6 +291,7 @@ export function App() {
     photo?.id,
     workspace === 'editor' &&
       !checkpoints.active &&
+      writable &&
       inspectorGroup === 'masks' &&
       !!photo &&
       !crop.active &&
@@ -297,7 +323,7 @@ export function App() {
     mutation: masks.coverageMutation,
   })
   const startCrop = async () => {
-    if (!crop.supported || crop.pending || checkpoints.active) return
+    if (!writable || !crop.supported || crop.pending || checkpoints.active) return
     objectSelection.close()
     inspection.close()
     masks.cancel()
@@ -329,6 +355,7 @@ export function App() {
     selectionPhotoRef.current = photo?.id
   }, [photo?.id])
   const objectToolsReady =
+    writable &&
     workspace === 'editor' &&
     !checkpoints.active &&
     !!photo &&
@@ -1212,6 +1239,9 @@ export function App() {
       const targets =
         ids ?? (selection.length ? selection.map((p) => p.id) : focused ? [focused.id] : [])
       if (!targets.length) return
+      const actions = await window.irodori.getPhotoActionsContext(focused?.id ?? null, targets)
+      const available = actions.availability['selection-export']
+      if (available.kind === 'blocked') throw new Error(available.reason)
       closeContextMenu(false)
       setExportTargets([...new Set(targets)])
       setExportFocusedId(focused?.id ?? null)
@@ -1352,6 +1382,7 @@ export function App() {
           >
             Actions
           </button>
+          <OpenPhotoActions busy={folders.opening} onOpen={openSources} />
           <button
             className={styles.headerButton}
             onClick={() => void openImport()}
@@ -1399,6 +1430,9 @@ export function App() {
         }}
       >
         <Library
+          folders={folders.folders}
+          folderId={library.folderId}
+          onFolderChange={changeFolder}
           active={
             workspace === 'editor' &&
             !importOpen &&
@@ -1449,10 +1483,34 @@ export function App() {
               })
               .catch((error) => setError(String(error)))
           }}
+          onOpenFolder={() => void openSources('folder')}
           onImport={() => void openImport()}
         />
 
         <main className={styles.workspace} aria-label="Photo workspace">
+          {!writable && (
+            <div className={styles.sourceNotice} role="status">
+              {source === 'read-only'
+                ? 'This folder is read-only. Import a copy to a writable folder to edit.'
+                : source === 'changed'
+                  ? 'The original has changed. Restore the expected file to use its saved edits.'
+                  : 'The original is unavailable. Reconnect the drive or locate its folder.'}
+              {source === 'read-only' && (
+                <button className={styles.headerButton} onClick={() => void openImport()}>
+                  Import…
+                </button>
+              )}
+              {source === 'offline' && photo?.folderId && (
+                <button
+                  className={styles.headerButton}
+                  disabled={!!folders.locating}
+                  onClick={() => void folders.locate(photo.folderId!)}
+                >
+                  {folders.locating ? 'Locating…' : 'Locate Folder…'}
+                </button>
+              )}
+            </div>
+          )}
           <div
             className={styles.previewStage}
             data-hover-controls={hoverControls}
@@ -1492,7 +1550,9 @@ export function App() {
                       </select>
                       <button
                         className={styles.iconButton}
-                        disabled={!crop.supported || crop.pending || checkpoints.active}
+                        disabled={
+                          !writable || !crop.supported || crop.pending || checkpoints.active
+                        }
                         aria-label="Crop photo"
                         aria-pressed={crop.active}
                         onClick={() => (crop.active ? crop.cancel() : void startCrop())}
@@ -1555,6 +1615,7 @@ export function App() {
                     edits.saving ||
                     crop.active ||
                     crop.pending ||
+                    !writable ||
                     !edits.state?.canUndo
                   }
                   onClick={() => void edits.history('undo')}
@@ -1571,6 +1632,7 @@ export function App() {
                     edits.saving ||
                     crop.active ||
                     crop.pending ||
+                    !writable ||
                     !edits.state?.canRedo
                   }
                   onClick={() => void edits.history('redo')}
@@ -1643,6 +1705,7 @@ export function App() {
               previewPolicy={editorPreviewPolicy}
               hdrJpeg={edits.state?.hdrJpeg?.state === 'supported'}
               suspended={
+                sourceMissing ||
                 !!mergeTargets ||
                 exportProofActive ||
                 workspace !== 'editor' ||
@@ -1674,6 +1737,7 @@ export function App() {
               total={total}
               position={position}
               onNavigate={navigate}
+              onOpenFolder={() => void openSources('folder')}
               onImport={() => void openImport()}
               onContextMenu={showContextMenu}
             />
@@ -1715,11 +1779,12 @@ export function App() {
           onSectionsChange={changeInspectorSections}
           creativeColor={creativeColorSelection}
           onCreativeColorChange={changeCreativeColorSelection}
-          suspended={workspace !== 'editor' || crop.active || crop.pending}
+          suspended={workspace !== 'editor' || !writable || crop.active || crop.pending}
           tools={presentationTools}
           photo={photo}
           edits={edits}
           previewReady={
+            writable &&
             workspace === 'editor' &&
             !checkpoints.active &&
             !crop.active &&
@@ -1741,6 +1806,12 @@ export function App() {
           </div>
         )}
         <AllPhotos
+          folderId={library.folderId}
+          onFolderChange={changeFolder}
+          folders={folders.folders}
+          locating={folders.locating}
+          onLocate={folders.locate}
+          onRefreshFolders={() => void folders.refresh()}
           active={workspace === 'library'}
           covered={importOpen || !!deleteTargets || !!mergeTargets || !!contextMenu || tasksOpen}
           initialState={recoveredState}
@@ -1755,6 +1826,7 @@ export function App() {
           onFocusPhoto={focusBrowserPhoto}
           onOpen={(id, doubleClick) => void openBrowserPhoto(id, doubleClick)}
           onContextMenu={showContextMenu}
+          onOpenFolder={() => void openSources('folder')}
           onImport={() => void openImport()}
           onError={setError}
         />
@@ -1913,8 +1985,12 @@ export function App() {
       {importOpen && (
         <ImportDialog
           onClose={closeReview}
-          onStarted={() => {
+          onStarted={(destinationFolderId) => {
             closeReview()
+            if (destinationFolderId) {
+              void folders.reload().catch((error) => setError(String(error)))
+              void changeFolder(destinationFolderId)
+            }
             void refreshTasks()
           }}
         />

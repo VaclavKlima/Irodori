@@ -7,13 +7,8 @@ import { PhotoLibrary } from './photo-library.helpers'
 import { processingMetadata } from '../src/main/processing/metadata'
 import { initialSettings, SETTINGS_VERSION, type EditHistory } from '../src/shared/edits'
 import { CATALOG_VERSION } from '../src/main/catalog/editing-migration'
-import { noLensSettings } from '../src/shared/lens'
 import type { Photo } from '../src/shared/contracts'
 import { identityCrop } from '../src/shared/crop'
-import { mergeEditPatch } from '../src/shared/edits'
-import { neutralMaskEdge } from '../src/shared/masks'
-import { MaskContentStore, prepareMaskMutation } from '../src/main/mask-store'
-import { generatedMask } from './helpers/generated-mask'
 
 const timestamp = '2026-10-22T12:00:00.000Z'
 const processor = {
@@ -135,43 +130,6 @@ async function rejectedBeforeWrites(f: Awaited<ReturnType<typeof fixture>>, expe
   await f.assertFiles()
 }
 
-function storedHistory(history: EditHistory, catalogVersion: number): EditHistory {
-  const result = structuredClone(history)
-  if (catalogVersion === CATALOG_VERSION) return result
-  for (const settings of [result.settings, ...result.snapshots.map((s) => s.settings)]) {
-    const legacy = settings as unknown as Record<string, unknown>
-    legacy.version = catalogVersion - 10
-    if (catalogVersion < 23) delete legacy.maskStack
-    else {
-      for (const mask of legacy.maskStack as Record<string, unknown>[]) {
-        if (catalogVersion < 30) delete mask.texture
-        if (catalogVersion < 25) delete mask.edge
-        if (catalogVersion < 26) delete mask.color
-        if (catalogVersion < 27) delete mask.gradient
-        if (catalogVersion < 28) {
-          delete mask.operands
-          delete mask.resultHead
-        }
-      }
-    }
-    if (catalogVersion < 22) delete legacy.curves
-    if (catalogVersion < 21) {
-      delete legacy.noiseReduction
-      delete legacy.detailSharpening
-    }
-    if (catalogVersion < 20) {
-      delete legacy.colorMixer
-      delete legacy.colorGrading
-    }
-    if (catalogVersion < 19) delete legacy.crop
-    if (catalogVersion === 17) {
-      delete legacy.saturation
-      delete legacy.vibrance
-    }
-  }
-  return result
-}
-
 test('an empty unversioned catalog initializes the current schema and reopens with a read-only main connection', async () => {
   const root = await mkdtemp(join(tmpdir(), 'irodori-empty-catalog-'))
   const empty = new DatabaseSync(join(root, 'catalog.sqlite'))
@@ -225,21 +183,23 @@ test('an empty unversioned catalog beside managed originals rejects before orpha
   }
 })
 
-test('older, nonempty unversioned and future catalogs reject before catalog writes or recovery cleanup', async () => {
+test('every older managed catalog, nonempty unversioned and future catalogs reject before catalog writes or recovery cleanup', async () => {
   const f = await fixture()
   try {
-    f.db.prepare('INSERT INTO merge_publications VALUES (?, ?)').run('c'.repeat(64), 'd'.repeat(64))
+    f.db
+      .prepare('INSERT INTO merge_publications(id,manifest_sha256) VALUES (?, ?)')
+      .run('c'.repeat(64), 'd'.repeat(64))
     f.db.prepare('INSERT INTO removals VALUES (?, ?)').run(f.photos[0].id, 'retained-removal')
     for (const version of [
       -1,
       0,
-      ...Array.from({ length: 16 }, (_, i) => i + 1),
+      ...Array.from({ length: CATALOG_VERSION - 1 }, (_, i) => i + 1),
       CATALOG_VERSION + 1,
     ]) {
       f.db.exec(`PRAGMA user_version=${version}`)
       await rejectedBeforeWrites(
         f,
-        version > CATALOG_VERSION ? 'requires a newer version' : 'catalog format is unsupported',
+        version > CATALOG_VERSION ? 'requires a newer version' : 'belongs to an earlier version',
       )
     }
   } finally {
@@ -250,7 +210,9 @@ test('older, nonempty unversioned and future catalogs reject before catalog writ
 test('current catalogs reject older and unknown settings without rewriting any snapshot, source or journal', async () => {
   const f = await fixture()
   try {
-    f.db.prepare('INSERT INTO merge_publications VALUES (?, ?)').run('c'.repeat(64), 'd'.repeat(64))
+    f.db
+      .prepare('INSERT INTO merge_publications(id,manifest_sha256) VALUES (?, ?)')
+      .run('c'.repeat(64), 'd'.repeat(64))
     const id = f.photos[0].id
     const original = JSON.parse(
       (f.db.prepare('SELECT data FROM edits WHERE id = ?').get(id) as { data: string }).data,
@@ -278,89 +240,7 @@ test('current catalogs reject older and unknown settings without rewriting any s
   }
 })
 
-for (const previousVersion of [17, 18, 19, 20, 21])
-  test(`catalog ${previousVersion} preserves original bytes, every history snapshot, cursor, revision and redo on reopen`, async () => {
-    const f = await fixture()
-    try {
-      const histories = f.photos.map((photo, index): EditHistory => {
-        const snapshots = [-1.25, 0.37, 2.12].map(
-          (exposureEv, ordinal): EditHistory['snapshots'][number] => ({
-            createdAt: `2026-10-0${ordinal + 1}T12:00:00.000Z`,
-            settings: mergeEditPatch(
-              {
-                ...initialSettings(noLensSettings),
-                processing: index ? ('display-referred-v1' as const) : ('hdr-v1' as const),
-                exposureEv,
-                contrast: ordinal * 13,
-                highlights: -(ordinal * 17) || 0,
-                saturation: previousVersion === 17 ? 0 : ordinal * 17,
-                vibrance: previousVersion === 17 ? 0 : -ordinal * 13 || 0,
-                crop: {
-                  ...identityCrop,
-                  quarterTurns: previousVersion >= 19 && ordinal === 2 ? 1 : 0,
-                },
-              },
-              previousVersion >= 20
-                ? {
-                    colorMixer: {
-                      ranges: { blue: { hue: ordinal * 15, saturation: -ordinal * 10 || 0 } },
-                    },
-                    colorGrading: {
-                      tones: { shadows: { hue: 234.5, saturation: ordinal * 20 } },
-                      balance: ordinal * 10,
-                    },
-                    ...(previousVersion === 21
-                      ? {
-                          noiseReduction: { luminance: ordinal * 20, chroma: ordinal * 15 },
-                          detailSharpening: { amount: ordinal * 25, radius: 1.3, threshold: 35 },
-                        }
-                      : {}),
-                  }
-                : {},
-            ),
-          }),
-        )
-        return {
-          photoId: photo.id,
-          revision: 17,
-          cursor: 1,
-          settings: snapshots[1].settings,
-          snapshots,
-          canUndo: true,
-          canRedo: true,
-        }
-      })
-      f.db.exec(`PRAGMA user_version=${previousVersion}`)
-      for (const history of histories) {
-        f.db
-          .prepare('UPDATE edits SET data = ? WHERE id = ?')
-          .run(JSON.stringify(storedHistory(history, previousVersion)), history.photoId)
-      }
-      // These owned disposable leftovers may be recovered for supported catalogs.
-      const beforeRows = f.db.prepare('SELECT * FROM photos ORDER BY id').all()
-      let library = f.make()
-      await library.open()
-      for (const history of histories)
-        expect(await library.getEditHistory(history.photoId)).toEqual(history)
-      expect(f.db.prepare('SELECT * FROM photos ORDER BY id').all()).toEqual(beforeRows)
-      await f.assertFiles(f.originals)
-      await library.close()
-      library = f.make()
-      await library.open()
-      for (const history of histories) {
-        expect(await library.getEditHistory(history.photoId)).toEqual(history)
-        expect((await library.redoEdit(history.photoId, 17)).settings.exposureEv).toBe(2.12)
-      }
-      expect(f.db.prepare('PRAGMA user_version').get()).toMatchObject({
-        user_version: CATALOG_VERSION,
-      })
-      await f.assertFiles(f.originals)
-    } finally {
-      await f.close()
-    }
-  })
-
-test('crop history preflight rejects malformed current and legacy geometry, including redo, before recovery writes', async () => {
+test('crop history preflight rejects malformed current geometry, including redo, before recovery writes', async () => {
   const f = await fixture()
   try {
     const id = f.photos[1].id
@@ -374,88 +254,28 @@ test('crop history preflight rejects malformed current and legacy geometry, incl
     retained.cursor = 1
     retained.settings = retained.snapshots[1].settings
     retained.canUndo = retained.canRedo = true
-    for (const catalogVersion of [17, 18, 19, 20, 21]) {
-      f.db.exec(`PRAGMA user_version=${catalogVersion}`)
-      // Every row must match its catalog version, even when only the other row is malformed.
-      for (const photo of f.photos) {
-        f.db
-          .prepare('UPDATE edits SET data = ? WHERE id = ?')
-          .run(
-            JSON.stringify(storedHistory({ ...retained, photoId: photo.id }, catalogVersion)),
-            photo.id,
-          )
+    for (const crop of [
+      undefined,
+      null,
+      { ...identityCrop, version: 2 },
+      { ...identityCrop, centerX: 0 },
+      { ...identityCrop, angle: 0.001 },
+      { ...identityCrop, aspectRatio: 0 },
+      { ...identityCrop, extra: true },
+    ])
+      for (const target of ['current', 0, 2] as const) {
+        const history = structuredClone(retained)
+        Object.assign(
+          target === 'current' ? history.settings : history.snapshots[target].settings,
+          { crop },
+        )
+        f.db.prepare('UPDATE edits SET data=? WHERE id=?').run(JSON.stringify(history), id)
+        await rejectedBeforeWrites(f, 'edit history format is unsupported')
       }
-      const invalidCrops = [
-        null,
-        { ...identityCrop, version: 2 },
-        { ...identityCrop, centerX: 0 },
-        { ...identityCrop, angle: 0.001 },
-        { ...identityCrop, aspectRatio: 0 },
-        { ...identityCrop, extra: true },
-        ...(catalogVersion >= 19
-          ? [undefined]
-          : [
-              { ...identityCrop, width: 0.8 },
-              { ...identityCrop, aspectRatio: 1.5 },
-            ]),
-      ]
-      for (const crop of invalidCrops) {
-        for (const target of ['current', 0, 2] as const) {
-          const history = storedHistory(retained, catalogVersion)
-          Object.assign(
-            target === 'current' ? history.settings : history.snapshots[target].settings,
-            { crop },
-          )
-          f.db.prepare('UPDATE edits SET data = ? WHERE id = ?').run(JSON.stringify(history), id)
-          await rejectedBeforeWrites(f, 'edit history format is unsupported')
-        }
-      }
-    }
   } finally {
     await f.close()
   }
 })
-
-for (const previousVersion of [17, 18, 19])
-  test(`catalog ${previousVersion} edit migration validates every snapshot and rolls back an interrupted transaction`, async () => {
-    const f = await fixture()
-    try {
-      f.db.exec(`PRAGMA user_version=${previousVersion}`)
-      const rows = f.db.prepare('SELECT id, data FROM edits ORDER BY id').all() as {
-        id: string
-        data: string
-      }[]
-      for (const row of rows) {
-        const legacy = storedHistory(JSON.parse(row.data), previousVersion)
-        f.db.prepare('UPDATE edits SET data = ? WHERE id = ?').run(JSON.stringify(legacy), row.id)
-      }
-      const retained = f.db.prepare('SELECT data FROM edits WHERE id = ?').get(rows[1].id) as {
-        data: string
-      }
-      const invalid = JSON.parse(retained.data)
-      if (previousVersion === 17) invalid.snapshots[0].settings.saturation = 10
-      else if (previousVersion === 18)
-        invalid.snapshots[0].settings.crop = { ...identityCrop, quarterTurns: 1 }
-      else invalid.snapshots[0].settings.colorMixer = {}
-      f.db
-        .prepare('UPDATE edits SET data = ? WHERE id = ?')
-        .run(JSON.stringify(invalid), rows[1].id)
-      await rejectedBeforeWrites(f, 'edit history format is unsupported')
-      f.db.prepare('UPDATE edits SET data = ? WHERE id = ?').run(retained.data, rows[1].id)
-      f.db.exec(
-        `CREATE TRIGGER interrupt_edit_migration BEFORE UPDATE ON edits WHEN old.id = '${rows[1].id}' BEGIN SELECT RAISE(ABORT, 'Migration interrupted'); END`,
-      )
-      const before = catalogSnapshot(f.db)
-      const library = f.make()
-      await expect(library.open()).rejects.toThrow('Migration interrupted')
-      await library.close()
-      // WAL mode may change before the transaction, while schema/version/data must be atomic.
-      expect({ ...catalogSnapshot(f.db), journalMode: before.journalMode }).toEqual(before)
-      await f.assertFiles()
-    } finally {
-      await f.close()
-    }
-  })
 
 test('current metadata can initialize missing current history without upgrading stale metadata or replacing existing history', async () => {
   const f = await fixture()
@@ -537,125 +357,3 @@ test('creative color preflight rejects malformed current and redo groups before 
     await f.close()
   }
 })
-
-for (const previousVersion of [24, 25, 26, 27, 28, 29])
-  test(`catalog ${previousVersion} upgrades local controls neutrally across current, undo and redo snapshots without rewriting immutable content`, async () => {
-    const f = await fixture()
-    try {
-      const store = new MaskContentStore(f.db)
-      const histories = f.photos.map((photo): EditHistory => {
-        const id =
-          photo.format === 'ARW'
-            ? '11111111-1111-1111-1111-111111111111'
-            : '22222222-2222-2222-2222-222222222222'
-        const base = generatedMask(3, 2, (x) => (x ? 255 : 0))
-        const created = prepareMaskMutation([], {
-          operations: [
-            { kind: 'create', id, name: 'Retained object' },
-            {
-              kind: 'stroke',
-              strokeTarget: 'primary',
-              id,
-              stroke: { mode: 'add', radius: 0.1, feather: 0.5, points: [{ x: 0.3, y: 0.4 }] },
-            },
-          ],
-        })
-        if (previousVersion >= 25) created.stack[0].edge = { featherPx: 12.5, shiftPx: -3 }
-        created.stack[0].base = {
-          version: 1,
-          hash: base.hash,
-          width: base.width,
-          height: base.height,
-        }
-        const corrected = prepareMaskMutation(created.stack, {
-          operations: [
-            {
-              kind: 'stroke',
-              strokeTarget: 'primary',
-              id,
-              stroke: {
-                mode: 'subtract',
-                radius: 0.05,
-                feather: 0.25,
-                points: [{ x: 0.6, y: 0.4 }],
-              },
-            },
-            {
-              kind: 'update',
-              id,
-              inverted: true,
-              light: { exposureEv: 0.75 },
-              ...(previousVersion >= 25 ? { edge: { featherPx: 7, shiftPx: 4 } } : {}),
-              ...(previousVersion === 26
-                ? { color: { temperature: 17, tint: -8, saturation: -25 } }
-                : {}),
-            },
-          ],
-        })
-        store.publish(photo.id, corrected.stack, [...created.chunks, ...corrected.chunks], [base])
-        const snapshots = [[], created.stack, corrected.stack].map((maskStack, index) => ({
-          createdAt: `2026-11-0${index + 1}T12:00:00.000Z`,
-          settings: {
-            ...initialSettings(noLensSettings),
-            processing:
-              photo.format === 'ARW' ? ('hdr-v1' as const) : ('display-referred-v1' as const),
-            maskStack,
-          },
-        }))
-        return {
-          photoId: photo.id,
-          revision: 12,
-          cursor: 1,
-          canUndo: true,
-          canRedo: true,
-          settings: snapshots[1].settings,
-          snapshots,
-        }
-      })
-      for (const history of histories)
-        f.db
-          .prepare('UPDATE edits SET data = ? WHERE id = ?')
-          .run(JSON.stringify(storedHistory(history, previousVersion)), history.photoId)
-      f.db.exec(`PRAGMA user_version=${previousVersion}`)
-      const contentBefore = f.db.prepare('SELECT * FROM mask_content ORDER BY photo_id, hash').all()
-      const basesBefore = f.db
-        .prepare('SELECT * FROM mask_base_content ORDER BY photo_id, hash')
-        .all()
-      const library = f.make()
-      await library.open()
-      for (const history of histories) {
-        expect(
-          JSON.parse(
-            (
-              f.db.prepare('SELECT data FROM edits WHERE id = ?').get(history.photoId) as {
-                data: string
-              }
-            ).data,
-          ),
-        ).toEqual(history)
-        const actual = await library.getEditHistory(history.photoId)
-        expect(actual).toMatchObject({ revision: 12, cursor: 1, canUndo: true, canRedo: true })
-        expect(
-          actual.settings.maskStack.every(
-            (mask) =>
-              JSON.stringify(mask.edge) ===
-              JSON.stringify(
-                previousVersion >= 25 ? { featherPx: 12.5, shiftPx: -3 } : neutralMaskEdge,
-              ),
-          ),
-        ).toBe(true)
-      }
-      expect(f.db.prepare('PRAGMA user_version').get()).toMatchObject({
-        user_version: CATALOG_VERSION,
-      })
-      expect(f.db.prepare('SELECT * FROM mask_content ORDER BY photo_id, hash').all()).toEqual(
-        contentBefore,
-      )
-      expect(f.db.prepare('SELECT * FROM mask_base_content ORDER BY photo_id, hash').all()).toEqual(
-        basesBefore,
-      )
-      await f.assertFiles(f.originals)
-    } finally {
-      await f.close()
-    }
-  })

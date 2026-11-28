@@ -68,7 +68,7 @@ export function workingSourceIdentity(
   return createHash('sha256')
     .update(
       JSON.stringify([
-        id,
+        options.sourceSha256 ?? id,
         'canonical-mask-geometry-v1',
         options.metadata.hdrJpeg
           ? workingOnly

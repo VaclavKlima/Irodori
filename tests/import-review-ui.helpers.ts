@@ -116,6 +116,7 @@ export async function mockImportReview(
       const review = (offset: number): ImportReview => ({
         sessionId,
         source: 'Review fixture',
+        destination: 'Fixture destination',
         sourceError,
         checkingPrevious,
         verificationMode,

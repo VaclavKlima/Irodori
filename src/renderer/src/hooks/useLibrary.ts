@@ -37,6 +37,8 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
     reveal: null,
   })
   const current = useRef(state)
+  const scope = useRef<string | undefined>(undefined)
+  const [folderId, setFolderId] = useState<string>()
   const request = useRef(0)
   const refreshing = useRef(0)
   const refreshWork = useRef<Promise<void> | null>(null)
@@ -69,6 +71,8 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
   const hydrate = useCallback(
     (snapshot: WorkspaceSnapshot) => {
       initialized.current = snapshot.state !== null
+      scope.current = snapshot.state?.query.folderId
+      setFolderId(scope.current)
       update({
         selected: new Map(snapshot.selected.map((p) => [p.id, p])),
         anchor: snapshot.state?.rangeAnchorId ?? null,
@@ -90,11 +94,18 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
             selectionTicket = selectionRevision.current
           try {
             const previous = current.current
-            const summary = await window.irodori.getGallerySummary([...previous.selected.keys()])
+            const summary = await window.irodori.getGallerySummary(
+              [...previous.selected.keys()],
+              scope.current,
+            )
             const id = previous.activeId ?? importedDuringRefresh.current
             const located = id ? await window.irodori.locateGalleryPhoto(id, 0, summary) : null
             const first =
-              !located && !initialized.current && summary.total
+              !located &&
+              summary.total &&
+              (!initialized.current ||
+                previous.summary?.folderId !== scope.current ||
+                !!scope.current)
                 ? await window.irodori.getGalleryChunk(0, summary)
                 : null
             if (ticket !== request.current || selectionTicket !== selectionRevision.current) {
@@ -131,6 +142,17 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
       return refreshWork.current
     },
     [onError, update],
+  )
+
+  const setFolder = useCallback(
+    async (id?: string) => {
+      if (id === scope.current) return
+      scope.current = id
+      request.current++
+      setFolderId(id)
+      await refresh()
+    },
+    [refresh],
   )
 
   const updateSelection = useCallback(
@@ -212,7 +234,7 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
         let selected: Map<string, PhotoReference>
         let anchor = previous.anchor
         if (modifiers.shift && anchor) {
-          const range = await window.irodori.getGalleryRange(anchor, photo.id)
+          const range = await window.irodori.getGalleryRange(anchor, photo.id, scope.current)
           selected = new Map(modifiers.toggle ? current.current.selected : [])
           for (const item of range) selected.set(item.id, item)
         } else {
@@ -271,7 +293,7 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
         const id = current.current.activeId
         if (!id) return
         const ticket = request.current
-        const result = await window.irodori.locateGalleryPhoto(id, delta)
+        const result = await window.irodori.locateGalleryPhoto(id, delta, undefined, scope.current)
         if (!result) return
         const photo = result.photo
         updateSelection(
@@ -297,10 +319,12 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
       enqueueSelection(async (since) => {
         if (!isCurrent()) return
         const ticket = request.current
-        const result = await window.irodori.locateGalleryPhoto(id).catch((error) => {
-          if (isCurrent()) throw error
-          return null
-        })
+        const result = await window.irodori
+          .locateGalleryPhoto(id, 0, undefined, scope.current)
+          .catch((error) => {
+            if (isCurrent()) throw error
+            return null
+          })
         if (!result || !isCurrent()) return
         const photo = result.photo
         const entry = result.entries[result.index - result.offset]
@@ -412,6 +436,8 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
 
   return {
     ...state,
+    folderId,
+    setFolder,
     refresh,
     onEvent,
     select,

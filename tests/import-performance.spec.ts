@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { expect, test } from '@playwright/test'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -119,15 +120,9 @@ test('records three isolated import runs with separate copying and preparation t
         const expectedHash = createHash('sha256')
           .update(await readFile(source.path))
           .digest('hex')
-        const photo = library.list().photos.find((p) => p.id === expectedHash)!
+        const photo = library.list().photos.find((p) => p.sourceSha256 === expectedHash)!
         expect(photo).toBeDefined()
-        const original = join(
-          directory,
-          'library',
-          'originals',
-          photo.id,
-          `original.${photo.format.toLowerCase()}`,
-        )
+        const original = registeredFixtureSource(library.root, photo.id)
         expect((await stat(original)).size).toBe(source.bytes)
         expect(
           createHash('sha256')
@@ -152,7 +147,7 @@ test('records three isolated import runs with separate copying and preparation t
     } finally {
       clearInterval(sampler)
       await library.close()
-      await rm(join(directory, 'library'), { recursive: true, force: true })
+      await rm(directory, { recursive: true, force: true })
     }
   }
   await writeFile(

@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { openPreviewOptions } from './preview-options.helpers'
 import { navigateInspector } from './inspector.helpers'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -212,6 +213,8 @@ test('copy/paste uses the complete Library selection, accessible group choices a
   ).toHaveLength(3)
   for (const [index, photo] of photos.entries())
     expect(
-      await readFile(join(irodori.userDataDir, 'library', 'originals', photo.id, 'original.png')),
+      await readFile(
+        registeredFixtureSource(join(irodori.userDataDir, 'folder-library-v1'), photo.id),
+      ),
     ).toEqual(bytes[index])
 })

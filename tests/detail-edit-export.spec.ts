@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { expect, test } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -21,7 +22,7 @@ test.afterEach(() => {
 test('the production library freezes persisted spatial edits into a real JPEG export while later editing continues', async () => {
   const t = await exportFixture(1),
     id = t.photos[0].id,
-    source = join(t.root, 'library', 'originals', id, 'original.png'),
+    source = registeredFixtureSource(join(t.root, 'library'), id),
     original = await readFile(source),
     renderer = Reflect.get(t.library.exports, 'renderer') as Pick<ExportProcess, 'render'>,
     worker = new ExportProcess(

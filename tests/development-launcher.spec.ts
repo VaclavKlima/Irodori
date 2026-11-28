@@ -2,7 +2,7 @@
 import { test, expect } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, readFile, writeFile, rm, access } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile, rm, access, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -17,6 +17,7 @@ async function fixture() {
       mkdir(join(root, name), { recursive: true }),
     ),
   )
+  await symlink(resolve('node_modules/vite'), join(root, 'node_modules/vite'), 'junction')
   for (const name of ['dev-mcp.mjs', 'development-supervisor.mjs', 'development-protocol.mjs']) {
     const source = await readFile(join('scripts', name), 'utf8')
     await writeFile(

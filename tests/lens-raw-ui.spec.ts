@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { navigateInspector, openInspectorTool } from './inspector.helpers'
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -14,7 +15,7 @@ test('lens settings survive rapid changes, cache variants, restart and preserve 
   await openInspectorTool(page, 'Lens corrections')
   const id = await page.evaluate(async () => (await window.irodori.listPhotos()).photos[0].id)
   const original = await readFile(
-    join(irodori.userDataDir, 'library', 'originals', id, 'original.arw'),
+    registeredFixtureSource(join(irodori.userDataDir, 'folder-library-v1'), id),
   )
   const initialUrl = await page.getByTestId('main-preview').getAttribute('data-src')
   await expect(page.getByRole('checkbox', { name: 'Distortion', exact: true })).toBeChecked()
@@ -79,7 +80,9 @@ test('lens settings survive rapid changes, cache variants, restart and preserve 
   expect(response!.settingsRevision).toBe(5)
   expect(response!.appliedCorrections).toEqual(result.settings)
   expect(
-    await readdir(join(irodori.userDataDir, 'library', 'cache', 'previews', PREVIEW_VERSION)),
+    await readdir(
+      join(irodori.userDataDir, 'folder-library-v1', 'cache', 'previews', PREVIEW_VERSION),
+    ),
   ).toHaveLength(3)
   await page.getByRole('button', { name: 'Lens corrections', exact: true }).click()
   await expect
@@ -101,7 +104,7 @@ test('lens settings survive rapid changes, cache variants, restart and preserve 
   await expect(page.getByRole('checkbox', { name: 'Vignetting', exact: true })).toBeChecked()
   expect(await page.evaluate((id) => window.irodori.getLensSettings(id), id)).toEqual(result)
   expect(
-    await readFile(join(irodori.userDataDir, 'library', 'originals', id, 'original.arw')),
+    await readFile(registeredFixtureSource(join(irodori.userDataDir, 'folder-library-v1'), id)),
   ).toEqual(original)
   await page.getByTestId('console-toggle').click()
   await app.evaluate(({ BrowserWindow }) =>

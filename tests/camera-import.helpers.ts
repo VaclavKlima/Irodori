@@ -1,7 +1,8 @@
+import { processingMetadata } from '../src/main/processing/metadata'
 import { expect } from '@playwright/test'
-import { mkdir, mkdtemp, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { PhotoLibrary } from './photo-library.helpers'
 import { copyOriginal } from '../src/main/copy-original'
 import { stableVolumeIdentity, type DeviceSource } from '../src/main/import-devices'
@@ -64,7 +65,11 @@ export async function cameraSetup(
         process: async (_path, output) => {
           await writeFile(join(output, 'thumb.jpg'), 'managed thumbnail')
           await writeFile(join(output, 'preview.jpg'), 'managed preview')
-          return { metadata: { width: 16, height: 12 }, source: 'image' }
+          return {
+            processing: processingMetadata({}),
+            metadata: { width: 16, height: 12 },
+            source: 'image',
+          }
         },
         close: async () => {},
       },
@@ -73,10 +78,7 @@ export async function cameraSetup(
         reads.copies.push(args[0])
         return copyOriginal(...args)
       },
-      options.trash ??
-        (async (path) => {
-          await rename(path, join(root, 'trash', basename(path)))
-        }),
+      undefined,
       undefined,
       undefined,
       undefined,
@@ -96,7 +98,8 @@ export async function cameraSetup(
       },
       async (...args) => {
         const result = await (options.sample ?? sampleCameraOriginal)(...args)
-        if (args[0].startsWith(join(root, 'library'))) reads.managedSampleBytes += result.bytes
+        if (args[0].startsWith(join(root, 'imported-photos')))
+          reads.managedSampleBytes += result.bytes
         else reads.cardSampleBytes += result.bytes
         return result
       },

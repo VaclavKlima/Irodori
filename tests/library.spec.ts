@@ -1,3 +1,4 @@
+import { processingMetadata } from '../src/main/processing/metadata'
 import { expect, test } from '@playwright/test'
 import {
   copyFile,
@@ -21,7 +22,7 @@ const other = resolve('tests/fixtures/photos/mountain-ridge.jpg')
 
 import { commit, scan, setup } from './library.helpers'
 
-test('deduplicates by content within a batch and across imports, and preserves same-name files', async () => {
+test('preserves differently named copies within a batch and skips identical destination files on repeat', async () => {
   const t = await setup()
   try {
     await mkdir(join(t.root, 'a'))
@@ -35,13 +36,18 @@ test('deduplicates by content within a batch and across imports, and preserves s
     const id = await scan(t.service, [first, second, duplicate])
     expect(t.service.review(id)).toMatchObject({ unchecked: 3, duplicates: 0, selected: 3 })
     await commit(t.service, id)
-    expect(t.service.list().total).toBe(2)
+    expect(t.service.list().total).toBe(3)
     const repeated = await scan(t.service, [duplicate])
     expect(t.service.review(repeated)).toMatchObject({ unchecked: 1, selected: 1 })
     await commit(t.service, repeated)
     expect(t.service.review(repeated)).toMatchObject({ duplicates: 1, selected: 0 })
     expect(t.service.review(repeated).candidates[0].message).toBe('Already imported')
-    expect(t.service.list().photos.map((photo) => photo.filename)).toEqual(['same.jpg', 'same.jpg'])
+    expect(
+      t.service
+        .list()
+        .photos.map((photo) => photo.filename)
+        .sort(),
+    ).toEqual(['renamed.jpg', 'same (2).jpg', 'same.jpg'])
   } finally {
     await t.close()
   }
@@ -76,12 +82,13 @@ test('reports a staging write failure and leaves the original intact', async () 
   const t = await setup()
   try {
     const id = await scan(t.service, [photo])
-    const candidate = t.service.review(id).candidates[0]
     // An existing file blocks the staging directory, simulating a filesystem write failure.
-    await mkdir(join(t.root, 'library', 'staging', id), { recursive: true })
-    await writeFile(join(t.root, 'library', 'staging', id, `copy-${candidate.id}`), 'blocked')
+    await writeFile(join(t.root, 'imported-photos', `.irodori-import-${id}`), 'blocked')
     await commit(t.service, id)
-    expect(t.service.review(id)).toMatchObject({ errors: 1, imported: 0 })
+    expect(t.service.listTasks().find((task) => task.id === id)).toMatchObject({
+      status: 'failed',
+      errorCount: 1,
+    })
     expect(t.service.list().total).toBe(0)
     expect((await readFile(photo)).length).toBeGreaterThan(0)
   } finally {
@@ -124,7 +131,7 @@ test('cancels scanning, cleans up the session and skips symlink loops and its ow
   }
 })
 
-test('recovers orphan staging and unpublished originals while keeping committed photos', async () => {
+test('recovers disposable staging while preserving unowned files and committed photo references', async () => {
   const t = await setup()
   try {
     const id = await scan(t.service, [photo])
@@ -139,9 +146,9 @@ test('recovers orphan staging and unpublished originals while keeping committed 
     try {
       expect(reopened.list().photos).toEqual([saved])
       expect(await readdir(join(t.root, 'library', 'staging'))).toEqual([])
-      expect(await readdir(join(t.root, 'library', 'originals'))).toEqual([saved.id])
+      expect(await readdir(join(t.root, 'library', 'originals'))).toEqual([orphan])
       const path = reopened.imagePath(saved.previewUrl)
-      expect(path).toBe(join(t.root, 'library', 'originals', saved.id, 'preview.jpg'))
+      expect(path).toBe(join(t.root, 'library', 'cache', 'browsing', saved.id, 'preview.jpg'))
       for (const url of [
         'irodori-photo://library/../../catalog.sqlite',
         `irodori-photo://library/${saved.id}/original`,
@@ -211,9 +218,7 @@ test('cancellation keeps completed imports and prevents a second import from int
     expect(service.hasActiveTask()).toBe(false)
     expect(service.list().total).toBe(1)
     expect(
-      await readFile(
-        join(root, 'library', 'originals', service.list().photos[0].id, 'original.jpg'),
-      ),
+      await readFile(join(root, 'imported-photos', service.list().photos[0].filename)),
     ).toEqual(await readFile(photo))
     await service.dispose(id)
     expect(await readdir(join(root, 'library', 'staging'))).toEqual([])
@@ -248,7 +253,11 @@ test('keeps fixed task totals and chunked errors after staging and review are di
     process: async (_path, output) => {
       await copyFile(photo, join(output, 'thumb.jpg'))
       await copyFile(photo, join(output, 'preview.jpg'))
-      return { metadata: { width: 1200, height: 800 }, source: 'image' }
+      return {
+        metadata: { width: 1200, height: 800 },
+        processing: processingMetadata({}),
+        source: 'image',
+      }
     },
     close: async () => {},
   }
@@ -311,7 +320,11 @@ test('locates the selected photo and its neighbors after new imports move it to 
     process: async (_path, output) => {
       await copyFile(photo, join(output, 'thumb.jpg'))
       await copyFile(photo, join(output, 'preview.jpg'))
-      return { metadata: { width: 1200, height: 800 }, source: 'image' }
+      return {
+        metadata: { width: 1200, height: 800 },
+        processing: processingMetadata({}),
+        source: 'image',
+      }
     },
     close: async () => {},
   }

@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -617,7 +618,7 @@ test.describe('Retouch persists the reviewed pixels', () => {
       },
     )
     await page.evaluate(() => window.irodori.setRetouchEnabled(false))
-    await rm(join(irodori.userDataDir, 'library', 'cache', 'retouch-render'), {
+    await rm(join(irodori.userDataDir, 'folder-library-v1', 'cache', 'retouch-render'), {
       recursive: true,
       force: true,
     })
@@ -752,7 +753,9 @@ test.describe('Retouch color match persists', () => {
     const repair = applied.settings.retouch![0]
     expect(repair.providerSide).toBe(draft.providerSide)
     expect(repair.colorMatch?.version).toBe('retouch-color-match-v1')
-    expect(repair.colorMatch?.anchors.length).toBeGreaterThan(0)
+    expect(repair.colorMatch).toMatchObject({
+      anchors: expect.arrayContaining([expect.any(Object)]),
+    })
     expect(repair.hdr).toEqual({ version: HDR_RETOUCH_RENDER_VERSION, peak: expect.any(Number) })
     expect(applied.settings.processing).toBe('hdr-v1')
     const restoredStates = await page.evaluate(
@@ -814,7 +817,7 @@ test.describe('Retouch color match persists', () => {
       else expect((await sharp(bytes).metadata()).width).toBe(512)
     }
     const original = await readFile(
-      join(irodori.userDataDir, 'library', 'originals', photoId, 'original.arw'),
+      registeredFixtureSource(join(irodori.userDataDir, 'folder-library-v1'), photoId),
     )
     expect(createHash('sha256').update(original).digest('hex')).toBe(photoId)
     expect(

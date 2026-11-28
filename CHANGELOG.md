@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 — Folder-based photo storage
+
+- Open photos and folders in place, or import verified copies from an SD card into a chosen folder.
+- Carry edits, Undo/Redo, Versions, masks and Retouch assets between devices with the folder’s `Irodori.settings.sqlite`. Keep generated merge-result directories alongside it.
+- Browse several folders together, reconnect offline folders and remove entries from the device library while preserving files on disk.
+- **Storage format break.** Irodori starts with a fresh local index. Previous managed libraries remain available to 0.2.0. Open the desired original folders to start using portable format v1.
+
 ## 0.2.0 — 2026-10-23
 
 Improve Bazzite image editing on maximized ultrawide displays while preserving full-quality refinement, shared history, Undo/Redo and original photographs.

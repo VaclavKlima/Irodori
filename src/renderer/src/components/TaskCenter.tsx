@@ -143,7 +143,7 @@ function TaskDetails({
             : task.waitingReason === 'export'
               ? 'Waiting for JPEG export'
               : task.waitingReason === 'library-operation'
-                ? 'Waiting for merge or deletion'
+                ? 'Waiting for merge or removal'
                 : task.waitingReason === 'pipeline-capacity'
                   ? 'Waiting for preparation'
                   : 'Waiting for RAW preparation'}
@@ -172,7 +172,7 @@ function TaskDetails({
         </p>
       )}
       {task.skippedAfterDeletion !== undefined && task.skippedAfterDeletion > 0 && (
-        <p>{task.skippedAfterDeletion} Skipped after deletion</p>
+        <p>{task.skippedAfterDeletion} Skipped after removal</p>
       )}
       {!!task.unprocessed && (
         <p>

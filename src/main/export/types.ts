@@ -66,6 +66,8 @@ export interface ExportManifest {
 export interface ExportFile extends Omit<ExportResult, 'status'> {
   status: ExportResult['status'] | 'pending' | 'writing' | 'publishing'
   partial?: string
+  /** Present when the destination filesystem requires an exclusive copy. */
+  outputIdentity?: FileIdentity
   identity?: FileIdentity
   sha256?: string
   diagnostics?: ExportDiagnostics

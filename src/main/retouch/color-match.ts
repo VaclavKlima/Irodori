@@ -1,4 +1,5 @@
 import type { SeamProbe } from './crop-contract'
+import { fitSdrSeamMatch, linearByByte } from './sdr-seam-match'
 import sharp from 'sharp'
 import { SRGB_TO_2020, type RGB } from '../../shared/hdr'
 import { retouchLimits } from '../../shared/retouch'
@@ -11,6 +12,7 @@ import {
   validateHdrRetouchMapping,
   type HdrRetouchMapping,
   type RetouchColorMatch,
+  type RetouchAnchorColorMatch,
   type RetouchEdgeColorMatchAnchor,
 } from '../../shared/retouch-render'
 
@@ -39,14 +41,10 @@ interface Samples {
   heldOut: Sample[]
 }
 
-type Anchor = RetouchColorMatch['anchors'][number]
+type Anchor = RetouchAnchorColorMatch['anchors'][number]
 const fittingEdge = 128
 const boundaryFittingEdge = 384
 const channels = [0, 1, 2] as const
-const linearByByte = Float64Array.from({ length: 256 }, (_, byte) => {
-  const value = byte / 255
-  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
-})
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 const lumaWeights = (hdr: boolean): RGB =>
   hdr ? [0.2627, 0.678, 0.0593] : [0.2126, 0.7152, 0.0722]
@@ -620,7 +618,13 @@ export async function fitRetouchColorMatch(
     candidate.width < reference.width
   )
     throw new Error('The Retouch color match does not share the disclosed crop.')
-  if (input.probes) return fitNativeSeam(input.probes, candidate, hdr?.peak ?? 1, hdr)
+  const texturedSeam = () => {
+    if (hdr) return
+    const masks = excludedPixels(input, reference.width)
+    if (masks) return fitSdrSeamMatch(reference, candidate, masks, nativeSide, input.probes)
+  }
+  if (input.probes)
+    return fitNativeSeam(input.probes, candidate, hdr?.peak ?? 1, hdr) ?? texturedSeam()
   const side = Math.min(fittingEdge, reference.width)
   if (side < 24) return
   const masks = excludedPixels(input, side)
@@ -650,7 +654,7 @@ export async function fitRetouchColorMatch(
   const anchors = verifyFit(boundaryHeldOut, boundaryAnchors, peak, exteriorAnchors)
     ? boundaryAnchors
     : exteriorAnchors
-  if (!anchors.length) return
+  if (!anchors.length) return texturedSeam()
   const edgeAnchors = fitEdgeResiduals(boundary, boundarySide, anchors, peak)
   return {
     version: RETOUCH_COLOR_MATCH_VERSION,

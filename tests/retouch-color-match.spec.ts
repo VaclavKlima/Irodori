@@ -6,7 +6,7 @@ import {
   encodeHdrRetouchContext,
   validateRetouchColorMatch,
   type HdrRetouchMapping,
-  type RetouchColorMatch,
+  type RetouchAnchorColorMatch,
 } from '../src/shared/retouch-render'
 import type { RGB } from '../src/shared/hdr'
 
@@ -49,11 +49,16 @@ const scene = (x: number, y: number): RGB => [
   0.38 + x * 0.03 + y * 0.075,
 ]
 
-function correctedRgb(match: RetouchColorMatch, pixel: RGB, x: number, y: number): RGB {
+function assertAnchorMatch(value: unknown): asserts value is RetouchAnchorColorMatch {
+  validateRetouchColorMatch(value)
+  expect(value.version).toBe('retouch-color-match-v1')
+}
+
+function correctedRgb(match: RetouchAnchorColorMatch, pixel: RGB, x: number, y: number): RGB {
   const [red, green, blue] = pixel
   const sum = red + green + blue
   const color = [Math.log2(red * 0.2126 + green * 0.7152 + blue * 0.0722), red / sum, blue / sum]
-  const apply = (input: RGB, anchors: RetouchColorMatch['anchors'], edge = false): RGB => {
+  const apply = (input: RGB, anchors: RetouchAnchorColorMatch['anchors'], edge = false): RGB => {
     const weights = anchors.map((anchor) => {
       const distance = Math.max(
         ...color.map(
@@ -112,7 +117,7 @@ test('reduces color seams along both sides of a wide repair whose generated sky 
     contextPng: context,
     candidatePng: candidate,
   })
-  validateRetouchColorMatch(match)
+  assertAnchorMatch(match)
   for (const [x, y] of [
     [0.12, 0.46],
     [0.88, 0.46],
@@ -165,7 +170,7 @@ test('corrects opposite residuals along a repair edge and limits the change to s
     contextPng: contextPngBytes,
     candidatePng,
   })
-  validateRetouchColorMatch(match)
+  assertAnchorMatch(match)
   const broad = { version: match.version, anchors: match.anchors }
   expect(match.edgeAnchors?.some(({ gain }) => gain[1] > 1.04)).toBe(true)
   expect(match.edgeAnchors?.some(({ gain }) => gain[1] < 0.96)).toBe(true)
@@ -201,7 +206,7 @@ test('matches local clean color and exposure without learning from the repair or
   ])
   const draft = { ...masks(side), candidatePng: candidate, contextPng: context }
   const match = await fitRetouchColorMatch(draft)
-  validateRetouchColorMatch(match)
+  assertAnchorMatch(match)
   expect(match.anchors.length).toBeGreaterThan(2)
   for (const { gain } of match.anchors) {
     expect(gain[0]).toBeCloseTo(1 / 1.4, 1)
@@ -225,7 +230,7 @@ test('fits a scaled opaque RAW context in scene-linear HDR', async () => {
     candidatePng: after,
     hdr,
   })
-  validateRetouchColorMatch(match)
+  assertAnchorMatch(match)
   for (const anchor of match.anchors) {
     for (const gain of anchor.gain) expect(gain).toBeCloseTo(1 / 1.28, 1)
   }
@@ -286,7 +291,48 @@ test('native seam evidence supports dark pixels and shifts confined to the feath
       candidatePng: candidate,
       probes,
     })
-    validateRetouchColorMatch(fit)
+    assertAnchorMatch(fit)
     expect(fit.anchors.some(({ gain }) => gain[1] < 0.85)).toBe(true)
   }
+})
+
+test('uses aligned dark texture around a scaled repair and excludes target and Protect from the SDR fit', async () => {
+  const side = 1024,
+    native = 1536
+  const { coverage, target, protect } = masks(native)
+  const picture = async (variant: 'source' | 'shifted' | 'marked') => {
+    const data = Buffer.alloc(side * side * 3)
+    for (let y = 0; y < side; y++)
+      for (let x = 0; x < side; x++) {
+        const u = (x + 0.5) / side,
+          v = (y + 0.5) / side
+        const waves = Math.sin(x / 11 + y / 27) + Math.cos(y / 16) + 0.4 * Math.sin(x / 2)
+        const red = 70 + 13 * waves,
+          green = 28 + 6 * waves
+        const slot = Math.floor(v * native) * native + Math.floor(u * native)
+        data.set(
+          variant === 'marked' && (target[slot] || protect[slot])
+            ? [220, 10, 200]
+            : variant === 'shifted'
+              ? [red * 1.35 + 15 * u, green * 1.25 + 7, 2]
+              : [red, green, 1],
+          3 * (y * side + x),
+        )
+      }
+    return sharp(data, { raw: { width: side, height: side, channels: 3 } })
+      .png()
+      .toBuffer()
+  }
+  const [contextPng, candidatePng, marked] = await Promise.all([
+    picture('source'),
+    picture('shifted'),
+    picture('marked'),
+  ])
+  const job = { nativeSide: native, coverage, target, protect, contextPng, candidatePng }
+  const match = await fitRetouchColorMatch(job)
+  validateRetouchColorMatch(match)
+  expect(match.version).toBe('retouch-sdr-seam-v1')
+  expect(await fitRetouchColorMatch({ ...job, contextPng: marked })).toEqual(match)
+  expect(await fitRetouchColorMatch({ ...job, contextPng: candidatePng })).toBeUndefined()
+  expect(await fitRetouchColorMatch({ ...job, probes: [] })).toBeUndefined()
 })

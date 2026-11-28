@@ -89,6 +89,8 @@ export interface RetouchProposal {
   prompt: string
 }
 
+export type RetouchColorMatchChoice = boolean | 'native' | 'previous'
+
 export interface RetouchStatus {
   source?: RetouchSourceKind
   available: boolean

@@ -13,8 +13,8 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFile, realpath } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { APP_TITLE } from '../shared/app-identity'
@@ -85,6 +85,16 @@ let agentSessions: AgentSessions | undefined
 let editorEndpoint: Awaited<ReturnType<typeof startEditorEndpoint>> | undefined
 let quitting = false
 let picking = false
+async function pickPhotoPaths(options: Electron.OpenDialogOptions): Promise<string[]> {
+  if (!mainWindow || picking) throw new Error('A file picker is already open or unavailable.')
+  picking = true
+  try {
+    const result = await dialog.showOpenDialog(mainWindow, options)
+    return result.canceled ? [] : result.filePaths
+  } finally {
+    picking = false
+  }
+}
 let quitPending = false
 let developmentSupervisor: ReturnType<typeof connectDevelopmentSupervisor>
 let startupComplete!: () => void
@@ -252,7 +262,7 @@ const shutdown = new ShutdownCoordinator({
       title: 'A library task is still running',
       message: 'Keep working on your photos?',
       detail:
-        'Cancellation stops remaining work after the current operation finishes. Completed imports, exported files and moves to Trash are kept.',
+        'Cancellation stops remaining work after the current operation finishes. Completed imports, exported files and library removals are kept.',
       buttons: ['Keep open', 'Cancel task and quit'],
       defaultId: 0,
       cancelId: 0,
@@ -631,27 +641,58 @@ app
       trusted(event)
       return mergeReply(() => library!.requestMergePreview(id, revision))
     })
-    handleLibraryRequest('merge:start', (event, id, revision) => {
+    let mergeDestination: { reviewId: string; token: string; directory: string } | undefined
+    handleLibraryRequest('merge:choose-destination', async (event, id: string) => {
       trusted(event)
-      return mergeReply(() => library!.startMerge(id, revision))
+      if (library!.getActiveMergeReview()?.id !== id)
+        throw new Error('This merge review is closed.')
+      const [directory] = await pickPhotoPaths({
+        title: 'Choose a folder for the merged photograph',
+        properties: ['openDirectory', 'createDirectory'],
+      })
+      if (!directory) return null
+      if (library!.getActiveMergeReview()?.id !== id)
+        throw new Error('This merge review is closed.')
+      mergeDestination = { reviewId: id, token: randomUUID(), directory }
+      return { token: mergeDestination.token, label: directory }
+    })
+    handleLibraryRequest('merge:start', (event, id, revision, token?: string) => {
+      trusted(event)
+      return mergeReply(async () => {
+        const destination = mergeDestination
+        if (
+          token !== undefined &&
+          (!destination || destination.reviewId !== id || token !== destination.token)
+        )
+          throw new Error('Choose the merge destination again.')
+        const result = await library!.startMerge(
+          id,
+          revision,
+          token === undefined ? undefined : destination!.directory,
+        )
+        if (mergeDestination?.reviewId === id) mergeDestination = undefined
+        return result
+      })
     })
     handleLibraryRequest('merge:dispose', (event, id) => {
       trusted(event)
+      if (mergeDestination?.reviewId === id) mergeDestination = undefined
       return mergeReply(() => library!.disposeMergeReview(id))
     })
     handleLibraryRequest('merge:provenance', (event, id) => {
       trusted(event)
       return mergeReply(() => library!.getMergeProvenance(id))
     })
+    const folderLibraryRoot = join(app.getPath('userData'), 'folder-library-v1')
     library = new PhotoLibrary(
-      join(app.getPath('userData'), 'library'),
+      folderLibraryRoot,
       new PreviewProcess(),
       (event) => {
         if (mainWindow && !mainWindow.isDestroyed())
           mainWindow.webContents.send('library:event', event)
       },
       undefined,
-      (path) => shell.trashItem(path),
+      app.getPath('userData'),
       undefined,
     )
     library.fullPreviews.installFirstSurface({
@@ -673,7 +714,7 @@ app
     const maskCapability =
       hdrMaskBackend() === 'native' ? await nativeCpuMaskCapability() : undefined
     nativeCpu = new NativeMaskController({
-      root: join(app.getPath('userData'), 'library/cache/cpu-presentations'),
+      root: join(folderLibraryRoot, 'cache', 'cpu-presentations'),
       executable: () => nativeCpuExecutable(),
       foreground: (work, signal) => library!.fullPreviews.runCpuForeground(work, signal),
       mask: maskCapability
@@ -1469,9 +1510,9 @@ app
         return library!.saveWorkspaceState(change)
       },
     )
-    handleLibraryRequest('gallery:summary', (event, ids: string[]) => {
+    handleLibraryRequest('gallery:summary', (event, ids: string[], folderId?: string) => {
       trusted(event)
-      return library!.getGallerySummary(ids)
+      return library!.getGallerySummary(ids, folderId)
     })
     handleLibraryRequest(
       'gallery:chunk',
@@ -1551,14 +1592,15 @@ app
         id: string,
         direction: -1 | 0 | 1,
         revision?: import('../shared/stacks').GalleryRevision,
+        folderId?: string,
       ) => {
         trusted(event)
-        return collectionReply(() => library!.locateGalleryPhoto(id, direction, revision))
+        return collectionReply(() => library!.locateGalleryPhoto(id, direction, revision, folderId))
       },
     )
-    handleLibraryRequest('gallery:range', (event, from: string, to: string) => {
+    handleLibraryRequest('gallery:range', (event, from: string, to: string, folderId?: string) => {
       trusted(event)
-      return library!.getGalleryRange(from, to)
+      return library!.getGalleryRange(from, to, folderId)
     })
     handleLibraryRequest('library:delete', (event, ids: string[]) => {
       trusted(event)
@@ -1580,6 +1622,68 @@ app
     handleLibraryRequest('tasks:errors', (event, id: string, offset: number) => {
       trusted(event)
       return library!.taskErrors(id, offset)
+    })
+    handleLibraryRequest('library:folders', (event) => {
+      trusted(event)
+      return library!.listFolders()
+    })
+    handleLibraryRequest('library:refresh-folders', async (event, availabilityOnly: boolean) => {
+      trusted(event)
+      if (typeof availabilityOnly !== 'boolean') throw new Error('Invalid folder refresh.')
+      if (quitPending) return null
+      try {
+        await library!.refreshFolders(availabilityOnly)
+        return quitPending ? null : library!.listFolders()
+      } catch (error) {
+        if (quitPending) return null
+        throw error
+      }
+    })
+    handleLibraryRequest('library:locate-folder', async (event, id: string) => {
+      trusted(event)
+      if (!library!.listFolders().some((folder) => folder.id === id))
+        throw new Error('Unknown photo folder.')
+      const [directory] = await pickPhotoPaths({
+        title: 'Locate photo folder',
+        properties: ['openDirectory'],
+      })
+      if (!directory) return false
+      await library!.locateFolder(id, directory)
+      return true
+    })
+    handleLibraryRequest(
+      'library:open-sources',
+      async (event, kind: unknown, recursive: unknown) => {
+        trusted(event)
+        if ((kind !== 'files' && kind !== 'folder') || typeof recursive !== 'boolean')
+          throw new Error('Invalid open request.')
+        const paths = await pickPhotoPaths(
+          kind === 'folder'
+            ? { title: 'Open photo folder', properties: ['openDirectory'] }
+            : {
+                title: 'Open photographs',
+                properties: ['openFile', 'multiSelections'],
+                filters: [{ name: 'Photographs', extensions: photoExtensions }],
+              },
+        )
+        if (!paths.length) return null
+        await library!.openPaths(paths, kind === 'folder' && recursive)
+        if (kind === 'folder' && recursive) return {}
+        const directories = new Set(paths.map((path) => (kind === 'folder' ? path : dirname(path))))
+        if (directories.size !== 1) return {}
+        const directory = await realpath([...directories][0])
+        return { folderId: library!.listFolders().find((folder) => folder.path === directory)?.id }
+      },
+    )
+    handleLibraryRequest('library:import-destination', async (event, id: string) => {
+      trusted(event)
+      const [directory] = await pickPhotoPaths({
+        title: 'Choose import destination',
+        properties: ['openDirectory', 'createDirectory'],
+      })
+      if (!directory) return false
+      await library!.setImportDestination(id, directory)
+      return true
     })
     handleLibraryRequest('library:choose', async (event, kind: unknown, recursive: unknown) => {
       trusted(event)

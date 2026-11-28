@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { execFile } from 'node:child_process'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -48,7 +49,7 @@ test('the first sharpening variant supports late-reply supersession and a matchi
   const photos = await page.evaluate(() => window.irodori.listPhotos())
   expect(photos.total).toBe(1)
   const id = photos.photos[0].id,
-    managedOriginal = join(userDataDir, 'library', 'originals', id, 'original.arw'),
+    managedOriginal = registeredFixtureSource(join(userDataDir, 'folder-library-v1'), id),
     history = () => page.evaluate((id) => window.irodori.getEditHistory(id), id),
     view = () =>
       page.getByTestId('preview-viewport').evaluate((element) => ({
@@ -59,7 +60,7 @@ test('the first sharpening variant supports late-reply supersession and a matchi
         width: element.getAttribute('data-image-width'),
         height: element.getAttribute('data-image-height'),
       }))
-  expect(id).toBe(fixture.sha256)
+  expect(photos.photos[0].sourceSha256).toBe(fixture.sha256)
   expect(await nativeOriginalHash(managedOriginal)).toBe(fixture.sha256)
 
   async function observedFrame(revision: number) {
@@ -70,7 +71,7 @@ test('the first sharpening variant supports late-reply supersession and a matchi
       variant = url.pathname.split('/').filter(Boolean)[3],
       directory = join(
         userDataDir,
-        'library',
+        'folder-library-v1',
         'cache',
         'previews',
         PREVIEW_ASSET_VERSION,

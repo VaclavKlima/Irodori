@@ -237,7 +237,7 @@ test(
     }
     const warm = await open()
     expect(warm.sha256).toBe(reviewedHash)
-    await rm(join(irodori.userDataDir, 'library', 'cache', 'retouch-render'), {
+    await rm(join(irodori.userDataDir, 'folder-library-v1', 'cache', 'retouch-render'), {
       recursive: true,
       force: true,
     })

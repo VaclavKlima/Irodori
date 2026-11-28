@@ -1,10 +1,11 @@
+import { holdCatalogRemoval, isolateTrash } from './photo-actions.helpers'
 import { test, expect } from './electron.fixture'
 import { importPhotos } from './import.helpers'
 import { foregroundImport } from './import-foreground.helpers'
 import { activateButton } from './button.helpers'
 import { observeAnalysisActivity } from './hdr-analysis-cancel.helpers'
 import { join } from 'node:path'
-import { mkdir, readdir } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
 
 test('local editing retains activity heartbeats while copying advances, publication waits and idle/reload/cancellation release it', async ({
   irodori,
@@ -90,36 +91,24 @@ test('local editing retains activity heartbeats while copying advances, publicat
       id,
     ),
   ).toBe('cancelled')
-  expect(await readdir(join(irodori.userDataDir, 'library', 'staging'))).toEqual([])
+  expect(await readdir(join(irodori.userDataDir, 'folder-library-v1', 'staging'))).toEqual([])
 })
 test('confirmed deletion takes the status bar while accepted import waits and remains independently cancellable', async ({
   irodori,
 }, info) => {
   const { app, page } = irodori
   await importPhotos(app, page)
-  const trash = join(irodori.userDataDir, 'isolated-trash')
-  await mkdir(trash)
-  await app.evaluate(({ shell }, trash) => {
-    const fs = process.getBuiltinModule('fs') as typeof import('node:fs')
-    const paths = process.getBuiltinModule('path') as typeof import('node:path')
-    shell.trashItem = async (path) => {
-      await new Promise<void>((resolve) =>
-        Object.assign(globalThis, { finishIsolatedTrash: resolve }),
-      )
-      await fs.promises.rename(path, paths.join(trash, paths.basename(path)))
-    }
-  }, trash)
+  const trash = await isolateTrash(app)
+  const removal = await holdCatalogRemoval(app)
   const id = await foregroundImport(app, page, info)
   await page.getByTestId('main-preview').focus()
   await page.keyboard.press('Delete')
-  await expect(page.getByRole('dialog', { name: /Move.*to Trash/ })).toBeVisible()
-  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
-  await expect(page.getByTestId('task-progress')).toContainText('Moving photos to Trash')
+  await expect(page.getByRole('dialog', { name: /Remove.*from Library/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
+  await expect(page.getByTestId('task-progress')).toContainText('Removing photos from Library')
   await page.getByTestId('task-progress').click()
-  await expect(page.getByTestId(`task-${id}`)).toContainText('Waiting for merge or deletion')
-  await app.evaluate(() =>
-    (globalThis as typeof globalThis & { finishIsolatedTrash: () => void }).finishIsolatedTrash(),
-  )
+  await expect(page.getByTestId(`task-${id}`)).toContainText('Waiting for merge or removal')
+  await removal.evaluate((control) => control.release())
   await expect
     .poll(() =>
       page.evaluate(async () => {
@@ -128,7 +117,7 @@ test('confirmed deletion takes the status bar while accepted import waits and re
       }),
     )
     .toEqual({ status: 'completed', errors: { total: 0, errors: [] } })
-  expect(await readdir(trash)).toHaveLength(1)
+  expect(await readdir(trash)).toEqual([])
   await page.evaluate((id) => window.irodori.cancelTask(id), id)
-  expect(await readdir(join(irodori.userDataDir, 'library', 'staging'))).toEqual([])
+  expect(await readdir(join(irodori.userDataDir, 'folder-library-v1', 'staging'))).toEqual([])
 })

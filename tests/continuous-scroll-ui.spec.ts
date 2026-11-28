@@ -6,7 +6,7 @@ import { mockImportReview } from './import-review-ui.helpers'
 test('Editor scrolls across unloaded rows, keeps selection and preview, and keyboard focus stays independent', async ({
   irodori,
 }) => {
-  await seedLargeBrowser(irodori.app, irodori.page, irodori.userDataDir, 185)
+  await seedLargeBrowser(irodori.app, irodori.page, 185)
   const { page } = await irodori.restart()
   const scroll = page.getByTestId('editor-photo-scroll')
   const summary = await page.evaluate(() => window.irodori.getGallerySummary())

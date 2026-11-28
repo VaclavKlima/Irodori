@@ -18,15 +18,13 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
 import sharp from 'sharp'
-import { CatalogMutations } from '../src/main/catalog/domain'
 import { CatalogWriter, type CatalogWorkerFactory } from '../src/main/catalog/writer'
 import { ExportProcess } from '../src/main/export/process'
 import { MergeProcess } from '../src/main/merge/process'
 import { MergeReviews } from '../src/main/merge/reviews'
-import { verifyMaster } from '../src/main/merge/store'
+import { pendingMasterPath, verifyMaster } from '../src/main/merge/store'
 import { PreviewEngine } from '../src/main/preview-engine'
 import { PreviewProcess } from '../src/main/preview-process'
-import { processingMetadata } from '../src/main/processing/metadata'
 import { WorkScheduler } from '../src/main/work-scheduler'
 import type { Photo } from '../src/shared/contracts'
 import { defaultExportOptions } from '../src/shared/export'
@@ -38,6 +36,8 @@ import {
 import { MERGE_VERSION, type MergeManifest } from '../src/shared/merge'
 import { syntheticMerge } from './merge.helpers'
 import { PhotoLibrary } from './photo-library.helpers'
+import { FolderSources, fileWitness } from '../src/main/folder-sources'
+import { fixtureFolder, registeredFixtureSource } from './folder-storage.helpers'
 
 const progressEpoch = () => performance.timeOrigin + performance.now()
 
@@ -206,27 +206,20 @@ for (const version of [MERGE_VERSION] as const)
       id = 'a'.repeat(64),
       inspections: string[] = []
     const make = () =>
-      new PhotoLibrary(
-        root,
-        new PreviewEngine(),
-        () => {},
-        undefined,
-        async (path) => {
-          await rename(path, join(root, 'test-trash'))
+      new PhotoLibrary(root, new PreviewEngine(), () => {}, undefined, undefined, {
+        inspect: async (path) => {
+          inspections.push(path)
+          throw new Error('Unexpected metadata worker invocation.')
         },
-        {
-          inspect: async (path) => {
-            inspections.push(path)
-            throw new Error('Unexpected metadata worker invocation.')
-          },
-          close: async () => {},
-        },
-      )
+        close: async () => {},
+      })
     let library = make()
     try {
       await library.open()
       await library.close()
-      const stage = join(root, 'merge-publications', id)
+      const destination = join(f.directory, 'Photos')
+      const stage = pendingMasterPath(destination, id)
+      const resultPath = join(destination, 'Result.irodori')
       await mkdir(stage, { recursive: true })
       for (const name of ['linear.f32', 'motion.mask', 'thumb.jpg', 'preview.jpg'])
         await cp(join(f.output, name), join(stage, name))
@@ -240,7 +233,7 @@ for (const version of [MERGE_VERSION] as const)
           ...f.sources[1].photo,
           id,
           assetKind: 'derived',
-          filename: 'Result.luminance',
+          filename: 'Result.irodori',
           format: 'IRODORI HDR',
           bytes: f.result.asset.byteLength,
           importedAt: new Date().toISOString(),
@@ -253,9 +246,11 @@ for (const version of [MERGE_VERSION] as const)
         frozenMaster = await readFile(join(f.output, 'linear.f32'))
       await writeFile(join(stage, 'manifest.json'), json)
       const db = new DatabaseSync(join(root, 'catalog.sqlite'))
-      db.prepare('INSERT INTO merge_publications VALUES (?, ?)').run(
+      db.prepare('INSERT INTO merge_publications VALUES (?, ?, ?, ?)').run(
         id,
         createHash('sha256').update(json).digest('hex'),
+        destination,
+        manifest.photo.filename,
       )
       db.close()
       library = make()
@@ -268,8 +263,8 @@ for (const version of [MERGE_VERSION] as const)
       expect(recovered.metadata.mergeMaster).toMatchObject({
         asset: { sha256: f.result.asset.sha256, source: { decoder: version } },
       })
-      expect(recovered.workingAsset?.path).toBe(join(root, 'originals', id, 'linear.f32'))
-      expect(await readFile(join(root, 'originals', id, 'manifest.json'))).toEqual(frozenManifest)
+      expect(recovered.workingAsset?.path).toBe(join(resultPath, 'linear.f32'))
+      expect(await readFile(join(resultPath, 'manifest.json'))).toEqual(frozenManifest)
       expect(createHash('sha256').update(frozenMaster).digest('hex')).toBe(f.result.asset.sha256)
       const initial = await library.getEdits(id)
       expect(initial.settings).toMatchObject({
@@ -309,7 +304,7 @@ for (const version of [MERGE_VERSION] as const)
         ]) {
           expect(options.metadata.version).toBe(3)
           expect(options.metadata.mergeMaster?.asset.sha256).toBe(f.result.asset.sha256)
-          expect(options.workingAsset?.path).toBe(join(root, 'originals', id, 'linear.f32'))
+          expect(options.workingAsset?.path).toBe(join(resultPath, 'linear.f32'))
         }
         for (const retiredVersion of ['sony-merge-v1', 'sony-merge-v2', 'sony-merge-v3']) {
           const retired = structuredClone(legacy)
@@ -355,7 +350,7 @@ for (const version of [MERGE_VERSION] as const)
       await mkdir(output)
       try {
         const result = await worker.renderFull(
-          join(root, 'originals', id, 'linear.f32'),
+          join(resultPath, 'linear.f32'),
           output,
           new AbortController().signal,
           { ...options, crop: undefined },
@@ -375,14 +370,48 @@ for (const version of [MERGE_VERSION] as const)
       expect((await processingService(library).processingOptions(id)).metadata.version).toBe(
         PROCESSING_METADATA_VERSION,
       )
-      expect(await readFile(join(root, 'originals', id, 'linear.f32'))).toEqual(frozenMaster)
-      expect(await readFile(join(root, 'originals', id, 'manifest.json'))).toEqual(frozenManifest)
+      expect(await readFile(join(resultPath, 'linear.f32'))).toEqual(frozenMaster)
+      expect(await readFile(join(resultPath, 'manifest.json'))).toEqual(frozenManifest)
       const task = library.deletePhotos([id])!
       await expect
         .poll(() => library.listTasks().find((t) => t.id === task)?.status)
         .toBe('completed')
       expect(library.list().total).toBe(0)
-      expect((await readFile(join(root, 'test-trash', 'linear.f32'))).length).toBeGreaterThan(0)
+      expect(await readFile(join(resultPath, 'linear.f32'))).toEqual(frozenMaster)
+      await library.close()
+      const remounted = join(f.directory, 'Remounted')
+      await rename(destination, remounted)
+      const args: ConstructorParameters<typeof PhotoLibrary> = [
+        join(root, 'fresh-profile'),
+        new PreviewEngine(),
+        () => {},
+      ]
+      args[15] = new ExportProcess(
+        resolve('out/main/export-worker.js'),
+        resolve('out/main/preview-worker.js'),
+      )
+      library = new PhotoLibrary(...args)
+      await library.open()
+      await library.openPaths([remounted])
+      expect(await library.getEditHistory(id)).toEqual(history)
+      expect((await library.getMergeProvenance(id)).reproducible).toBe(false)
+      const grant = await library.exports.store.authorize(remounted)
+      const preparation = await library.prepareExport([id])
+      const job = await library.startExport({
+        preparationId: preparation.id,
+        destinationId: grant.id,
+        action: 'custom',
+        options: { ...defaultExportOptions, output: 'sdr' },
+      })
+      await expect
+        .poll(() => library.exports.results(job).results[0]?.status, { timeout: 30000 })
+        .toBe('exported')
+      const saved = library.exports.results(job).results[0]
+      expect(await sharp(join(remounted, saved.outputName!)).metadata()).toMatchObject({
+        format: 'jpeg',
+        width: f.result.asset.width,
+        height: f.result.asset.height,
+      })
     } finally {
       await library.close()
       await f.close()
@@ -440,7 +469,6 @@ for (const retiredVersion of ['hdr-source-v1', 'sony-merge-v1', 'sony-merge-v2',
     let db: DatabaseSync | undefined
     try {
       await library.open()
-      await library.close()
       db = new DatabaseSync(join(root, 'catalog.sqlite'))
       const original = await sharp({
         create: {
@@ -464,23 +492,11 @@ for (const retiredVersion of ['hdr-source-v1', 'sony-merge-v1', 'sony-merge-v2',
         previewUrl: '',
         thumbnailUrl: '',
       }
-      const originalPath = join(root, 'originals', photo.id, 'original.png')
-      await mkdir(join(root, 'originals', photo.id))
-      await writeFile(originalPath, original)
-      db.prepare("INSERT INTO photos VALUES (?, ?, ?, 'display-referred-v1')").run(
-        photo.id,
-        photo.importedAt,
-        JSON.stringify(photo),
-      )
-      db.prepare('INSERT INTO processing VALUES (?, ?)').run(
-        photo.id,
-        JSON.stringify({
-          processing: 'display-referred-v1',
-          metadata: processingMetadata({}, []),
-          settings: noLensSettings,
-          revision: 0,
-        }),
-      )
+      const photos = join(f.directory, 'Photos')
+      const publish = await fixtureFolder(library.catalogCommands, photos)
+      await publish(photo, original)
+      await library.close()
+      const originalPath = join(photos, photo.filename)
       const names = ['linear.f32', 'motion.mask', 'thumb.jpg', 'preview.jpg', 'manifest.json']
       const build = async (
         id: string,
@@ -495,7 +511,7 @@ for (const retiredVersion of ['hdr-source-v1', 'sony-merge-v1', 'sony-merge-v2',
           photo: {
             ...f.sources[0].photo,
             id,
-            filename: `${id[0]}-Result.luminance`,
+            filename: `${id[0]}-Result.irodori`,
             assetKind: 'derived',
             format: 'IRODORI HDR',
             bytes: f.result.asset.byteLength,
@@ -510,7 +526,10 @@ for (const retiredVersion of ['hdr-source-v1', 'sony-merge-v1', 'sony-merge-v2',
             Object.assign(manifest.recipe, { version: retiredVersion })
           }
         }
-        const directory = join(root, location === 'staged' ? 'merge-publications' : 'originals', id)
+        const directory =
+          location === 'staged'
+            ? pendingMasterPath(photos, id)
+            : join(photos, manifest.photo.filename)
         await mkdir(directory, { recursive: true })
         for (const name of names.slice(0, -1)) await cp(join(f.output, name), join(directory, name))
         const bytes = Buffer.from(JSON.stringify(manifest))
@@ -539,13 +558,26 @@ for (const retiredVersion of ['hdr-source-v1', 'sony-merge-v1', 'sony-merge-v2',
           revision: 0,
         }),
       )
+      const registry = new FolderSources(db)
+      const folder = registry.folders().find((entry) => entry.directory === photos)!
+      registry.putEntry({
+        photoId: published.manifest.photo.id,
+        portablePhotoId: published.manifest.photo.id,
+        folderId: folder.id,
+        filename: published.manifest.photo.filename,
+        sourceHash: published.manifest.asset.sha256,
+        derived: true,
+        witness: fileWitness(await stat(join(published.directory, 'linear.f32'))),
+      })
       const staged = await build('b'.repeat(64), 'retired', 'staged')
       const renamed = await build('c'.repeat(64), 'retired', 'final')
       const current = await build('d'.repeat(64), 'current', 'staged')
       for (const item of [staged, renamed, current])
-        db.prepare('INSERT INTO merge_publications VALUES (?, ?)').run(
+        db.prepare('INSERT INTO merge_publications VALUES (?, ?, ?, ?)').run(
           item.manifest.photo.id,
           item.hash,
+          photos,
+          item.manifest.photo.filename,
         )
       const protectedPaths = [
         originalPath,
@@ -594,12 +626,12 @@ for (const retiredVersion of ['hdr-source-v1', 'sony-merge-v1', 'sony-merge-v2',
         expect(await Promise.all(protectedPaths.map((path) => readFile(path)))).toEqual(before)
         expect(
           await Promise.all(
-            names.map((name) => readFile(join(root, 'originals', current.manifest.photo.id, name))),
+            names.map((name) => readFile(join(photos, current.manifest.photo.filename, name))),
           ),
         ).toEqual(currentBefore)
         const errors = library
           .listTasks()
-          .filter((task) => task.title === 'Merged photo unsupported')
+          .filter((task) => task.title === 'Merged photo needs attention')
         expect(errors).toHaveLength(2)
         for (const task of errors) {
           expect(task).toMatchObject({
@@ -682,12 +714,18 @@ for (const retiredVersion of ['hdr-source-v1', 'sony-merge-v1', 'sony-merge-v2',
       const damagedBytes = await readFile(damagedPath)
       damagedBytes[damagedBytes.length - 1] ^= 0xff
       await writeFile(damagedPath, damagedBytes)
-      db.prepare('INSERT INTO merge_publications VALUES (?, ?)').run(
+      db.prepare('INSERT INTO merge_publications VALUES (?, ?, ?, ?)').run(
         damaged.manifest.photo.id,
         damaged.hash,
+        photos,
+        damaged.manifest.photo.filename,
       )
       library = make()
-      await expect(library.open()).rejects.toThrow('Damaged master strip.')
+      await library.open()
+      const damageTask = library
+        .listTasks()
+        .find((t) => t.detail === damaged.manifest.photo.filename)!
+      expect(library.taskErrors(damageTask.id).errors[0].message).toContain('Damaged master strip.')
       await library.close()
       expect(await readFile(damagedPath)).toEqual(damagedBytes)
       expect(
@@ -1185,28 +1223,16 @@ for (const boundary of ['staged', 'journaled', 'published', 'committed'] as cons
     let library = make()
     try {
       await library.open()
-      const db = new DatabaseSync(join(root, 'catalog.sqlite'))
       for (const source of f.sources) {
-        const directory = join(root, 'originals', source.photo.id)
-        await mkdir(directory, { recursive: true })
-        await writeFile(join(directory, 'original.arw'), 'isolated synthetic test source')
-        db.prepare("INSERT INTO photos VALUES (?, ?, ?, 'hdr-v1')").run(
-          source.photo.id,
-          '2026',
-          JSON.stringify(source.photo),
+        const publish = await fixtureFolder(
+          library.catalogCommands,
+          join(f.directory, source.photo.id),
         )
-        const options: ProcessingOptions = {
-          metadata: { ...source.metadata, capture: source.capture },
-          settings: { distortion: false, vignetting: false, chromaticAberration: false },
-          revision: 0,
-        }
-        db.prepare('INSERT INTO processing VALUES (?, ?)').run(
-          source.photo.id,
-          JSON.stringify(options),
-        )
-        new CatalogMutations(db).seedEdits(source.photo.id, options, new Date().toISOString())
+        await publish(source.photo, Buffer.from('isolated synthetic test source'), {
+          ...source.metadata,
+          capture: source.capture,
+        })
       }
-      db.close()
       library.merges.worker.run = async (job) => {
         await cp(f.output, job.output, { recursive: true })
         return f.result
@@ -1249,7 +1275,7 @@ for (const boundary of ['staged', 'journaled', 'published', 'committed'] as cons
       await library.open()
       expect(library.list().total).toBe(boundary === 'staged' ? 2 : 3)
       for (const id of ids)
-        expect(await readFile(join(root, 'originals', id, 'original.arw'), 'utf8')).toBe(
+        expect(await readFile(registeredFixtureSource(root, id), 'utf8')).toBe(
           'isolated synthetic test source',
         )
       if (boundary !== 'staged') {
@@ -1326,19 +1352,19 @@ test('a committed merge journal with lost ACK and failed readback retains all pu
   }
   const assertOriginals = async () => {
     for (const [id, bytes] of originals)
-      expect(await readFile(join(root, 'originals', id, 'original.arw'))).toEqual(bytes)
+      expect(await readFile(registeredFixtureSource(root, id))).toEqual(bytes)
   }
   const make = (loseJournalAck: boolean) => {
     const args: ConstructorParameters<typeof PhotoLibrary> = [root, new PreviewEngine(), () => {}]
     args[7] = async (phase) => {
       phases.push(phase)
       if (phase !== 'staged') return
-      const ids = await readdir(join(root, 'merge-publications'))
+      const ids = (await readdir(f.directory)).filter((name) => name.startsWith('.irodori-merge-'))
       expect(ids).toHaveLength(1)
-      stagedDirectory = join(root, 'merge-publications', ids[0])
+      stagedDirectory = join(f.directory, ids[0])
       staged = await snapshot(stagedDirectory)
       manifest = JSON.parse(staged.get('manifest.json')!.bytes.toString()) as MergeManifest
-      expect(manifest.photo.id).toBe(ids[0])
+      expect(stagedDirectory).toBe(pendingMasterPath(f.directory, manifest.photo.id))
       // Fail only the actual post-exit unknown-ACK readback on this reader. Every
       // other query still reaches the same real, query-only SQLite connection.
       const reader = (library as unknown as { db: DatabaseSync }).db
@@ -1435,17 +1461,13 @@ test('a committed merge journal with lost ACK and failed readback retains all pu
     library = make(true)
     await library.open()
     for (const source of f.sources) {
-      const directory = join(root, 'originals', source.photo.id)
-      await mkdir(directory, { recursive: true })
-      await writeFile(join(directory, 'original.arw'), originals.get(source.photo.id)!)
-      await library.catalogCommands.command({
-        operation: 'original.publish',
-        payload: {
-          photo: source.photo,
-          processingIdentity: 'hdr-v1',
-          metadata: { ...source.metadata, capture: source.capture },
-          createdAt: new Date().toISOString(),
-        },
+      const publish = await fixtureFolder(
+        library.catalogCommands,
+        join(f.directory, source.photo.id),
+      )
+      await publish(source.photo, originals.get(source.photo.id)!, {
+        ...source.metadata,
+        capture: source.capture,
       })
     }
     library.merges.worker.run = async (job) => {
@@ -1457,7 +1479,7 @@ test('a committed merge journal with lost ACK and failed readback retains all pu
       'noise',
     )
     await library.requestMergePreview(review.id, 0)
-    const taskId = library.startMerge(review.id, 0)
+    const taskId = library.startMerge(review.id, 0, f.directory)
     await expect
       .poll(() => library!.listTasks().find((task) => task.id === taskId)?.finishedAt)
       .toBeTruthy()
@@ -1483,7 +1505,7 @@ test('a committed merge journal with lost ACK and failed readback retains all pu
     expect(await snapshot(stagedDirectory)).toEqual(staged)
     await assertOriginals()
     expect(library.list().total).toBe(2)
-    expect((await readdir(join(root, 'originals'))).sort()).toEqual([...originals.keys()].sort())
+    expect(await readdir(join(root, 'originals'))).toEqual([])
     observer = new DatabaseSync(join(root, 'catalog.sqlite'), { readOnly: true })
     expect(observer.prepare('SELECT id, manifest_sha256 FROM merge_publications').all()).toEqual([
       { id: manifest!.photo.id, manifest_sha256: staged.get('manifest.json')!.sha256 },
@@ -1496,18 +1518,21 @@ test('a committed merge journal with lost ACK and failed readback retains all pu
     expect(restoreReadback).toBeDefined()
     restoreReadback?.()
     restoreReadback = undefined
-    await library.close()
+    await expect(library.close()).rejects.toThrow('Could not close every application service')
+    library = undefined
     for (let reopen = 0; reopen < 2; reopen++) {
       library = make(false)
       await library.open()
       const derived = library.list().photos.filter((photo) => photo.assetKind === 'derived')
       expect(library.list().total).toBe(3)
       expect(derived.map((photo) => photo.id)).toEqual([manifest!.photo.id])
-      const final = join(root, 'originals', manifest!.photo.id)
+      const final = join(f.directory, manifest!.photo.filename)
       expect(await snapshot(final)).toEqual(staged)
       await verifyMaster(final, manifest!)
       await assertOriginals()
-      expect(await readdir(join(root, 'merge-publications'))).toEqual([])
+      expect(
+        (await readdir(f.directory)).filter((name) => name.startsWith('.irodori-merge-')),
+      ).toEqual([])
       observer = new DatabaseSync(join(root, 'catalog.sqlite'), { readOnly: true })
       expect(observer.prepare('SELECT id FROM merge_publications').all()).toEqual([])
       expect(observer.prepare('SELECT id FROM derived_assets').all()).toEqual([
@@ -1609,23 +1634,14 @@ test('available originals do not make unsupported or malformed HDR provenance re
     db: DatabaseSync | undefined
   try {
     await library.open()
-    await library.close()
     db = new DatabaseSync(join(root, 'catalog.sqlite'))
     const originalPaths: string[] = []
+    const publish = await fixtureFolder(library.catalogCommands, join(f.directory, 'provenance'))
     for (const source of f.sources) {
-      // getMergeProvenance's existing originals check is existence-only. These
-      // explicit synthetic bytes test that contract, not RAW decoding quality.
-      const directory = join(root, 'originals', source.photo.id),
-        path = join(directory, 'original.arw')
-      await mkdir(directory, { recursive: true })
-      await writeFile(path, sourceBytes)
-      originalPaths.push(path)
-      db.prepare("INSERT INTO photos VALUES (?, ?, ?, 'hdr-v1')").run(
-        source.photo.id,
-        source.photo.importedAt,
-        JSON.stringify(source.photo),
-      )
+      await publish(source.photo, sourceBytes, source.metadata)
+      originalPaths.push(registeredFixtureSource(root, source.photo.id))
     }
+    await library.close()
     const manifest: MergeManifest = {
       version: MERGE_VERSION,
       asset: structuredClone(f.result.asset),

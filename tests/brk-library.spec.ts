@@ -1,7 +1,5 @@
 import { seedFixtureEdits } from './catalog-fixture.helpers'
 import { test, expect } from '@playwright/test'
-import { rename } from 'node:fs/promises'
-import { join } from 'node:path'
 import { bracketFrames } from './brk.helpers'
 import { sequenceMetadata } from './capture.helpers'
 import { stackFixture, finishTask } from './stack.helpers'
@@ -147,7 +145,7 @@ function deferred<T>() {
 }
 
 async function captureConcurrencyFixture() {
-  const t = await stackFixture(3),
+  const t = await stackFixture(3, 3),
     frames = bracketFrames(),
     started = deferred<void>(),
     release = deferred<void>(),
@@ -157,7 +155,7 @@ async function captureConcurrencyFixture() {
     closeWhileActive = 0
   const processor = {
     inspectCapture: async (path: string, signal: AbortSignal) => {
-      const index = t.photos.findIndex((p) => path.includes(p.id))
+      const index = t.photos.findIndex((p) => path.endsWith('/' + p.filename))
       maximumConcurrent = Math.max(maximumConcurrent, ++active)
       if (active > 1) {
         active--
@@ -192,11 +190,6 @@ async function captureConcurrencyFixture() {
   }
   ;(t.library as unknown as { captureProcessor: typeof processor }).captureProcessor = processor
   for (const [index, photo] of t.photos.entries()) {
-    const original = join(t.root, 'library', 'originals', photo.id)
-    await rename(join(original, 'original.jpg'), join(original, 'original.arw'))
-    photo.filename = `photo-${index}.ARW`
-    photo.format = 'ARW'
-    t.db.prepare('UPDATE photos SET photo = ? WHERE id = ?').run(JSON.stringify(photo), photo.id)
     const metadata: ProcessingMetadata = {
       version: PROCESSING_METADATA_VERSION,
       make: 'SONY',

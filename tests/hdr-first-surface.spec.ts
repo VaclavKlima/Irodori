@@ -175,6 +175,20 @@ test('a corrected source establishes authoritative centered Fit without reusing 
   expect(oversized.identity.view.scale).toBe(1)
 })
 
+test('first HDR surface binds the folder entry and its independent original fingerprint', () => {
+  const snapshot = request(),
+    original = 'e'.repeat(64)
+  const draft = offer(snapshot)
+  const surface = { ...draft, identity: { ...draft.identity, originalSha256: original } }
+  expect(hdrFirstSurfaceOfferMatches(surface, snapshot, photoId, requestId, original)).toBe(true)
+  expect(hdrFirstSurfaceOfferMatches(surface, snapshot, photoId, requestId, 'f'.repeat(64))).toBe(
+    false,
+  )
+  expect(hdrFirstSurfaceOfferMatches(surface, snapshot, 'f'.repeat(64), requestId, original)).toBe(
+    false,
+  )
+})
+
 test('received source, request, revision, target and backing extent cannot be relabelled', () => {
   const snapshot = request(),
     good = offer(snapshot)

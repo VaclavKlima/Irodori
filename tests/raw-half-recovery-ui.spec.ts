@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { openPreviewOptions } from './preview-options.helpers'
 import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -231,7 +232,7 @@ for (const mode of ['sdr', 'hdr'] as const)
         id = prepared.raw.id
         detail.push({ prepared })
         expect(
-          hash(await readFile(join(userDataDir, 'library', 'originals', id, 'original.arw'))),
+          hash(await readFile(registeredFixtureSource(join(userDataDir, 'folder-library-v1'), id))),
         ).toBe(originalSha256)
         await openPreviewOptions(page)
         await page.getByRole('combobox', { name: 'Preview display mode' }).selectOption(mode)

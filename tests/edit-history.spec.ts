@@ -1,7 +1,8 @@
+import { beforeFixtureRemoval, fixtureFolder } from './folder-storage.helpers'
 import { expect, test } from '@playwright/test'
-import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { PhotoLibrary } from './photo-library.helpers'
 import { PreviewEngine } from '../src/main/preview-engine'
@@ -147,13 +148,12 @@ const combinedPatch: EditPatch = {
 }
 type HistoryAction = 'update' | 'undo' | 'redo'
 
-async function historyFixture(beforeTrash?: () => Promise<void>) {
+async function historyFixture(beforeRemoval?: () => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'irodori-history-race-'))
-  await mkdir(join(root, 'trash'))
   const events: number[] = [],
     invalidations: string[] = []
   const library = new PhotoLibrary(
-    root,
+    join(root, 'profile'),
     {
       process: async () => {
         throw new Error('Synthetic history must not decode a photograph.')
@@ -164,10 +164,7 @@ async function historyFixture(beforeTrash?: () => Promise<void>) {
       if (event.editsChanged) events.push(event.editsChanged.revision)
     },
     undefined,
-    async (path) => {
-      await beforeTrash?.()
-      await rename(path, join(root, 'trash', basename(path)))
-    },
+    undefined,
     {
       inspect: async () => {
         throw new Error('Synthetic current-version metadata must not be inspected.')
@@ -176,7 +173,7 @@ async function historyFixture(beforeTrash?: () => Promise<void>) {
     },
   )
   await library.open()
-  const db = new DatabaseSync(join(root, 'catalog.sqlite'))
+  const db = new DatabaseSync(join(root, 'profile', 'catalog.sqlite'))
   const photo: Photo = {
     id,
     filename: 'synthetic.png',
@@ -189,17 +186,9 @@ async function historyFixture(beforeTrash?: () => Promise<void>) {
     thumbnailUrl: '',
     previewUrl: '',
   }
-  await library.catalogCommands.command({
-    operation: 'original.publish',
-    payload: {
-      photo,
-      processingIdentity: 'display-referred-v1',
-      metadata: processingMetadata({}, []),
-      createdAt: photo.importedAt,
-    },
-  })
-  await mkdir(join(root, 'originals', id))
-  await writeFile(join(root, 'originals', id, 'original.png'), 'synthetic source')
+  const publish = await fixtureFolder(library.catalogCommands, join(root, 'photos'))
+  await publish(photo, Buffer.from('synthetic source'))
+  if (beforeRemoval) beforeFixtureRemoval(library.catalogCommands, beforeRemoval)
   const settingsChanged = library.fullPreviews.settingsChanged.bind(library.fullPreviews)
   library.fullPreviews.settingsChanged = (photoId) => {
     invalidations.push(photoId)
@@ -343,13 +332,13 @@ test('current no-ops preserve redo and publish nothing while stale no-ops confli
   }
 })
 
-test('an edit queued during Trash rejects a removed photo without recreating its history', async () => {
-  let entered!: () => void, finishTrash!: () => void
+test('an edit queued during removal rejects a removed photo without recreating its history', async () => {
+  let entered!: () => void, finishRemoval!: () => void
   const started = new Promise<void>((resolve) => {
     entered = resolve
   })
   const gate = new Promise<void>((resolve) => {
-    finishTrash = resolve
+    finishRemoval = resolve
   })
   const t = await historyFixture(async () => {
     entered()
@@ -362,7 +351,7 @@ test('an edit queued during Trash rejects a removed photo without recreating its
     const pending = t.act('update', before.revision)
     const rejected = expect(pending).rejects.toThrow('unavailable')
     await expect.poll(() => t.library.scheduler.interactivePending).toBe(true)
-    finishTrash()
+    finishRemoval()
     await rejected
     await expect
       .poll(() => t.library.listTasks().find((task) => task.id === deletion)?.status)
@@ -373,7 +362,7 @@ test('an edit queued during Trash rejects a removed photo without recreating its
     expect(t.events).toEqual([])
     expect(t.invalidations).toEqual([])
   } finally {
-    finishTrash()
+    finishRemoval()
     await t.close()
   }
 })

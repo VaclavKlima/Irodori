@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import type { ConsoleMessage, ElectronApplication, Page, TestInfo } from '@playwright/test'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -1121,7 +1122,7 @@ async function evidence(
       .catch(() => undefined),
     originalHashAfter = sha(await readFile(fixture)),
     managedHash = id
-      ? sha(await readFile(join(userDataDir, 'library', 'originals', id, 'original.arw')))
+      ? sha(await readFile(registeredFixtureSource(join(userDataDir, 'folder-library-v1'), id)))
       : undefined
   await writeFile(
     info.outputPath('interactive-lifecycle.json'),

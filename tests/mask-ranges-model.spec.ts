@@ -238,7 +238,7 @@ test('authored ranges and explicit source replacement preserve corrections, nest
 
 test('settings-18 history migrates without changing masks, branches or appearance and rejects disguised old range content', () => {
   expect(SETTINGS_VERSION).toBe(20)
-  expect(CATALOG_VERSION).toBe(31)
+  expect(CATALOG_VERSION).toBe(32)
   const id = randomUUID(),
     part = randomUUID()
   const maskStack = prepareMaskMutation([], {

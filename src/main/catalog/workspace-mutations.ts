@@ -67,10 +67,14 @@ function validate(state: WorkspaceState) {
     !anchor(state.editorAnchor) ||
     !anchor(state.libraryAnchor) ||
     !state.query ||
+    (state.query.folderId !== undefined &&
+      (typeof state.query.folderId !== 'string' ||
+        !state.query.folderId ||
+        state.query.folderId.length > 128)) ||
     typeof state.query.search !== 'string' ||
     state.query.search.length > 500 ||
     !['date', 'month', 'year'].includes(state.query.grouping) ||
-    Object.keys(state.query).some((k) => !['search', 'grouping'].includes(k)) ||
+    Object.keys(state.query).some((k) => !['search', 'grouping', 'folderId'].includes(k)) ||
     !state.folds ||
     Object.keys(state.folds).some((k) => !['date', 'month', 'year'].includes(k)) ||
     !['date', 'month', 'year'].every((key) => {

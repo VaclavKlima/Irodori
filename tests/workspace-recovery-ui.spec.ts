@@ -54,7 +54,7 @@ test('normal restart restores independent workspace state, empty selection, Cons
 test('abrupt exit recovers the last completed checkpoint and preserves a deep ID scroll anchor', async ({
   irodori,
 }) => {
-  await seedLargeBrowser(irodori.app, irodori.page, irodori.userDataDir, 185)
+  await seedLargeBrowser(irodori.app, irodori.page, 185)
   let { page } = await irodori.restart()
   const summary = await page.evaluate(() => window.irodori.getGallerySummary())
   const target = (

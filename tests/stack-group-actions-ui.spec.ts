@@ -43,20 +43,20 @@ test('photo, selection and group targets stay distinct across unrelated groups w
     menu.getByRole('group', { name: `Photo · ${photos[0].filename}`, exact: true }),
   ).toBeVisible()
   await expect(
-    menu.getByRole('menuitem', { name: 'Move 2 selected photos to Trash…', exact: true }),
+    menu.getByRole('menuitem', { name: 'Remove 2 selected photos from Library…', exact: true }),
   ).toBeVisible()
   await expect(
     menu.getByRole('group', { name: 'Photo group · 3 photos · 3 originals', exact: true }),
   ).toBeVisible()
   await expect(menu.getByRole('menuitem').first()).toBeFocused()
-  await menu.getByRole('menuitem', { name: 'Move this photo to Trash…', exact: true }).click()
+  await menu.getByRole('menuitem', { name: 'Remove this photo from Library…', exact: true }).click()
   await expect.poll(() => groupDeletionNames(page)).toEqual([photos[0].filename])
   await page.keyboard.press('Escape')
   await expect(card(0)).toBeFocused()
   await expect(page.getByTestId('selection-count')).toHaveText('2 selected')
   await card(0).click({ button: 'right' })
   await menu
-    .getByRole('menuitem', { name: 'Move entire group to Trash (3 photos)…', exact: true })
+    .getByRole('menuitem', { name: 'Remove entire group from Library (3 photos)…', exact: true })
     .click()
   const snapshot = await page.evaluate(
     (s) => window.irodori.getStackSnapshot(s.id, s.revision),
@@ -69,7 +69,7 @@ test('photo, selection and group targets stay distinct across unrelated groups w
   for (const key of ['Delete', 'Backspace']) {
     await card(0).click({ button: 'right' })
     await menu
-      .getByRole('menuitem', { name: 'Move entire group to Trash (3 photos)…', exact: true })
+      .getByRole('menuitem', { name: 'Remove entire group from Library (3 photos)…', exact: true })
       .focus()
     await page.keyboard.press(key)
     await expect
@@ -107,7 +107,7 @@ test('collapsed and unloaded members disclose a complete frozen group; menu scro
   const cover = page.getByTestId(`photo-card-${stack.coverId}`)
   await cover.click({ button: 'right' })
   await page
-    .getByRole('menuitem', { name: 'Move entire group to Trash (65 photos)…', exact: true })
+    .getByRole('menuitem', { name: 'Remove entire group from Library (65 photos)…', exact: true })
     .click()
   await expect.poll(() => groupDeletionNames(page)).toEqual(ordered.photos.map((p) => p.filename))
   await expect(page.getByTestId('selection-count')).toHaveText('1 selected')
@@ -141,10 +141,16 @@ test('collapsed and unloaded members disclose a complete frozen group; menu scro
   ).toBeFocused()
   await page.keyboard.press('End')
   await expect(
-    menu.getByRole('menuitem', { name: 'Move entire group to Trash (65 photos)…', exact: true }),
+    menu.getByRole('menuitem', {
+      name: 'Remove entire group from Library (65 photos)…',
+      exact: true,
+    }),
   ).toBeFocused()
   await expect(
-    menu.getByRole('menuitem', { name: 'Move entire group to Trash (65 photos)…', exact: true }),
+    menu.getByRole('menuitem', {
+      name: 'Remove entire group from Library (65 photos)…',
+      exact: true,
+    }),
   ).toBeInViewport({ ratio: 1 })
   expect(await menu.evaluate((el) => getComputedStyle(el).overflowY)).toBe('auto')
   expect(
@@ -154,10 +160,10 @@ test('collapsed and unloaded members disclose a complete frozen group; menu scro
     expect(await menu.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
   await page.keyboard.press('ArrowUp')
   await expect(
-    menu.getByRole('menuitem', { name: 'Move 2 selected photos to Trash…', exact: true }),
+    menu.getByRole('menuitem', { name: 'Remove 2 selected photos from Library…', exact: true }),
   ).toBeFocused()
   await expect(
-    menu.getByRole('menuitem', { name: 'Move 2 selected photos to Trash…', exact: true }),
+    menu.getByRole('menuitem', { name: 'Remove 2 selected photos from Library…', exact: true }),
   ).toBeInViewport({ ratio: 1 })
   const bounds = await menu.boundingBox()
   expect(bounds!.x).toBeGreaterThanOrEqual(8)
@@ -171,11 +177,11 @@ test('collapsed and unloaded members disclose a complete frozen group; menu scro
   await expect(actions).toBeFocused()
   await actions.click()
   await menu
-    .getByRole('menuitem', { name: 'Move entire group to Trash (65 photos)…', exact: true })
+    .getByRole('menuitem', { name: 'Remove entire group from Library (65 photos)…', exact: true })
     .click()
   await expect.poll(() => groupDeletionNames(page)).toEqual(ordered.photos.map((p) => p.filename))
   await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
-  const list = page.getByRole('list', { name: 'Photos to move to Trash' })
+  const list = page.getByRole('list', { name: 'Photos to remove from Library' })
   await list.focus()
   await page.keyboard.press('End')
   await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
@@ -193,11 +199,11 @@ test('collapsed and unloaded members disclose a complete frozen group; menu scro
     { stack, ids, extra: photos[65].id },
   )
   await expect.poll(() => groupDeletionNames(page)).toEqual(ordered.photos.map((p) => p.filename))
-  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
+  await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
   await expect
     .poll(async () => (await page.evaluate(() => window.irodori.listPhotos())).total)
     .toBe(4)
-  expect((await readdir(trash)).map((name) => name.slice(0, 64)).sort()).toEqual([...ids].sort())
+  expect(await readdir(trash)).toEqual([])
   for (const [i, path] of paths.entries()) expect(await readFile(path)).toEqual(bytes[i])
   expect((await page.evaluate(() => window.irodori.listStacks())).stacks).toEqual([])
   const restarted = await irodori.restart()
@@ -321,7 +327,7 @@ for (const action of ['delete', 'hdr', 'noise', 'select', 'ungroup'] as const) {
     try {
       const actionName =
         action === 'delete'
-          ? 'Move entire group to Trash (3 photos)…'
+          ? 'Remove entire group from Library (3 photos)…'
           : action === 'hdr'
             ? 'Merge 3 group originals to HDR…'
             : action === 'noise'
@@ -476,7 +482,7 @@ test('delayed group actions ignore repeated activation and discard cancelled or 
   const hold = await holdGroupOperation(app)
   try {
     const deletion = page.getByRole('menuitem', {
-      name: 'Move entire group to Trash (3 photos)…',
+      name: 'Remove entire group from Library (3 photos)…',
       exact: true,
     })
     await deletion.focus()
@@ -543,7 +549,7 @@ test('group deletion awaits pending range work and Select group prunes photograp
       )
     await expect.poll(() => range.evaluate((h) => h.calls.length)).toBe(1)
     await page
-      .getByRole('menuitem', { name: 'Move entire group to Trash (3 photos)…', exact: true })
+      .getByRole('menuitem', { name: 'Remove entire group from Library (3 photos)…', exact: true })
       .click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await range.evaluate((h) => h.calls[0].resolve())
@@ -572,7 +578,7 @@ test('group deletion awaits pending range work and Select group prunes photograp
     await hold.evaluate((h) => h.calls[0].resolve())
     await expect(page.getByTestId('selection-count')).toHaveText('2 selected')
     await expect(page.getByTestId(`photo-card-${photos[1].id}`)).toHaveCount(0)
-    expect((await readdir(trash)).map((name) => name.slice(0, 64))).toEqual([photos[1].id])
+    expect(await readdir(trash)).toEqual([])
   } finally {
     await hold.evaluate((h) => h.restore())
     await hold.dispose()
@@ -611,10 +617,10 @@ test('direct group deletion and merge stay available during accepted background 
     expect(await fixture.evaluate((f) => f.merges.length)).toBe(1)
     await page.getByTestId(`photo-card-${photos[0].id}`).click({ button: 'right' })
     await page
-      .getByRole('menuitem', { name: 'Move entire group to Trash (3 photos)…', exact: true })
+      .getByRole('menuitem', { name: 'Remove entire group from Library (3 photos)…', exact: true })
       .click()
     await expect.poll(() => groupDeletionNames(page)).toHaveLength(3)
-    await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
+    await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
     await expect
       .poll(() =>
         page.evaluate(
@@ -622,9 +628,7 @@ test('direct group deletion and merge stay available during accepted background 
         ),
       )
       .toBe('completed')
-    expect((await readdir(trash)).map((name) => name.slice(0, 64)).sort()).toEqual(
-      photos.map((p) => p.id).sort(),
-    )
+    expect(await readdir(trash)).toEqual([])
   } finally {
     await page.evaluate((id) => window.irodori.cancelTask(id), id)
     await fixture.evaluate((f) => f.restore())

@@ -16,11 +16,18 @@ const output = pathToFileURL(
 )
 let endpoint = 'http://127.0.0.1:9222'
 const isolated = process.argv.includes('--isolated')
+const hiddenWayland =
+  isolated &&
+  testUiMode() === 'background' &&
+  process.platform === 'linux' &&
+  Boolean(process.env.WAYLAND_DISPLAY)
 let desktop
 let child
 let evidenceFile
 let profile
+let importDestination
 const transcript = []
+const visualEvidence = []
 
 async function waitForIrodori() {
   for (let attempt = 0; attempt < 30; attempt++) {
@@ -51,10 +58,10 @@ function contentText(result) {
     .join('\n')
 }
 
-function buttonRef(snapshot, name) {
-  const line = snapshot.split('\n').find((line) => line.includes(`button "${name}"`))
+function controlRef(snapshot, name, role = 'button') {
+  const line = snapshot.split('\n').find((line) => line.includes(`${role} "${name}"`))
   const ref = line?.match(/\[ref=([^\]]+)\]/)?.[1]
-  if (!ref) throw new Error(`The accessibility snapshot did not include the ${name} button.`)
+  if (!ref) throw new Error(`The accessibility snapshot did not include the ${name} ${role}.`)
   return ref
 }
 
@@ -68,6 +75,7 @@ try {
     await new Promise((resolve) => probe.close(resolve))
     endpoint = `http://127.0.0.1:${port}`
     profile = await mkdtemp(join(tmpdir(), 'irodori-mcp-'))
+    importDestination = await mkdtemp(join(tmpdir(), 'irodori-mcp-photos-'))
     const env = { ...process.env }
     delete env.ELECTRON_RENDERER_URL
     delete env.ELECTRON_RUN_AS_NODE
@@ -75,7 +83,11 @@ try {
     const launched = await launchTestElectron({
       userDataDir: profile,
       artifacts: fileURLToPath(new URL('launch/', output)),
-      args: [`--remote-debugging-port=${port}`],
+      args: [
+        `--remote-debugging-port=${port}`,
+        // Hidden Wayland surfaces have no native vsync after the first capture.
+        ...(hiddenWayland ? ['--disable-frame-rate-limit', '--disable-gpu-vsync'] : []),
+      ],
       env,
       offline: false,
     })
@@ -84,16 +96,13 @@ try {
     if ((await realpath(actualProfile)) !== (await realpath(profile)))
       throw new Error('MCP profile isolation failed')
     // Keep exact gesture assertions independent of the workspace's release glide.
-    await (await desktop.firstWindow()).emulateMedia({ reducedMotion: 'reduce' })
-    await desktop.evaluate(({ dialog }, root) => {
-      dialog.showOpenDialog = async () => ({
-        canceled: false,
-        filePaths: [
-          `${root}/tests/fixtures/photos/alpine-lake.jpg`,
-          `${root}/tests/fixtures/photos/mountain-ridge.jpg`,
-        ],
-      })
-    }, root)
+    const page = await desktop.firstWindow()
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await setPhotoPicker(
+      ['alpine-lake.jpg', 'mountain-ridge.jpg'].map((name) =>
+        join(root, 'tests/fixtures/photos', name),
+      ),
+    )
   }
   await waitForIrodori()
   await mkdir(output, { recursive: true })
@@ -130,12 +139,58 @@ try {
     return { result, text }
   }
 
+  async function screenshot(filename) {
+    if (hiddenWayland && filename !== 'background-import.png') {
+      // A hidden Wayland surface supplies one compositor capture. Save the
+      // remaining accessibility trees while the same MCP session continues.
+      const snapshot = filename.replace(/\.png$/, '.yml')
+      await call('browser_snapshot', {
+        filename: fileURLToPath(new URL(snapshot, output)),
+      })
+      visualEvidence.push(snapshot)
+      return
+    }
+    const path = new URL(filename, output)
+    const capture = await call('browser_take_screenshot', {
+      type: 'png',
+      filename: fileURLToPath(path),
+    })
+    const inline = capture.result.content?.find((item) => item.type === 'image')
+    if (inline) await writeFile(path, Buffer.from(inline.data, 'base64'))
+    visualEvidence.push(filename)
+  }
+
   // The app owns one renderer window. Confirm its title before any UI action.
   const initial = await call('browser_snapshot')
   if (!initial.text.includes('Irodori')) throw new Error('The connected renderer is not Irodori.')
+  async function setPhotoPicker(files) {
+    await desktop.evaluate(
+      ({ dialog }, { files, destination }) => {
+        dialog.showOpenDialog = async (_window, options) => ({
+          canceled: false,
+          filePaths: options.title === 'Choose import destination' ? [destination] : files,
+        })
+      },
+      { files, destination: importDestination },
+    )
+  }
+  async function activate(name, target, key = 'Enter') {
+    if (isolated && testUiMode() === 'background') {
+      // Hidden Wayland windows do not continuously produce pointer actionability frames.
+      await call('browser_evaluate', {
+        element: name,
+        target,
+        function:
+          '(element) => { if (element.disabled) throw new Error("Control is disabled"); element.focus() }',
+      })
+      await call('browser_press_key', { key })
+      return
+    }
+    await call('browser_click', { element: name, target })
+  }
   async function clickButton(name) {
     const snapshot = await call('browser_snapshot')
-    await call('browser_click', { element: name, target: buttonRef(snapshot.text, name) })
+    await activate(name, controlRef(snapshot.text, name))
   }
   async function waitForText(text) {
     for (let attempt = 0; attempt < 60; attempt++) {
@@ -144,6 +199,13 @@ try {
       await delay(250)
     }
     throw new Error(`MCP never observed: ${text}`)
+  }
+  async function openLensCorrections() {
+    const groups = await waitForText('tab "Geometry"')
+    await activate('Geometry', controlRef(groups.text, 'Geometry', 'tab'))
+    const section = await waitForText('button "Lens corrections"')
+    if (!section.text.includes('checkbox "Distortion"')) await clickButton('Lens corrections')
+    return waitForText('checkbox "Distortion"')
   }
   if (isolated) {
     await clickButton('Import photos')
@@ -182,28 +244,21 @@ try {
         process.getBuiltinModule('module').syncBuiltinESMExports()
       }
     }, root)
+    await clickButton('Choose destination')
     await clickButton('Import 2 photos')
     const running = await waitForText('progressbar "Importing photos"')
     if (running.text.includes('dialog "Import photos"'))
       throw new Error('Import review did not close.')
     await clickButton('Import photos')
     await waitForText('Cancel task')
-    const progressScreenshot = await call('browser_take_screenshot', {
-      type: 'png',
-      filename: 'artifacts/mcp/background-import.png',
-    })
-    const progressImage = progressScreenshot.result.content?.find((item) => item.type === 'image')
-    if (progressImage)
-      await writeFile(
-        new URL('background-import.png', output),
-        Buffer.from(progressImage.data, 'base64'),
-      )
+    await screenshot('background-import.png')
     await waitForText('Import complete')
     await desktop.evaluate(() => {
       globalThis.restoreCopyStream()
       delete globalThis.restoreCopyStream
     })
-    await clickButton('Close task details')
+    // The popover focuses its close button when opened and returns focus on Escape.
+    await call('browser_press_key', { key: 'Escape' })
     await clickButton('Select alpine-lake.jpg')
     // A blocked foreground preview pauses background import. Install the
     // loading gate only after import, before switching to the other photograph.
@@ -234,7 +289,9 @@ try {
     })
     await waitForText('Full resolution')
     // Exercise zoom and a real pointer drag through MCP's coordinate tools.
-    await call('browser_click', { target: '[data-testid="main-preview"]' })
+    await call('browser_evaluate', {
+      function: '() => document.querySelector(\'[data-testid="main-preview"]\').focus()',
+    })
     await call('browser_press_key', { key: '1' })
     const center = await call('browser_evaluate', {
       function: `() => {
@@ -245,17 +302,22 @@ try {
       }`,
     })
     const point = JSON.parse(center.text.split('### Result\n')[1].split('\n###')[0])
-    await call('browser_mouse_drag_xy', {
-      startX: point.x,
-      startY: point.y,
-      endX: point.x - 70,
-      endY: point.y - 40,
+    await call('browser_mouse_move_xy', point)
+    await call('browser_mouse_down', {})
+    await call('browser_evaluate', {
+      function: `() => {
+        const viewport = document.querySelector('[data-testid="preview-viewport"]');
+        const target = document.elementFromPoint(${point.x}, ${point.y});
+        if (viewport.dataset.dragging !== 'true') throw new Error('Drag did not start on ' + target?.outerHTML.slice(0, 120));
+      }`,
     })
+    await call('browser_mouse_move_xy', { x: point.x - 70, y: point.y - 40 })
+    await call('browser_mouse_up', {})
     await call('browser_evaluate', {
       function: `() => {
         const viewport = document.querySelector('[data-testid="preview-viewport"]');
         if (Math.abs(Number(viewport.dataset.panX) + 70) > 1 || Math.abs(Number(viewport.dataset.panY) + 40) > 1)
-          throw new Error('Pointer drag did not pan the preview');
+          throw new Error('Pointer drag ended at ' + viewport.dataset.panX + ', ' + viewport.dataset.panY);
         return {scale: viewport.dataset.scale, x: viewport.dataset.panX, y: viewport.dataset.panY};
       }`,
     })
@@ -301,14 +363,8 @@ try {
         return {resolution: viewport.dataset.resolution, width: Number(viewport.dataset.imageWidth), height: Number(viewport.dataset.imageHeight), scale};
       }`,
     })
-    const zoomScreenshot = await call('browser_take_screenshot', {
-      type: 'png',
-      filename: fileURLToPath(new URL('preview-zoom.png', output)),
-    })
-    const zoomImage = zoomScreenshot.result.content?.find((item) => item.type === 'image')
-    if (zoomImage)
-      await writeFile(new URL('preview-zoom.png', output), Buffer.from(zoomImage.data, 'base64'))
-    await clickButton('Fit preview')
+    await screenshot('preview-zoom.png')
+    await call('browser_press_key', { key: '0' })
     await call('browser_evaluate', {
       function: `() => {
         const viewport = document.querySelector('[data-testid="preview-viewport"]');
@@ -321,6 +377,7 @@ try {
     await clickButton('Import photos')
     await clickButton('Choose photos')
     await waitForText('Ready to import')
+    await clickButton('Choose destination')
     await clickButton('Import 2 photos')
     await waitForText('Import complete')
     await call('browser_evaluate', {
@@ -332,46 +389,32 @@ try {
         return duplicateTask.outcomes;
       }`,
     })
-    // Exercise the renderer selection and confirmation through MCP, with isolated Trash.
-    await desktop.evaluate(({ app, shell }) => {
-      const fs = process.getBuiltinModule('fs')
-      const path = process.getBuiltinModule('path')
-      const trash = path.join(app.getPath('userData'), 'test-trash')
-      fs.mkdirSync(trash, { recursive: true })
-      shell.trashItem = async (source) => {
-        await fs.promises.rename(source, path.join(trash, path.basename(source)))
-      }
-    })
     await clickButton('Select mountain-ridge.jpg')
-    const selectionSnapshot = await call('browser_snapshot')
-    await call('browser_click', {
-      element: 'Select alpine-lake.jpg with Shift',
-      target: buttonRef(selectionSnapshot.text, 'Select alpine-lake.jpg'),
-      modifiers: ['Shift'],
-    })
+    await call('browser_press_key', { key: 'Home' })
+    await call('browser_press_key', { key: 'Shift+End' })
     await waitForText('2 selected')
     await call('browser_press_key', { key: 'Backspace' })
-    await waitForText('Move 2 photos to Trash?')
-    await clickButton('Move to Trash')
-    await waitForText('Your photographs, at home.')
+    await waitForText('Remove 2 photos from Library?')
+    await clickButton('Remove from Library')
+    await waitForText('Open a folder to edit in place, or import photos to another folder.')
     const deleted = await call('browser_evaluate', {
       function: 'async () => ({total: (await window.irodori.listPhotos()).total})',
     })
     if (!/"total":\s*0/.test(deleted.text))
       throw new Error('The confirmed selection was not deleted.')
     // A real RAW exercises the independent lens controls through the same MCP connection.
-    await desktop.evaluate(({ dialog }, root) => {
-      dialog.showOpenDialog = async () => ({
-        canceled: false,
-        filePaths: [`${root}/tests/fixtures/sony-zv1.ARW`],
-      })
-    }, root)
+    await Promise.all(
+      ['alpine-lake.jpg', 'mountain-ridge.jpg'].map((name) =>
+        access(join(importDestination, name)),
+      ),
+    )
+    await setPhotoPicker([join(root, 'tests/fixtures/sony-zv1.ARW')])
     await clickButton('Import photos')
     await clickButton('Choose photos')
     await waitForText('Ready to import')
+    await clickButton('Choose destination')
     await clickButton('Import 1 photos')
-    await waitForText('Lens corrections')
-    await clickButton('Lens corrections')
+    await openLensCorrections()
     await call('browser_evaluate', {
       function: `async () => {
       for (let i=0;i<120;i++) {
@@ -387,7 +430,7 @@ try {
       .find((line) => line.includes('checkbox "Distortion"'))
     const lensRef = lensLine?.match(/\[ref=([^\]]+)\]/)?.[1]
     if (!lensRef) throw new Error('MCP did not expose the distortion checkbox')
-    await call('browser_click', { element: 'Distortion correction', target: lensRef })
+    await activate('Distortion correction', lensRef, 'Space')
     await call('browser_evaluate', {
       function: `async () => {
       const id = (await window.irodori.listPhotos()).photos[0].id;
@@ -401,8 +444,7 @@ try {
     })
     // Reload the existing Electron document; MCP intentionally disallows file-URL navigation.
     await (await desktop.firstWindow()).reload({ waitUntil: 'domcontentloaded' })
-    await waitForText('Lens corrections')
-    await clickButton('Lens corrections')
+    await openLensCorrections()
     await call('browser_evaluate', {
       function: `async () => {
       const id=(await window.irodori.listPhotos()).photos[0].id;
@@ -411,15 +453,13 @@ try {
       return state;
     }`,
     })
-    await call('browser_take_screenshot', {
-      type: 'png',
-      filename: fileURLToPath(new URL('lens-corrections.png', output)),
-    })
+    await screenshot('lens-corrections.png')
     await clickButton('Select sony-zv1.ARW')
     await call('browser_press_key', { key: 'Delete' })
-    await waitForText('Move photo to Trash?')
-    await clickButton('Move to Trash')
-    await waitForText('Your photographs, at home.')
+    await waitForText('Remove photo from Library?')
+    await clickButton('Remove from Library')
+    await waitForText('Open a folder to edit in place, or import photos to another folder.')
+    await access(join(importDestination, 'sony-zv1.ARW'))
   } else {
     const photoButton = initial.text.match(/button "(Select [^"]+)"/)
     if (photoButton) await clickButton(photoButton[1])
@@ -435,22 +475,12 @@ try {
     !state.text.includes('"consoleOpen": "true"') &&
     !state.text.includes('"consoleOpen":"true"')
   ) {
-    const current = await call('browser_snapshot')
-    await call('browser_click', {
-      element: 'Console toggle in the status bar',
-      target: buttonRef(current.text, 'Console'),
-    })
+    await clickButton('Console')
   }
   const final = await call('browser_snapshot')
   if (!/disconnected/i.test(final.text))
     throw new Error('The disconnected console was not visible.')
-  const screenshot = await call('browser_take_screenshot', {
-    type: 'png',
-    filename: fileURLToPath(new URL('workspace.png', output)),
-  })
-  const inlineImage = screenshot.result.content?.find((item) => item.type === 'image')
-  if (inlineImage)
-    await writeFile(new URL('workspace.png', output), Buffer.from(inlineImage.data, 'base64'))
+  await screenshot('workspace.png')
   await writeFile(
     new URL('protocol-check.json', output),
     JSON.stringify(transcript, null, 2) + '\n',
@@ -458,11 +488,12 @@ try {
   if (isolated)
     await writeFile(
       new URL('execution.json', output),
-      JSON.stringify({ uiMode: testUiMode() }) + '\n',
+      JSON.stringify({ uiMode: testUiMode(), visualEvidence }) + '\n',
     )
   console.log(
-    `Passed: MCP discovery, snapshot, ${isolated ? 'background import, progress details, consistent full-resolution previews, persistent RAW lens controls, zoom, pointer drag, Fit reset, duplicate detection, multiple selection, confirmed deletion' : 'library interaction'}, console, and screenshot.`,
+    `Passed: MCP discovery, snapshot, ${isolated ? 'background import, progress details, full-resolution previews, persistent RAW lens controls, zoom, pointer drag, Fit reset, duplicate detection, multiple selection, confirmed removal with originals retained' : 'library interaction'}, console, and screenshot.`,
   )
+  if (hiddenWayland) console.log(`Hidden Wayland evidence: ${visualEvidence.join(', ')}`)
   console.log(`Artifacts: ${fileURLToPath(output)}`)
 } catch (error) {
   await mkdir(output, { recursive: true })
@@ -486,6 +517,7 @@ try {
     child.kill('SIGKILL')
     await exited
   }
+  if (importDestination) await rm(importDestination, { recursive: true, force: true })
   if (profile) {
     await rm(profile, { recursive: true, force: true })
     try {

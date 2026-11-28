@@ -178,7 +178,7 @@ export const test = base.extend<{
         restart: async (clearPreviewCache = false) => {
           await close(applications[applications.length - 1])
           if (clearPreviewCache)
-            await rm(join(userDataDir, 'library/cache/previews'), {
+            await rm(join(userDataDir, 'folder-library-v1/cache/previews'), {
               recursive: true,
               force: true,
             })

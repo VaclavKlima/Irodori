@@ -20,7 +20,7 @@ import {
 
 import { validateRetouchStack } from '../../shared/retouch-validation'
 
-export const CATALOG_VERSION = 31
+export const CATALOG_VERSION = 32
 
 /** Validate the entire library before startup permits any migration or recovery write. */
 export function supportsEditingSettings(
@@ -65,6 +65,7 @@ export function supportsEditingSettings(
           29: 19,
           30: SETTINGS_VERSION,
           31: SETTINGS_VERSION,
+          [CATALOG_VERSION]: SETTINGS_VERSION,
         } as Record<number, number>
       )[catalogVersion]
   )

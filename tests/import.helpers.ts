@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import type { ElectronApplication, Page } from '@playwright/test'
-import { expect } from '@playwright/test'
+import { expect, test } from '@playwright/test'
+import { mkdir } from 'node:fs/promises'
 import { activateButton, type ButtonActivation } from './button.helpers'
 
 export async function choose(
@@ -20,6 +21,18 @@ export async function choose(
     page.getByRole('button', { name: `Choose ${kind}`, exact: true }),
     activation,
   )
+  if (!paths.length) return null
+  const destination = test.info().outputPath('import-destination')
+  await mkdir(destination, { recursive: true })
+  await app.evaluate(({ dialog }, directory) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] })
+  }, destination)
+  await activateButton(
+    page.getByRole('button', { name: 'Choose destination', exact: true }),
+    activation,
+  )
+  await expect(page.getByRole('button', { name: 'Change destination', exact: true })).toBeVisible()
+  return destination
 }
 
 export async function importPhotos(

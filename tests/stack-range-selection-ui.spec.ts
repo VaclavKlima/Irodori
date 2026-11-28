@@ -109,7 +109,7 @@ async function holdRanges(app: ElectronApplication) {
 function targetList(page: Page) {
   return page
     .getByRole('dialog')
-    .getByRole('list', { name: 'Photos to move to Trash', exact: true })
+    .getByRole('list', { name: 'Photos to remove from Library', exact: true })
 }
 async function targetNames(page: Page) {
   return targetList(page).getByRole('listitem').allTextContents()
@@ -198,7 +198,7 @@ test('scrolling and a real import preserve two delayed ranges and a queued toggl
     await expect.poll(() => hold.evaluate((h) => h.calls.length)).toBe(2)
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await hold.evaluate((h) => h.calls[1].resolve())
-    await expect(page.getByRole('dialog')).toContainText('Move 64 photos to Trash?')
+    await expect(page.getByRole('dialog')).toContainText('Remove 64 photos from Library?')
     await expect.poll(() => targetNames(page)).toEqual(ordered.slice(0, -1).map((p) => p.filename))
     await expect(page.getByTestId('preview-filename')).toHaveText(last.filename)
     await expect(page.getByTestId('selection-count')).toHaveText('64 selected')
@@ -235,7 +235,7 @@ test('successive ranges and a plain click run in arrival order and replace the a
       to: photos[2].id,
     })
     await hold.evaluate((h) => h.calls[1].resolve())
-    await page.getByRole('menuitem', { name: 'Move 3 selected photos to Trash…' }).click()
+    await page.getByRole('menuitem', { name: 'Remove 3 selected photos from Library…' }).click()
     await expect
       .poll(() => targetNames(page))
       .toEqual([photos[1], photos[2], photos[4]].map((p) => p.filename))
@@ -267,7 +267,7 @@ test('navigation queued after a delayed range selects the next photo before dele
     await page.keyboard.press('Delete')
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await hold.evaluate((h) => h.calls[0].resolve())
-    await expect(page.getByRole('dialog')).toContainText('Move photo to Trash?')
+    await expect(page.getByRole('dialog')).toContainText('Remove photo from Library?')
     await expect.poll(() => targetNames(page)).toEqual([photos[4].filename])
     await expect(page.getByTestId('preview-filename')).toHaveText(photos[4].filename)
     await page.keyboard.press('Escape')
@@ -277,7 +277,7 @@ test('navigation queued after a delayed range selects the next photo before dele
   }
 })
 
-test('ordinary cover and expanded-member deletion Trash only the clicked photo and repair the surviving stack', async ({
+test('ordinary cover and expanded-member removal preserves files and repairs the surviving stack', async ({
   irodori,
 }) => {
   const { app, page } = irodori
@@ -292,9 +292,9 @@ test('ordinary cover and expanded-member deletion Trash only the clicked photo a
   for (const photo of [photos[1], photos[0]]) {
     await page.getByTestId(`photo-card-${photo.id}`).click()
     await page.keyboard.press('Delete')
-    await expect(page.getByRole('dialog')).toContainText('Move photo to Trash?')
+    await expect(page.getByRole('dialog')).toContainText('Remove photo from Library?')
     await expect.poll(() => targetNames(page)).toEqual([photo.filename])
-    await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
+    await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
     await expect
       .poll(async () =>
         (await page.evaluate(() => window.irodori.listPhotos())).photos.some(
@@ -310,9 +310,7 @@ test('ordinary cover and expanded-member deletion Trash only the clicked photo a
       })
     }
   }
-  expect((await readdir(trash)).map((name) => name.slice(0, 64)).sort()).toEqual(
-    [photos[0].id, photos[1].id].sort(),
-  )
+  expect(await readdir(trash)).toEqual([])
   expect((await page.evaluate(() => window.irodori.listStacks())).stacks).toEqual([])
   expect((await page.evaluate(() => window.irodori.listPhotos())).total).toBe(3)
   for (const path of sources) expect((await readFile(path)).length).toBeGreaterThan(0)
@@ -343,12 +341,12 @@ test('a failed range blocks deletion until a later selection succeeds, including
     await page.keyboard.press('Delete')
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await hold.evaluate((h) => h.calls[1].resolve())
-    await expect(page.getByRole('dialog')).toContainText('Move 2 photos to Trash?')
+    await expect(page.getByRole('dialog')).toContainText('Remove 2 photos from Library?')
     await expect.poll(() => targetNames(page)).toEqual(photos.slice(0, 2).map((p) => p.filename))
     await page.keyboard.press('Escape')
     await card(4).click()
     await page.keyboard.press('Delete')
-    await expect(page.getByRole('dialog')).toContainText('Move photo to Trash?')
+    await expect(page.getByRole('dialog')).toContainText('Remove photo from Library?')
     await expect.poll(() => targetNames(page)).toEqual([photos[4].filename])
     await page.keyboard.press('Escape')
   } finally {
@@ -388,7 +386,7 @@ test('a delayed catalog response cannot reselect deleted IDs; removing the ancho
       .toBe('completed')
     await expect(page.getByTestId(`photo-card-${stack.coverId}`)).toHaveCount(0)
     await hold.evaluate((h) => h.calls[0].resolve())
-    await expect(page.getByRole('dialog')).toContainText('Move 3 photos to Trash?')
+    await expect(page.getByRole('dialog')).toContainText('Remove 3 photos from Library?')
     expect((await targetNames(page)).sort()).toEqual(
       photos
         .slice(1, 4)
@@ -408,7 +406,7 @@ test('a delayed catalog response cannot reselect deleted IDs; removing the ancho
 })
 
 test(
-  'keyboard and context deletion disclose every filename at minimum console size and Trash exactly the frozen group',
+  'keyboard and context deletion disclose every filename at minimum console size and remove exactly the frozen group',
   foregroundTest(
     'Wayland native scrolling after resize needs a presented window: trusted End reaches the focused overflowing list while hidden, but does not scroll; hidden-safe capture also stalls.',
   ),
@@ -442,7 +440,7 @@ test(
     await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1100, 700])
     await cover.focus()
     await page.keyboard.press('Delete')
-    await expect(page.getByRole('dialog')).toContainText('Move 65 photos to Trash?')
+    await expect(page.getByRole('dialog')).toContainText('Remove 65 photos from Library?')
     await expect.poll(() => targetNames(page)).toEqual(expected.map((p) => p.filename))
     await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
     await page.keyboard.press('Shift+Tab')
@@ -531,7 +529,9 @@ test(
         await keyboard.dispose()
       }
     }
-    await expect(page.getByRole('button', { name: 'Move to Trash', exact: true })).toBeInViewport()
+    await expect(
+      page.getByRole('button', { name: 'Remove from Library', exact: true }),
+    ).toBeInViewport()
     if (testUiMode() === 'foreground') {
       const png = await native.evaluate(async (window) =>
         (await window.capturePage()).toPNG().toString('base64'),
@@ -544,7 +544,7 @@ test(
     await page.keyboard.press('Escape')
     await expect(cover).toBeFocused()
     await cover.click({ button: 'right' })
-    await page.getByRole('menuitem', { name: 'Move 65 selected photos to Trash…' }).click()
+    await page.getByRole('menuitem', { name: 'Remove 65 selected photos from Library…' }).click()
     await expect.poll(() => targetNames(page)).toEqual(expected.map((p) => p.filename))
     await page.evaluate(
       async ({ stack, ids, extra }) => {
@@ -557,15 +557,15 @@ test(
       },
       { stack, ids, extra: photos[65].id },
     )
-    await expect(page.getByRole('dialog')).toContainText('Move 65 photos to Trash?')
+    await expect(page.getByRole('dialog')).toContainText('Remove 65 photos from Library?')
     await expect.poll(() => targetNames(page)).toEqual(expected.map((p) => p.filename))
-    await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
+    await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
     const deletion = await page.evaluate(async () =>
       (await window.irodori.listTasks()).find((task) => task.kind === 'delete')!,
     )
     expect(deletion).toBeDefined()
     expect(deletion.progress!.total).toBe(65)
-    // Acceptance acknowledges a background task; each durable Trash mutation must finish.
+    // Acceptance acknowledges a background task; each catalog removal must finish.
     await expect
       .poll(
         async () => {
@@ -587,7 +587,7 @@ test(
     await expect
       .poll(async () => (await page.evaluate(() => window.irodori.listPhotos())).total)
       .toBe(4)
-    expect((await readdir(trash)).map((name) => name.slice(0, 64)).sort()).toEqual([...ids].sort())
+    expect(await readdir(trash)).toEqual([])
     expect((await allPhotos(page)).map((p) => p.id).sort()).toEqual(
       photos
         .slice(65)

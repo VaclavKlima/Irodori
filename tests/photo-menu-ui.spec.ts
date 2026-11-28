@@ -105,7 +105,7 @@ test('eligibility and equivalent targets keep complete-group menus compact, with
     await expect(menu.getByRole('menuitem', { name: 'Select entire group' })).toHaveCount(0)
     await expect(menu.locator('[data-action-id="group-trash"]')).toHaveCount(0)
     await expect(menu.locator('[data-action-id="selection-trash"]')).toHaveAccessibleName(
-      'Move 3 selected photos to Trash…',
+      'Remove 3 selected photos from Library…',
     )
     await expect(menu.locator('[data-action-id="group-hdr"]')).toBeVisible()
     await page.keyboard.press('Escape')
@@ -228,7 +228,9 @@ test('loading is dismissible and generation guards reject late context reads and
   await expect(page.getByRole('menu')).toBeVisible()
   const pending = await holdGroupOperation(app)
   try {
-    await page.getByRole('menuitem', { name: 'Move entire group to Trash (3 photos)…' }).focus()
+    await page
+      .getByRole('menuitem', { name: 'Remove entire group from Library (3 photos)…' })
+      .focus()
     await page.keyboard.press('Enter')
     await page.keyboard.press('Enter')
     await expect.poll(() => pending.evaluate((h) => h.calls.length)).toBe(1)

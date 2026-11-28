@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { expect, test } from '@playwright/test'
 import { link, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -45,7 +46,7 @@ async function controlled(
       const row = t.db.prepare('SELECT data FROM processing WHERE id = ?').get(id) as {
         data: string
       }
-      const path = join(t.root, 'library', 'originals', id, 'original.png')
+      const path = registeredFixtureSource(join(t.root, 'library'), id)
       return {
         photo,
         path,
@@ -784,7 +785,7 @@ test('a real detail worker budget refusal publishes nothing and a newly admitted
   try {
     process.env.IRODORI_EXPORT_BACKEND = 'gpu'
     const photo = t.photos[0],
-      originalPath = join(t.root, 'library', 'originals', photo.id, 'original.png'),
+      originalPath = registeredFixtureSource(join(t.root, 'library'), photo.id),
       original = await readFile(originalPath),
       existingPath = join(t.destination, 'Photo-0.jpg'),
       existing = Buffer.from('existing destination must remain unchanged'),

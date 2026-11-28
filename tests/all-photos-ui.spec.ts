@@ -36,7 +36,7 @@ async function minimumConsole(app: ElectronApplication, page: Page) {
 async function targetNames(page: Page) {
   return page
     .getByRole('dialog')
-    .getByRole('list', { name: 'Photos to move to Trash', exact: true })
+    .getByRole('list', { name: 'Photos to remove from Library', exact: true })
     .getByRole('listitem')
     .allTextContents()
 }
@@ -45,7 +45,7 @@ test('groups camera calendar dates, searches metadata, and treats collapsed stac
   irodori,
 }) => {
   const { app, page } = irodori
-  const paths = await browseSources(irodori.userDataDir, [
+  const paths = await browseSources([
     '2026:10:04 00:15:00',
     '2026:10:04 23:45:00',
     '2026:09:30 12:00:00',
@@ -112,7 +112,7 @@ test('selects a complete unloaded section and keeps rendering, thumbnail loading
   irodori,
 }) => {
   test.setTimeout(90_000)
-  await seedLargeBrowser(irodori.app, irodori.page, irodori.userDataDir, 365)
+  await seedLargeBrowser(irodori.app, irodori.page, 365)
   const { app, page } = await irodori.restart()
   await minimumConsole(app, page)
   await browse(page, 365)
@@ -188,7 +188,7 @@ test('selects a complete unloaded section and keeps rendering, thumbnail loading
 test('keyboard focus, Enter and double-click preserve shared selection and restore browser preferences and scrolling', async ({
   irodori,
 }) => {
-  await seedLargeBrowser(irodori.app, irodori.page, irodori.userDataDir, 75)
+  await seedLargeBrowser(irodori.app, irodori.page, 75)
   const { page } = await irodori.restart()
   await browse(page, 75)
   await search(page).fill('browse-photo')
@@ -243,7 +243,7 @@ test('keyboard focus, Enter and double-click preserve shared selection and resto
 test('queued range and section gestures retain their query and deletion waits before freezing every filename', async ({
   irodori,
 }) => {
-  await seedLargeBrowser(irodori.app, irodori.page, irodori.userDataDir, 75)
+  await seedLargeBrowser(irodori.app, irodori.page, 75)
   const { app, page } = await irodori.restart()
   const trash = await isolateTrash(app)
   await browse(page, 75)
@@ -274,20 +274,18 @@ test('queued range and section gestures retain their query and deletion waits be
     ])
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await hold.evaluate((h) => h.calls[1].release())
-    await expect(page.getByRole('dialog')).toContainText('Move 75 photos to Trash?')
+    await expect(page.getByRole('dialog')).toContainText('Remove 75 photos from Library?')
     await expect.poll(() => targetNames(page)).toEqual(references.map((p) => p.filename))
     await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
     await expect(browseCount(page)).toHaveText(
       '1 matching · 75 selected · 74 outside current results',
     )
-    await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
+    await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
     await expect
       .poll(async () => (await page.evaluate(() => window.irodori.listPhotos())).total)
       .toBe(0)
     await expect(browseCount(page)).toHaveText('0 matching · 0 selected')
-    expect((await readdir(trash)).map((name) => name.slice(0, 64)).sort()).toEqual(
-      references.map((p) => p.id).sort(),
-    )
+    expect(await readdir(trash)).toEqual([])
   } finally {
     await hold.evaluate((h) => h.restore())
     await hold.dispose()
@@ -317,7 +315,7 @@ test('a real background import refreshes browsing without replacing selection or
   await browse(page, 1)
   await browserCard(page, original.id).click()
   await expect(browseCount(page)).toHaveText('1 matching · 1 selected')
-  const incoming = await browseSources(irodori.userDataDir, ['2026:10:04 12:30:00'], 'incoming')
+  const incoming = await browseSources(['2026:10:04 12:30:00'], 'incoming')
   const sourceBytes = await readFile(incoming[0])
   await importPhotos(app, page, incoming, false)
   await expect(workspace(page, 'Library')).toHaveAttribute('aria-current', 'page')
@@ -433,7 +431,7 @@ test('a completed background merge keeps browsing and shared selection until Ope
 test('delayed summaries preserve newer scrolling and stale chunks cannot replace a newer search', async ({
   irodori,
 }) => {
-  await seedLargeBrowser(irodori.app, irodori.page, irodori.userDataDir, 75)
+  await seedLargeBrowser(irodori.app, irodori.page, 75)
   const { app, page } = await irodori.restart()
   await browse(page, 75)
   const references = await page.evaluate(
@@ -529,10 +527,9 @@ test('delayed summaries preserve newer scrolling and stale chunks cannot replace
 test('group folding preserves hidden selection, skips folded photos with the keyboard and retains independent grouping preferences', async ({
   irodori,
 }) => {
-  await seedLargeBrowser(irodori.app, irodori.page, irodori.userDataDir, 75)
+  await seedLargeBrowser(irodori.app, irodori.page, 75)
   const { app, page } = await irodori.restart()
   const neighbors = await browseSources(
-    irodori.userDataDir,
     ['2026:09:30 12:00:00', '2025:12:31 12:00:00', null],
     'fold-neighbor',
   )
@@ -666,10 +663,7 @@ test('nearby expanded groups resolve across six source windows with a bounded ca
   irodori,
 }) => {
   const { app, page } = irodori
-  const paths = await browseSources(
-    irodori.userDataDir,
-    Array<string>(6).fill('2026:10:04 12:30:00'),
-  )
+  const paths = await browseSources(Array<string>(6).fill('2026:10:04 12:30:00'))
   await importPhotos(app, page, paths)
   const genuine = (
     await page.evaluate((query) => window.irodori.getBrowseChunk(query), DEFAULT_BROWSE_QUERY)

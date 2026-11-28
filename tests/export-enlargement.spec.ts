@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
@@ -77,7 +78,7 @@ for (const vector of reference.cases)
 test('real queued enlargement freezes options across later edits, foreground retry and saved preferences', async () => {
   const f = await exportFixture(1),
     id = f.photos[0].id,
-    path = join(f.root, 'library', 'originals', id, 'original.png'),
+    path = registeredFixtureSource(join(f.root, 'library'), id),
     original = await readFile(path),
     worker = new ExportProcess(
       resolve('out/main/export-worker.js'),

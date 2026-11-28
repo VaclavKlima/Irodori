@@ -53,14 +53,19 @@ export class BrowseStore {
       typeof query.search !== 'string' ||
       query.search.length > 500 ||
       !['date', 'month', 'year'].includes(query.grouping) ||
-      Object.keys(query).some((k) => !['search', 'grouping'].includes(k))
+      (query.folderId !== undefined &&
+        (typeof query.folderId !== 'string' || !query.folderId || query.folderId.length > 128)) ||
+      Object.keys(query).some((k) => !['folderId', 'search', 'grouping'].includes(k))
     )
       throw new Error('Invalid browse query.')
     const terms = browseTerms(query.search)
-    return {
-      sql: terms.length ? terms.map(() => 'instr(b.search_text, ?) > 0').join(' AND ') : '1',
-      values: terms as SQLInputValue[],
+    const clauses = terms.map(() => 'instr(b.search_text, ?) > 0')
+    const values: SQLInputValue[] = [...terms]
+    if (query.folderId !== undefined) {
+      clauses.push('b.id IN (SELECT photo_id FROM folder_sources WHERE folder_id = ?)')
+      values.push(query.folderId)
     }
+    return { sql: clauses.join(' AND ') || '1', values }
   }
   private id(id: string) {
     if (typeof id !== 'string' || !hash.test(id)) throw new Error('Invalid browse photo ID.')

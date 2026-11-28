@@ -363,3 +363,13 @@ prepared atlas/workload admission precedes processing. No equivalent production
 CPU composition backend or GPU-failure fallback is added. The
 [implementation brief](features/mask-compounds.md) records focused evidence and
 [other-device gaps](https://github.com/VaclavKlima/Irodori/issues/99).
+
+## Retouch color matching — November 28, 2026
+
+The bundled-Node Retouch crop worker estimates a correction from the approved
+crop, coverage and native seam probes. The common Dawn compositor applies the
+accepted recipe before coverage in preview and frozen export. SDR textured
+repairs can carry a bounded sRGB offset grid and contrast factor. Its bytes
+enter the repair identity and its GPU storage enters resource admission.
+The existing anchor recipes also support scene-linear Sony RAW repairs.
+[Retouch evidence](features/retouch.md#dark-textured-sdr-repairs-on-bazzite)

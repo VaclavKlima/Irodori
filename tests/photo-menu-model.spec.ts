@@ -62,7 +62,7 @@ test('flat scope headings disclose targets and put every destructive action last
     ['selection-trash', 'selection', true],
   ])
   expect(commands(c).find((a) => a.id === 'selection-trash')?.label).toBe(
-    'Move 2 selected photos to Trash…',
+    'Remove 2 selected photos from Library…',
   )
 })
 
@@ -74,7 +74,7 @@ test('empty sections and inapplicable actions disappear without explanatory clut
   c.equivalent.photoSelection = true
   c.availability['selection-trash'] = { kind: 'applicable' }
   expect(buildPhotoMenu(c, false).sections).toHaveLength(1)
-  expect(commands(c, false).map((a) => a.label)).toEqual(['Move selected photo to Trash…'])
+  expect(commands(c, false).map((a) => a.label)).toEqual(['Remove selected photo from Library…'])
 })
 
 test('Trash deduplicates by set but group merges retain different source order and originals-only behavior', () => {
@@ -93,7 +93,7 @@ test('Trash deduplicates by set but group merges retain different source order a
       .map((a) => a.id),
   ).toEqual(['group-select', 'group-hdr', 'group-noise', 'group-ungroup', 'group-trash'])
   expect(commands(c).find((a) => a.id === 'group-trash')?.label).toBe(
-    'Move entire group to Trash (3 photos)…',
+    'Remove entire group from Library (3 photos)…',
   )
 })
 

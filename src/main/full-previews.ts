@@ -1479,7 +1479,7 @@ export class FullPreviews {
               check()
               request.first = {
                 ...firstSurface,
-                originalSha256: id,
+                originalSha256: options.sourceSha256 ?? id,
                 parentWorkingKey: sourceKey,
                 policy,
               }
@@ -1619,7 +1619,7 @@ export class FullPreviews {
                   const policy = request.first?.policy ?? (await this.firstConfiguration.policy())
                   check()
                   rawPreparation = {
-                    originalSha256: id,
+                    originalSha256: options.sourceSha256 ?? id,
                     parentWorkingKey: sourceKey,
                     policy,
                     rendererReservation,
@@ -2036,7 +2036,7 @@ export class FullPreviews {
           cameraProfile(options.metadata.make ?? '', options.metadata.model ?? '')?.gpu
         ) {
           preparation = {
-            originalSha256: id,
+            originalSha256: options.sourceSha256 ?? id,
             parentWorkingKey: upstreamKey,
             rendererReservation: flags.rendererReservation,
             policy: await this.firstConfiguration.policy(),
@@ -3144,7 +3144,7 @@ export class FullPreviews {
     const first = request.first
     return (
       !!first &&
-      artifact.identity.originalSha256 === request.id &&
+      artifact.identity.originalSha256 === first.originalSha256 &&
       artifact.identity.parentWorkingKey === first.parentWorkingKey &&
       hdrFirstSurfaceRequestKey(this.firstRequest(artifact.identity)) ===
         hdrFirstSurfaceRequestKey({
@@ -3579,7 +3579,7 @@ export class FullPreviews {
     if (removed)
       for (const entry of this.entries.values()) if (entry.id === id) entry.invalid = true
     this.blocked.delete(id)
-    // Invalidate immediately, but do not hold up Trash for an unrelated photo's decode.
+    // Release unpinned cache entries in order without waiting for a different photo's active worker.
     void this.enqueue(() => this.prune()).catch(() => undefined)
   }
 

@@ -135,7 +135,7 @@ export class CameraRecognition {
       CREATE TABLE IF NOT EXISTS camera_imports (volume_id TEXT NOT NULL, relative_path TEXT NOT NULL, photo_id TEXT NOT NULL, size TEXT NOT NULL, mtime_ns TEXT NOT NULL, birthtime_ns TEXT NOT NULL, proof TEXT NOT NULL CHECK (proof IN ('full', 'sample')), PRIMARY KEY (volume_id, relative_path));
       CREATE INDEX IF NOT EXISTS camera_imports_photo ON camera_imports(photo_id);
       CREATE TABLE IF NOT EXISTS camera_samples (photo_id TEXT PRIMARY KEY, version INTEGER NOT NULL, digest TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS camera_original_candidates ON photos(lower(json_extract(photo, '$.filename')), json_extract(photo, '$.bytes'));
+      CREATE INDEX IF NOT EXISTS camera_original_candidates ON photos(coalesce(json_extract(photo, '$.folderId'),''),lower(coalesce(json_extract(photo,'$.importFilename'),json_extract(photo, '$.filename'))), json_extract(photo, '$.bytes'));
       CREATE TRIGGER IF NOT EXISTS remove_camera_imports AFTER DELETE ON photos BEGIN DELETE FROM camera_imports WHERE photo_id = old.id; DELETE FROM camera_samples WHERE photo_id = old.id; END;
     `)
     this.prepare()
@@ -150,7 +150,7 @@ export class CameraRecognition {
       "SELECT id FROM photos WHERE id = ? AND COALESCE(json_extract(photo, '$.assetKind'), 'original') = 'original' AND NOT EXISTS (SELECT 1 FROM removals WHERE removals.id = photos.id)",
     )
     this.poolLookup = this.db.prepare(
-      "SELECT id, photo FROM photos WHERE lower(json_extract(photo, '$.filename')) = ? AND json_extract(photo, '$.bytes') = ? AND COALESCE(json_extract(photo, '$.assetKind'), 'original') = 'original' AND NOT EXISTS (SELECT 1 FROM removals WHERE removals.id = photos.id) LIMIT 9",
+      "SELECT id, photo FROM photos WHERE coalesce(json_extract(photo,'$.folderId'),'')=? AND lower(coalesce(json_extract(photo,'$.importFilename'),json_extract(photo, '$.filename'))) = ? AND json_extract(photo, '$.bytes') = ? AND COALESCE(json_extract(photo, '$.assetKind'), 'original') = 'original' AND NOT EXISTS (SELECT 1 FROM removals WHERE removals.id = photos.id) LIMIT 9",
     )
   }
 
@@ -160,8 +160,8 @@ export class CameraRecognition {
   live(id: string): boolean {
     return !!this.liveLookup.get(id)
   }
-  candidates(filename: string, size: number): { id: string; filename: string }[] {
-    const rows = this.poolLookup.all(filename.toLowerCase(), size) as {
+  candidates(filename: string, size: number, folderId = ''): { id: string; filename: string }[] {
+    const rows = this.poolLookup.all(folderId, filename.toLowerCase(), size) as {
       id: string
       photo: string
     }[]

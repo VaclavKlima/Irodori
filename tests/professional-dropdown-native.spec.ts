@@ -336,7 +336,7 @@ for (const scenario of scenarios)
         await input.guard('generated input imported in the isolated minimum-size editor')
         const photos = await page.evaluate(() => window.irodori.listPhotos())
         expect(photos.total).toBe(1)
-        expect(photos.photos[0].id).toBe(sourceSha256)
+        expect(photos.photos[0].sourceSha256).toBe(sourceSha256)
         const id = photos.photos[0].id
         const history = () => page.evaluate((id) => window.irodori.getEditHistory(id), id)
         const initialHistory = await history()

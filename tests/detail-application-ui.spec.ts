@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { openPreviewOptions } from './preview-options.helpers'
 import { openInspectorTool } from './inspector.helpers'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -228,7 +229,7 @@ test('the hidden application shares detail UI/MCP history, shows original Before
     expect(await page.evaluate((id) => window.irodori.getEditHistory(id), id)).toEqual(history)
     expect((await image(page)).pixels).toEqual(filtered.pixels)
     expect(
-      await readFile(join(irodori.userDataDir, 'library', 'originals', id, 'original.png')),
+      await readFile(registeredFixtureSource(join(irodori.userDataDir, 'folder-library-v1'), id)),
     ).toEqual(original)
   } finally {
     await gate.evaluate((control) => control.close()).catch(() => undefined)

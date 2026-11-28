@@ -190,8 +190,11 @@ export class MaskPreviews {
       throw new Error(
         'Mask preview exceeds the current image-memory budget. Reduce resolutionPercent or the region, close other processing, or increase the resource budget, then retry GPU.',
       )
-    if (source.photo.assetKind !== 'derived' && (await hashFile(source.path)) !== request.photoId)
-      throw new Error('The managed mask preview original changed or is damaged.')
+    if (
+      source.photo.assetKind !== 'derived' &&
+      (await hashFile(source.path)) !== (source.photo.sourceSha256 ?? source.photo.id)
+    )
+      throw new Error('The mask preview original changed or is damaged.')
     await validate()
     const overlay = resolved.labels.includes('overlay')
     const reservation = await this.owner.reserve(

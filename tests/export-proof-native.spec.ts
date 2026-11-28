@@ -233,7 +233,9 @@ test(
       await input.key('Escape')
       await expect(dialog).toHaveCount(0)
       await expect
-        .poll(() => readdir(join(irodori.userDataDir, 'library', 'cache', 'output-proofs')))
+        .poll(() =>
+          readdir(join(irodori.userDataDir, 'folder-library-v1', 'cache', 'output-proofs')),
+        )
         .toEqual([])
       await writeFile(
         info.outputPath('native-input.json'),

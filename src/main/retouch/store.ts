@@ -116,12 +116,16 @@ export class RetouchAssets {
   ) {}
 
   read(photoId: string, repair: RetouchRepair): RetouchAsset {
-    const asset = this.db
+    const stored = this.db
       .prepare(
-        'SELECT id, patch, coverage, target, protect FROM retouch_assets WHERE photo_id = ? AND id = ?',
+        'SELECT id, patch, coverage, target, protect, patch_sha256, coverage_sha256 FROM retouch_assets WHERE photo_id = ? AND id = ?',
       )
-      .get(photoId, repair.assetId) as RetouchAsset | undefined
-    if (!asset) throw new Error('The saved Retouch pixels are unavailable.')
+      .get(photoId, repair.assetId) as
+      (RetouchAsset & { patch_sha256: string; coverage_sha256: string }) | undefined
+    if (!stored) throw new Error('The saved Retouch pixels are unavailable.')
+    const { patch_sha256, coverage_sha256, ...asset } = stored
+    if (sha256(asset.patch) !== patch_sha256 || sha256(asset.coverage) !== coverage_sha256)
+      throw new Error('Saved Retouch pixels failed integrity verification.')
     const texture = this.db
       .prepare('SELECT recipe, pixels FROM retouch_textures WHERE asset_id = ?')
       .get(asset.id) as { recipe: string; pixels: Uint8Array } | undefined

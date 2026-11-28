@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { mkdir, readFile } from 'node:fs/promises'
@@ -178,7 +179,7 @@ test('Custom enlargement is keyboard-accessible, crop-aware and shared with MCP 
     expect(await page.evaluate((id) => window.irodori.getEditHistory(id), id)).toEqual(before)
     expect(await readFile(source)).toEqual(originalBytes)
     expect(
-      await readFile(join(irodori.userDataDir, 'library', 'originals', id, 'original.png')),
+      await readFile(registeredFixtureSource(join(irodori.userDataDir, 'folder-library-v1'), id)),
     ).toEqual(originalBytes)
   } finally {
     await client.close()

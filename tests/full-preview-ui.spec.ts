@@ -220,7 +220,7 @@ test('shows an error without camera JPEG fallback, retries, and repairs corrupt 
     const [id, , version, revision] = url.pathname.slice(1).split('/')
     const cacheFile = join(
       irodori.userDataDir,
-      'library',
+      'folder-library-v1',
       'cache',
       'previews',
       version,
@@ -244,7 +244,7 @@ test('shows an error without camera JPEG fallback, retries, and repairs corrupt 
     expect(await page.getByTestId('main-preview').getAttribute('data-src')).not.toBe(url.toString())
     // A broken quick preview must not prevent a valid full-resolution image from loading.
     await writeFile(
-      join(irodori.userDataDir, 'library', 'originals', id, 'preview.jpg'),
+      join(irodori.userDataDir, 'folder-library-v1', 'cache', 'browsing', id, 'preview.jpg'),
       'Invalid JPEG',
     )
     await app.evaluate(async ({ session }) => session.defaultSession.clearCache())

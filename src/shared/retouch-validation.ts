@@ -220,7 +220,7 @@ export function validateRetouchStack(value: unknown): asserts value is RetouchRe
     )
       throw new Error('Invalid saved SDR texture identity.')
     if (repair.hdr !== undefined) validateHdrRetouchMapping(repair.hdr)
-    if (repair.colorMatch !== undefined) validateRetouchColorMatch(repair.colorMatch)
+    if (repair.colorMatch !== undefined) validateRetouchColorMatch(repair.colorMatch, repair.hdr)
     validateRetouchId(repair.id)
     validateRetouchId(repair.assetId)
     validateInstruction(repair.mode, repair.prompt)

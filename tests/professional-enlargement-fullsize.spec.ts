@@ -82,7 +82,7 @@ test('full uncropped real Sony RAW refuses 2x above its fixed pixel cap and publ
     // Keep renderer buffers out of the deliberate background export workload.
     await activateButton(page.getByRole('button', { name: 'Library', exact: true }))
     const source = (await page.evaluate(() => window.irodori.listPhotos())).photos.find(
-      (photo) => photo.id === originalSha256,
+      (photo) => photo.sourceSha256 === originalSha256,
     )!
     expect(source).toMatchObject({ filename: basename(fullsizeFixture.path), format: 'ARW' })
     const originals = await managedOriginalHashes(irodori.userDataDir, [source])
@@ -455,7 +455,7 @@ test('full uncropped reviewed Sony RAW publishes a frozen 1.25x HDR enlargement 
     expect(source).toMatchObject({
       filename: basename(fullsizeFixture.path),
       format: 'ARW',
-      id: fullsizeFixture.sha256,
+      sourceSha256: fullsizeFixture.sha256,
     })
     const originals = await managedOriginalHashes(irodori.userDataDir, [source]),
       initial = await page.evaluate((id) => window.irodori.getEditHistory(id), source.id)

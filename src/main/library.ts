@@ -1,3 +1,4 @@
+import { installPortableBindings } from './catalog/portable-edits'
 import { installRetouchSchema, RetouchAssets, type RetouchAsset } from './retouch/store'
 import { RetouchService } from './retouch/service'
 import { inspectConsoleRetouch } from './agent/retouch-inspection'
@@ -30,8 +31,24 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, type Stats } from 'node:fs'
 import { cp, lstat, mkdir, open, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { cpus, totalmem } from 'node:os'
-import { basename, extname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import {
+  FolderSources,
+  fileWitness,
+  folderAccess,
+  referencedPath,
+  type RegisteredFolder,
+} from './folder-sources'
+import {
+  PORTABLE_SETTINGS_FILE,
+  inspectPortableFolder,
+  newPortablePhotoId,
+  type PortableBinding,
+} from './portable-folder'
+import { createImportStaging, recoverImportStaging } from './import-staging'
+import { recoverImportPartial } from './import-partial'
+import { matchesImportName, publishImportFile } from './import-destination'
 import { LibraryAdmission } from './library-admission'
 import { closeServices } from './shutdown'
 import { snapshotAdjustments, srgbTransform } from '../shared/adjustments'
@@ -42,6 +59,7 @@ import {
   COLLECTION_CHUNK_SIZE,
   type BackgroundTask,
   type ForegroundActivity,
+  type FolderLocation,
   type ImportCandidate,
   type ImportReview,
   type ImportReviewChunk,
@@ -125,11 +143,7 @@ import {
 } from './camera-recognition'
 import type { CatalogCommand, CatalogOperation, CatalogOutput } from './catalog/contracts'
 import { CatalogMutations } from './catalog/domain'
-import {
-  CATALOG_VERSION,
-  migrateEditingHistory,
-  supportsEditingSettings,
-} from './catalog/editing-migration'
+import { CATALOG_VERSION, supportsEditingSettings } from './catalog/editing-migration'
 import { CatalogWriter, CatalogWriterFailure } from './catalog/writer'
 import { copyOriginal } from './copy-original'
 import { DeviceDirectoryVisibility } from './device-directory-visibility'
@@ -153,7 +167,7 @@ import {
   type PresetApplicationRequest,
 } from '../shared/presets'
 import { verifyExportEncoder } from './export/encoder'
-import { identity } from './export/files'
+import { identity, sameFile } from './export/files'
 import { ExportJobs } from './export/jobs'
 import { AgentPhotoPreviews } from './agent/photo-previews'
 import { MaskPreviews, type MaskPreviewOwner } from './agent/mask-previews'
@@ -191,8 +205,20 @@ import {
   type ImportSourceWitness,
 } from './import-source-records'
 import { MergeReviews } from './merge/reviews'
-import { durableJson, recoverMerges, syncDirectory, verifyMaster } from './merge/store'
-import { PhotoActionsStore, actionAvailability, originalMergeApplicable } from './photo-actions'
+import {
+  durableJson,
+  pendingMasterPath,
+  readPortableMaster,
+  recoverMerges,
+  syncDirectory,
+  verifyMaster,
+} from './merge/store'
+import {
+  PhotoActionsStore,
+  actionAvailability,
+  originalMergeApplicable,
+  sourceBlocker,
+} from './photo-actions'
 import { PreviewProcess } from './preview-process'
 import type {
   CaptureMetadataProcessor,
@@ -200,7 +226,6 @@ import type {
   PreviewProcessor,
 } from './preview-types'
 import { photoExtensions } from './processing/formats'
-import { RemovalStore } from './removal-store'
 import { ReviewThumbnails, type ReviewThumbnailState } from './review-thumbnails'
 import { StackStore } from './stacks'
 import { WorkScheduler } from './work-scheduler'
@@ -229,6 +254,7 @@ interface Candidate extends ImportCandidate {
 interface Session {
   id: string
   source: string
+  destination?: RegisteredFolder
   phase: ImportReview['phase']
   candidates: Candidate[]
   candidatesById: Map<string, Candidate>
@@ -305,6 +331,7 @@ export class PhotoLibrary {
   outputProofs!: OutputProofs
   exports!: ExportJobs
   private db!: DatabaseSync
+  private folderSources!: FolderSources
   private catalog?: CatalogWriter
   private stacks!: StackStore
   private browse!: BrowseStore
@@ -315,7 +342,6 @@ export class PhotoLibrary {
   private lensTail: Promise<unknown> = Promise.resolve()
   private metadataTail: Promise<unknown> = Promise.resolve()
   private captureTail: Promise<unknown> = Promise.resolve()
-  private removals!: RemovalStore
   private retainedUnsupportedMerges = new Map<string, string>()
   private session?: Session
   private closed = false
@@ -340,9 +366,7 @@ export class PhotoLibrary {
     private processor: PreviewProcessor,
     private emit: (event: LibraryEvent) => void,
     private transfer: typeof copyOriginal = copyOriginal,
-    private trash: (path: string) => Promise<void> = async () => {
-      throw new Error('System Trash is unavailable.')
-    },
+    private profileDirectory?: string,
     private metadataProcessor: Pick<PreviewProcess, 'inspect' | 'close'> = new PreviewProcess(),
     mergeWorkerPath?: string,
     private mergeBoundary?: (
@@ -378,16 +402,7 @@ export class PhotoLibrary {
       (id) => {
         if (this.closed) return
         const photo = this.find(id)
-        return photo
-          ? join(
-              root,
-              'originals',
-              id,
-              photo.assetKind === 'derived'
-                ? 'linear.f32'
-                : `original${extname(photo.filename).toLowerCase()}`,
-            )
-          : undefined
+        return photo ? this.sourcePath(photo) : undefined
       },
       fullPreviewProcessor,
       undefined,
@@ -455,12 +470,7 @@ export class PhotoLibrary {
         extname(photo.filename).toLowerCase() !== '.arw'
       )
         throw new Error('Merge requires original Sony RAW photographs.')
-      const path = join(
-        this.root,
-        'originals',
-        id,
-        `original${extname(photo.filename).toLowerCase()}`,
-      )
+      const path = this.sourcePath(photo)
       let metadata = (await this.processingOptions(id, signal)).metadata
       if (!metadata.capture) {
         const work = this.metadataTail.then(() => this.metadataProcessor.inspect(path, signal))
@@ -482,7 +492,7 @@ export class PhotoLibrary {
         !current ||
         current.assetKind === 'derived' ||
         current.filename !== input.source.photo.filename ||
-        !existsSync(input.path)
+        this.sourcePath(current) !== input.path
       )
         throw new Error('This photo is unavailable.')
     }
@@ -552,16 +562,11 @@ export class PhotoLibrary {
     const fresh =
       version.user_version === 0 &&
       !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get()
-    if (
-      !fresh &&
-      ![17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, CATALOG_VERSION].includes(
-        version.user_version,
-      )
-    )
+    if (!fresh && version.user_version !== CATALOG_VERSION)
       throw new Error(
         version.user_version > CATALOG_VERSION
           ? 'This library requires a newer version of Irodori.'
-          : 'This catalog format is unsupported. Its files were preserved; reimport originals into a fresh library.',
+          : 'This managed library belongs to an earlier version. Open a photo folder in the new library.',
       )
     if (
       fresh &&
@@ -613,6 +618,7 @@ export class PhotoLibrary {
     await mkdir(join(this.root, 'originals'), { recursive: true })
     // Fresh schema setup and current-history initialization precede runtime ownership.
     const bootstrap = new CatalogMutations(this.db)
+    this.folderSources = new FolderSources(this.db)
     this.stacks = new StackStore(this.db)
     this.browse = new BrowseStore(this.db)
     this.workspace = new WorkspaceStore(this.db, this.browse)
@@ -622,7 +628,7 @@ export class PhotoLibrary {
     try {
       if (fresh) {
         this.db.exec(
-          'CREATE TABLE photos (id TEXT PRIMARY KEY, imported_at TEXT NOT NULL, photo TEXT NOT NULL, processing_identity TEXT NOT NULL); CREATE TABLE removals (id TEXT PRIMARY KEY, staged TEXT NOT NULL); CREATE TABLE processing (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TRIGGER remove_processing AFTER DELETE ON photos BEGIN DELETE FROM processing WHERE id = old.id; END; CREATE TABLE edits (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TRIGGER remove_edits AFTER DELETE ON photos BEGIN DELETE FROM edits WHERE id = old.id; END; CREATE TABLE merge_publications (id TEXT PRIMARY KEY, manifest_sha256 TEXT NOT NULL); CREATE TABLE derived_assets (id TEXT PRIMARY KEY, manifest TEXT NOT NULL); CREATE TRIGGER remove_derived AFTER DELETE ON photos BEGIN DELETE FROM derived_assets WHERE id = old.id; END;',
+          'CREATE TABLE photos (id TEXT PRIMARY KEY, imported_at TEXT NOT NULL, photo TEXT NOT NULL, processing_identity TEXT NOT NULL); CREATE TABLE removals (id TEXT PRIMARY KEY, staged TEXT NOT NULL); CREATE TABLE processing (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TRIGGER remove_processing AFTER DELETE ON photos BEGIN DELETE FROM processing WHERE id = old.id; END; CREATE TABLE edits (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TRIGGER remove_edits AFTER DELETE ON photos BEGIN DELETE FROM edits WHERE id = old.id; END; CREATE TABLE merge_publications (id TEXT PRIMARY KEY, manifest_sha256 TEXT NOT NULL, destination TEXT NOT NULL, filename TEXT NOT NULL); CREATE TABLE derived_assets (id TEXT PRIMARY KEY, manifest TEXT NOT NULL); CREATE TRIGGER remove_derived AFTER DELETE ON photos BEGIN DELETE FROM derived_assets WHERE id = old.id; END;',
         )
         this.stacks.initialize()
         this.importSources.initialize()
@@ -631,10 +637,10 @@ export class PhotoLibrary {
         this.workspace.initialize()
         new ExportReadStore(this.db).initialize()
       } else {
-        if ([17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29].includes(version.user_version))
-          migrateEditingHistory(this.db)
         this.cameraRecognition.prepare()
       }
+      this.folderSources.initialize()
+      installPortableBindings(this.db)
       installRetouchSchema(this.db)
       new MaskContentStore(this.db).initialize()
       new EditApplicationReadStore(this.db).initialize()
@@ -686,12 +692,13 @@ export class PhotoLibrary {
       (photoIds) => this.flushEditorEdits({ kind: 'photos', photoIds }),
       () => this.changed(),
     )
+    await this.refreshSavedFolderEdits()
     await this.editTransfers.recover()
-    this.removals = new RemovalStore(this.root, this.db, this.trash, this.catalog)
-    await this.removals.recover()
-    const retained = await recoverMerges(this.root, this.db, (manifest) =>
-      this.commitMerge(manifest),
-    )
+
+    const retained = await recoverMerges(this.db, async (manifest, directory) => {
+      await this.registerPortableMaster(directory, manifest)
+      await this.write({ operation: 'merge.finish', payload: { id: manifest.photo.id } })
+    })
     this.retainedUnsupportedMerges = new Map(
       retained.map((entry) => [entry.id, entry.manifestSha256]),
     )
@@ -701,7 +708,7 @@ export class PhotoLibrary {
         snapshot: {
           id,
           kind: 'merge',
-          title: 'Merged photo unsupported',
+          title: 'Merged photo needs attention',
           status: 'failed',
           phase: 'Publication retained',
           detail: entry.filename,
@@ -893,22 +900,565 @@ export class PhotoLibrary {
     // Only application-owned, unpublished files are recovered here.
     await rm(join(this.root, 'staging'), { recursive: true, force: true })
     await mkdir(join(this.root, 'staging'), { recursive: true })
-    for (const entry of await readdir(join(this.root, 'originals'), { withFileTypes: true })) {
-      if (
-        entry.isDirectory() &&
-        hashPattern.test(entry.name) &&
-        !this.find(entry.name) &&
-        !this.retainedUnsupportedMerges.has(entry.name)
-      ) {
-        await rm(join(this.root, 'originals', entry.name), { recursive: true, force: true })
-      }
-    }
+    await recoverImportStaging(this.root)
     await this.fullPreviews.open()
   }
 
   private write<K extends CatalogOperation>(command: CatalogCommand<K>): Promise<CatalogOutput<K>> {
     if (!this.catalog) return Promise.reject(new Error('Catalog writer is not open.'))
     return this.catalog.command(command)
+  }
+
+  /** A second profile may have edited this folder while this application was closed. */
+  private async refreshSavedFolderEdits(): Promise<void> {
+    const observed = this.db.prepare(
+      'SELECT generation,revision_token,read_only FROM portable_bindings WHERE local_id=?',
+    )
+    for (const folder of this.folderSources.folders()) {
+      if (!folder.portableId) continue
+      let file: ReturnType<typeof inspectPortableFolder>
+      try {
+        file = inspectPortableFolder(folder.directory, false, undefined, true)
+      } catch {
+        file = null
+      }
+      const matches = file?.folderId === folder.portableId
+      const entries = new Map(
+        (matches ? file!.photos : []).map((record) => [record.photoId, record]),
+      )
+      for (const entry of this.folderSources.entries(folder.id)) {
+        const photo = this.find(entry.photoId)
+        if (!photo) continue
+        let status = this.folderSources.status(entry)
+        const saved = entries.get(entry.portablePhotoId),
+          local = observed.get(entry.photoId)
+        if (
+          status !== 'offline' &&
+          (!matches ||
+            (local?.generation && !saved) ||
+            (saved && (saved.filename !== entry.filename || saved.sourceHash !== entry.sourceHash)))
+        )
+          status = 'changed'
+        if (
+          (status === 'online' || status === 'read-only') &&
+          saved &&
+          file &&
+          (!local ||
+            saved.revisionToken !== local.revision_token ||
+            file.readOnly !== Boolean(local.read_only))
+        ) {
+          try {
+            await this.write({
+              operation: 'portable.bind',
+              payload: {
+                localPhotoId: entry.photoId,
+                binding: {
+                  directory: folder.directory,
+                  folderId: folder.portableId,
+                  photoId: saved.photoId,
+                  filename: saved.filename,
+                  sourceHash: saved.sourceHash,
+                },
+                readOnly: file.readOnly,
+              },
+            })
+          } catch (error) {
+            if (error instanceof CatalogWriterFailure) throw error
+            status = 'changed'
+          }
+        }
+        if (status !== photo.sourceStatus)
+          await this.write({
+            operation: 'folder.status',
+            payload: { photoId: entry.photoId, status },
+          })
+      }
+    }
+  }
+
+  private async ensureFolder(directory: string, reconnect = false): Promise<RegisteredFolder> {
+    const path = await realpath(directory)
+    if (!(await lstat(path)).isDirectory()) throw new Error('Choose a photo folder.')
+    if (this.privateFolder(path))
+      throw new Error('Choose a folder outside the application library.')
+    const registrations = this.folderSources.folders()
+    let existing = registrations.find((folder) => folder.directory === path)
+    const access = folderAccess(path)
+    if (access === 'offline') throw new Error('The photo folder is unavailable.')
+    const contents = inspectPortableFolder(
+      path,
+      access === 'online' &&
+        (!existing?.portableId || existsSync(join(path, PORTABLE_SETTINGS_FILE))),
+      null,
+    )
+    if (reconnect && !existing && contents) {
+      const matches = registrations.filter((folder) => folder.portableId === contents.folderId)
+      if (matches.length === 1 && !existsSync(join(matches[0].directory, PORTABLE_SETTINGS_FILE))) {
+        await this.locateFolder(matches[0].id, path)
+        existing = { ...matches[0], directory: path }
+      }
+    }
+    if (existing?.portableId && contents?.folderId !== existing.portableId)
+      throw new Error(
+        'The folder settings do not match this registration. Locate the original folder.',
+      )
+    const folder = {
+      id: existing?.id ?? newPortablePhotoId(),
+      directory: path,
+      portableId: contents?.folderId ?? '',
+      readOnly: access === 'read-only' || !contents || contents.readOnly,
+    }
+    if (!existing || folder.portableId !== existing.portableId)
+      await this.write({ operation: 'folder.register', payload: folder })
+    return folder
+  }
+  private privateFolder(path: string): boolean {
+    return [this.root, join(dirname(this.root), 'library'), this.profileDirectory].some(
+      (root) => root && (path === root || path.startsWith(root + sep)),
+    )
+  }
+  private sourcePath(photo: Photo): string {
+    const source = this.folderSources.get(photo.id)
+    if (!source) throw new Error('This photograph has no folder registration.')
+    const status = this.folderSources.status(source)
+    if (status === 'offline')
+      throw new Error('The source photograph is offline. Reconnect its folder.')
+    if (
+      source.portableFolderId &&
+      inspectPortableFolder(source.directory, false, null)?.folderId !== source.portableFolderId
+    )
+      throw new Error('This folder identity changed. Locate the original folder.')
+    if (status === 'changed')
+      throw new Error('The source photograph changed. Refresh its folder before using it.')
+    return referencedPath(source)
+  }
+
+  private async folderRegistration(
+    photo: Photo,
+    folder: RegisteredFolder,
+    sourceHash: string,
+    portablePhotoId: string,
+    sourceBinding?: PortableBinding,
+  ) {
+    const source = {
+      photoId: photo.id,
+      folderId: folder.id,
+      portablePhotoId,
+      filename: photo.filename,
+      sourceHash,
+      derived: photo.assetKind === 'derived',
+    }
+    const path = referencedPath({ ...source, directory: folder.directory })
+    if ((await realpath(path)) !== path)
+      throw new Error('The photo path changed before publication.')
+    return {
+      folderSource: { ...source, witness: fileWitness(await lstat(path)) },
+      portable: {
+        localPhotoId: photo.id,
+        binding: {
+          directory: folder.directory,
+          folderId: folder.portableId,
+          filename: photo.filename,
+          photoId: portablePhotoId,
+          sourceHash,
+        },
+        source: sourceBinding,
+        readOnly: folder.readOnly,
+      },
+    }
+  }
+
+  private async registerFolderPhoto(
+    photo: Photo,
+    folder: RegisteredFolder,
+    sourceHash: string,
+    portablePhotoId: string,
+    sourceBinding?: PortableBinding,
+  ) {
+    const payload = await this.folderRegistration(
+      photo,
+      folder,
+      sourceHash,
+      portablePhotoId,
+      sourceBinding,
+    )
+    await this.write({ operation: 'folder.bind', payload })
+  }
+
+  listFolders(): FolderLocation[] {
+    return this.folderSources.folders().map((f) => ({
+      id: f.id,
+      name: basename(f.directory) || f.directory,
+      path: f.directory,
+      availability: folderAccess(f.directory),
+    }))
+  }
+  folderPhotoIds(folderId: string): string[] {
+    return this.folderSources.entries(folderId).map((e) => e.photoId)
+  }
+  private observedFolders = new Map<string, string>()
+  private folderRefresh?: Promise<void>
+  async refreshFolders(availabilityOnly = false): Promise<void> {
+    if (this.folderRefresh) await this.folderRefresh
+    return this.admission.run(async () => {
+      const work = this.refreshFolderSources(availabilityOnly)
+      this.folderRefresh = work
+      try {
+        await work
+      } finally {
+        if (this.folderRefresh === work) this.folderRefresh = undefined
+      }
+    })
+  }
+  private async refreshFolderSources(availabilityOnly: boolean) {
+    if (!availabilityOnly) await recoverImportStaging(this.root, this.session?.id)
+    let changed = false
+    for (const folder of this.folderSources.folders()) {
+      const availability = folderAccess(folder.directory)
+      const dir = await lstat(folder.directory).catch(() => undefined)
+      const signature = JSON.stringify([availability, dir?.dev, dir?.ino])
+      if (availabilityOnly && signature === this.observedFolders.get(folder.id)) continue
+      this.observedFolders.set(folder.id, signature)
+      let matchingFolder = true
+      if (availability !== 'offline' && folder.portableId) {
+        try {
+          matchingFolder =
+            inspectPortableFolder(folder.directory, false, null)?.folderId === folder.portableId
+        } catch {
+          matchingFolder = false
+        }
+      }
+      for (const source of this.folderSources.entries(folder.id)) {
+        const photo = this.find(source.photoId)
+        if (!photo) continue
+        let status = matchingFolder ? this.folderSources.status(source) : ('changed' as const)
+        if (matchingFolder && status === 'changed') {
+          const path = referencedPath(source)
+          if ((await realpath(path).catch(() => undefined)) === path) {
+            const before = await lstat(path).catch(() => undefined)
+            if (
+              before?.isFile() &&
+              (await this.hashSource(path, new AbortController().signal).catch(() => undefined)) ===
+                source.sourceHash
+            ) {
+              await this.write({
+                operation: 'folder.source',
+                payload: { ...source, witness: fileWitness(before) },
+              })
+              status = this.folderSources.status({ ...source, witness: fileWitness(before) })
+            }
+          }
+        }
+        if (status === 'online' && photo.sourceStatus === 'read-only') {
+          const writable = await this.ensureFolder(folder.directory)
+          const portable = inspectPortableFolder(folder.directory, false, source.filename)
+            ?.photos[0]
+          if (portable && portable.sourceHash !== source.sourceHash) status = 'changed'
+          else
+            await this.registerFolderPhoto(
+              photo,
+              writable,
+              source.sourceHash,
+              portable?.photoId ?? source.portablePhotoId,
+            )
+        }
+        if (status === photo.sourceStatus) continue
+        await this.write({ operation: 'folder.status', payload: { photoId: photo.id, status } })
+        changed = true
+      }
+    }
+    if (changed) this.changed(undefined, true)
+  }
+  async locateFolder(id: string, directory: string): Promise<void> {
+    return this.admission.run(async () => {
+      const folder = this.folderSources.folders().find((f) => f.id === id)
+      if (!folder) throw new Error('Unknown folder.')
+      const path = await realpath(directory)
+      if (this.privateFolder(path))
+        throw new Error('Choose a folder outside the application library.')
+      const contents = inspectPortableFolder(path, false, null)
+      if (!contents || contents.folderId !== folder.portableId)
+        throw new Error('The selected folder does not contain the matching Irodori settings.')
+      const existing = this.folderSources.folders().find((f) => f.directory === path)
+      if (existing && existing.id !== id) throw new Error('This folder is already open separately.')
+      const target = { ...folder, directory: path, readOnly: contents.readOnly }
+      const rows: import('./catalog/contracts').CatalogOperations['folder.locate']['input']['rows'] =
+        []
+      for (const entry of this.folderSources.entries(id)) {
+        const photo = this.find(entry.photoId)!
+        const source = referencedPath({ ...entry, directory: path })
+        const info = await lstat(source).catch(() => undefined)
+        if (!info) {
+          rows.push({ photoId: photo.id, status: 'offline' })
+          continue
+        }
+        if (
+          !info.isFile() ||
+          (await realpath(source)) !== source ||
+          (await this.hashSource(source, new AbortController().signal)) !== entry.sourceHash
+        ) {
+          rows.push({ photoId: photo.id, status: 'changed' })
+          continue
+        }
+        const registration = await this.folderRegistration(
+          photo,
+          target,
+          entry.sourceHash,
+          entry.portablePhotoId,
+        )
+        if (fileWitness(info) !== registration.folderSource.witness)
+          throw new Error('A photograph changed during relocation.')
+        rows.push({
+          photoId: photo.id,
+          status: target.readOnly ? 'read-only' : 'online',
+          registration,
+        })
+      }
+      await this.write({
+        operation: 'folder.locate',
+        payload: { folder: target, previousDirectory: folder.directory, rows },
+      })
+      this.changed(undefined, true)
+    })
+  }
+  async setImportDestination(id: string, directory: string): Promise<void> {
+    const session = this.getSession(id)
+    if (!['review', 'scanning'].includes(session.phase) || session.accepting)
+      throw new Error('Import review is no longer selectable.')
+    const path = await realpath(directory)
+    if (session.device?.source.roots.some((root) => pathWithin(root.path, path)))
+      throw new Error('Choose an import destination outside the source device.')
+    const folder = await this.ensureFolder(path)
+    if (folder.readOnly) throw new Error('The import destination is read-only.')
+    if (
+      session !== this.session ||
+      session.accepting ||
+      !['review', 'scanning'].includes(session.phase)
+    )
+      throw new Error('Import review has changed.')
+    session.destination = folder
+    if (session.device) this.startVerification(session, true)
+    this.changed(session)
+  }
+  private knownDestination(folderId: string, filename: string, hash: string) {
+    return this.folderSources
+      .byHash(folderId, hash)
+      .find(
+        (e) =>
+          matchesImportName(filename, e.filename) &&
+          ['online', 'read-only'].includes(this.folderSources.status(e)),
+      )
+  }
+
+  async openPaths(paths: string[], recursive = false): Promise<void> {
+    this.admission.assertTask()
+    if (this.hasActiveTask(false))
+      throw new Error('Finish or cancel the current library operation first.')
+    const abort = new AbortController()
+    const signal = abort.signal
+    const task = {
+      snapshot: {
+        id: randomUUID(),
+        kind: 'open',
+        title: 'Opening photographs',
+        status: 'running',
+        errorCount: 0,
+      } as BackgroundTask,
+      abort,
+      errors: [] as TaskErrorPage['errors'],
+      work: Promise.resolve(),
+    }
+    this.tasks.set(task.snapshot.id, task)
+    this.changed()
+    task.work = this.admission
+      .run(async () => {
+        let opened = 0
+        const visited = new Set<string>()
+
+        const visit = async (path: string, explicit: boolean): Promise<void> => {
+          signal.throwIfAborted()
+          if (visited.has(path) || this.privateFolder(path)) return
+          visited.add(path)
+          const info = await lstat(path)
+          if (info.isSymbolicLink()) return
+          if (info.isDirectory()) {
+            if (path.endsWith('.irodori')) {
+              await this.openPortableMaster(path)
+              opened++
+              return
+            }
+            if (!explicit && !recursive) return
+            for (const entry of await readdir(path, { withFileTypes: true })) {
+              if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue
+              const child = join(path, entry.name)
+              try {
+                await visit(child, false)
+              } catch (error) {
+                signal.throwIfAborted()
+                task.errors.push({ filename: entry.name, message: errorMessage(error) })
+                task.snapshot.errorCount = task.errors.length
+              }
+            }
+            return
+          }
+          if (!info.isFile() || !extensions.has(extname(path).toLowerCase())) return
+          task.snapshot.detail = `${opened} opened · ${basename(path)}`
+          this.changed()
+          const directory = await realpath(dirname(path))
+          const f = await this.ensureFolder(directory, true)
+          const sourcePath = join(directory, basename(path))
+          const before = fileWitness(await lstat(sourcePath))
+          const hash = await this.hashSource(sourcePath, signal)
+          if (before !== fileWitness(await lstat(sourcePath)))
+            throw new Error('Photo changed during opening.')
+          const existing = this.folderSources.byName(f.id, basename(path))
+          if (existing && existing.sourceHash !== hash)
+            throw new Error('Original bytes differ from the registered photograph.')
+          const known = inspectPortableFolder(directory, false, basename(path))?.photos.find(
+            (item) => item.filename === basename(path),
+          )
+          if (known && known.sourceHash !== hash)
+            throw new Error('Original bytes differ from the photograph in the folder settings.')
+          if (existing) {
+            const photo = this.find(existing.photoId)!
+            await this.registerFolderPhoto(photo, f, hash, existing.portablePhotoId)
+            opened++
+            return
+          }
+          const cache = join(this.root, 'staging', `open-${randomUUID()}`)
+          await mkdir(cache, { recursive: true })
+          try {
+            const preview = await this.processor.process(sourcePath, cache, signal)
+            signal.throwIfAborted()
+            if (
+              before !== fileWitness(await lstat(sourcePath)) ||
+              (await realpath(sourcePath)) !== sourcePath
+            )
+              throw new Error('Photo changed during opening.')
+            await this.publishFolderOriginal(f, sourcePath, hash, cache, preview, signal)
+            opened++
+          } finally {
+            await rm(cache, { recursive: true, force: true })
+          }
+        }
+        for (const path of paths) {
+          if (this.privateFolder(await realpath(path)))
+            throw new Error('Choose a folder outside the application library.')
+          await visit(resolve(path), true)
+        }
+        await this.refreshFolders()
+        this.changed(undefined, true)
+        if (task.errors.length)
+          throw new Error(
+            task.errors
+              .slice(0, 8)
+              .map((e) => e.filename + ': ' + e.message)
+              .join('\n'),
+          )
+        task.snapshot.title = `Opened ${opened} photograph${opened === 1 ? '' : 's'}`
+        task.snapshot.status = 'completed'
+      })
+      .catch((error) => {
+        task.snapshot.status = signal.aborted ? 'cancelled' : 'failed'
+        task.snapshot.title = signal.aborted ? 'Opening cancelled' : 'Opening finished with errors'
+        if (!signal.aborted) {
+          if (!task.errors.length)
+            task.errors.push({ filename: 'Open', message: errorMessage(error) })
+          task.snapshot.errorCount = task.errors.length
+          throw error
+        }
+      })
+      .finally(() => {
+        task.snapshot.finishedAt = Date.now()
+        task.snapshot.detail = undefined
+        this.changed(undefined, true)
+      })
+    return task.work
+  }
+
+  private async publishFolderOriginal(
+    folder: RegisteredFolder,
+    path: string,
+    hash: string,
+    cache: string,
+    preview: import('./preview-types').PreviewResult,
+    signal: AbortSignal,
+    sourceBinding?: PortableBinding,
+    importFilename?: string,
+  ): Promise<Photo> {
+    const filename = basename(path)
+    const existing = this.folderSources.byName(folder.id, filename)
+    if (existing) {
+      if (existing.sourceHash !== hash) throw new Error('The registered photograph has changed.')
+      return this.find(existing.photoId)!
+    }
+    const known = inspectPortableFolder(folder.directory, false, filename)?.photos.find(
+      (p) => p.filename === filename,
+    )
+    if (known && known.sourceHash !== hash)
+      throw new Error('This filename has saved edits for different original bytes.')
+    const id = newPortablePhotoId()
+    const info = await lstat(path)
+    const processing = preview.processing ?? (await this.metadataProcessor.inspect(path, signal))
+    const photo: Photo = {
+      ...preview.metadata,
+      id,
+      folderId: folder.id,
+      sourceSha256: hash,
+      ...(importFilename ? { importFilename } : {}),
+      sourceStatus: folder.readOnly ? 'read-only' : 'online',
+      filename,
+      format: extname(filename).slice(1).toUpperCase(),
+      bytes: info.size,
+      importedAt: new Date().toISOString(),
+      thumbnailUrl: `irodori-photo://library/${id}/thumb`,
+      previewUrl: `irodori-photo://library/${id}/preview`,
+      previewSource: preview.source,
+    }
+    const previews = join(this.root, 'cache', 'browsing', id)
+    await mkdir(previews, { recursive: true })
+    for (const name of ['thumb.jpg', 'preview.jpg'])
+      if (existsSync(join(cache, name))) await cp(join(cache, name), join(previews, name))
+    const portablePhotoId = known?.photoId ?? newPortablePhotoId()
+    const folderSource = {
+      photoId: id,
+      folderId: folder.id,
+      portablePhotoId,
+      filename,
+      sourceHash: hash,
+      witness: fileWitness(info),
+      derived: false,
+    }
+    if (fileWitness(await lstat(path)) !== folderSource.witness || (await realpath(path)) !== path)
+      throw new Error('Original changed before registration.')
+    await this.write({
+      operation: 'original.publish',
+      payload: {
+        photo,
+        folderSource,
+        portable: {
+          localPhotoId: id,
+          binding: {
+            directory: folder.directory,
+            folderId: folder.portableId,
+            photoId: portablePhotoId,
+            filename,
+            sourceHash: hash,
+          },
+          readOnly: folder.readOnly,
+          source: known ? undefined : sourceBinding,
+        },
+        processingIdentity:
+          processing.hdrEligible || processing.hdrJpeg?.state === 'supported'
+            ? 'hdr-v1'
+            : 'display-referred-v1',
+        metadata: processing,
+        capture: preview.captureMetadata,
+        createdAt: photo.importedAt,
+      },
+    })
+    this.changed(undefined, true)
+    return photo
   }
 
   private find(id: string): Photo | undefined {
@@ -932,9 +1482,10 @@ export class PhotoLibrary {
       : this.readEdits(id)
     return {
       ...data,
+      sourceSha256: this.folderSources.get(id)?.sourceHash ?? id,
       workingAsset: data.metadata.mergeMaster
         ? {
-            path: join(this.root, 'originals', id, 'linear.f32'),
+            path: this.sourcePath(this.find(id)!),
             width: data.metadata.mergeMaster.asset.width,
             height: data.metadata.mergeMaster.asset.height,
             byteLength: data.metadata.mergeMaster.asset.byteLength,
@@ -987,17 +1538,9 @@ export class PhotoLibrary {
       : current
     const photo = this.find(id)
     if (!photo) throw new Error('This photograph is unavailable.')
-    const path = join(
-      this.root,
-      'originals',
-      id,
-      photo.assetKind === 'derived'
-        ? 'linear.f32'
-        : `original${extname(photo.filename).toLowerCase()}`,
-    )
+    const path = this.sourcePath(photo)
     const info = await lstat(path)
-    if (!info.isFile() || info.isSymbolicLink())
-      throw new Error('The managed source is unavailable.')
+    if (!info.isFile() || info.isSymbolicLink()) throw new Error('The photo source is unavailable.')
     return {
       photo,
       path,
@@ -1049,12 +1592,7 @@ export class PhotoLibrary {
       if (cached) return this.prepareProcessingAssets(id, cached, signal)
       const photo = this.find(id)
       if (!photo || this.closed) throw new Error('This photo is unavailable.')
-      const path = join(
-        this.root,
-        'originals',
-        id,
-        `original${extname(photo.filename).toLowerCase()}`,
-      )
+      const path = this.sourcePath(photo)
       const metadata = await this.metadataProcessor.inspect(path, signal)
       signal.throwIfAborted()
       if (this.closed || !this.find(id)) throw new Error('This photo is unavailable.')
@@ -2037,8 +2575,8 @@ export class PhotoLibrary {
   getCollectionPolicy() {
     return this.collectionResources
   }
-  getGallerySummary(selectedIds: string[] = []) {
-    return this.stacks.gallerySummary(selectedIds)
+  getGallerySummary(selectedIds: string[] = [], folderId?: string) {
+    return this.stacks.gallerySummary(selectedIds, undefined, folderId)
   }
   getGalleryChunk(offset: number, revision: GalleryRevision) {
     return this.stacks.galleryChunk(offset, revision)
@@ -2067,11 +2605,12 @@ export class PhotoLibrary {
       this.libraryOperationReason('foreground', true) ??
       foreground ??
       (this.exports?.leased(ids)
-        ? 'Finish or cancel the export before deleting its source photographs.'
+        ? 'Finish or cancel the export before removing its source photographs.'
         : this.merges.leased(ids)
-          ? 'Close the merge review or cancel its task before deleting source photographs.'
+          ? 'Close the merge review or cancel its task before removing source photographs.'
           : undefined)
     const { photo, selection, group } = context
+    const focused = photo ? [photo] : []
     const selected = selection.map((p) => p.id)
     const groupIds = group?.photos.map((p) => p.id) ?? []
     const canPaste = !!this.getEditClipboard()
@@ -2082,21 +2621,42 @@ export class PhotoLibrary {
         : undefined)
     context.availability = {
       'photo-copy-edits': actionAvailability(!!photo, recovery),
-      'photo-paste-edits': actionAvailability(!!photo && canPaste, pasteBlocker),
-      'selection-paste-edits': actionAvailability(selection.length > 0 && canPaste, pasteBlocker),
-      'photo-export': actionAvailability(!!photo, recovery),
-      'selection-export': actionAvailability(selection.length > 0, recovery),
+      'photo-paste-edits': actionAvailability(
+        !!photo && canPaste,
+        pasteBlocker ?? sourceBlocker(focused, true),
+      ),
+      'selection-paste-edits': actionAvailability(
+        selection.length > 0 && canPaste,
+        pasteBlocker ?? sourceBlocker(selection, true),
+      ),
+      'photo-export': actionAvailability(!!photo, recovery ?? sourceBlocker(focused)),
+      'selection-export': actionAvailability(
+        selection.length > 0,
+        recovery ?? sourceBlocker(selection),
+      ),
       'photo-cover': actionAvailability(!!group && photo?.id !== group.stack.coverId, organization),
       'photo-remove': actionAvailability(!!group, organization),
-      'selection-hdr': actionAvailability(originalMergeApplicable(selection), merge),
-      'selection-noise': actionAvailability(originalMergeApplicable(selection), merge),
+      'selection-hdr': actionAvailability(
+        originalMergeApplicable(selection),
+        merge ?? sourceBlocker(selection),
+      ),
+      'selection-noise': actionAvailability(
+        originalMergeApplicable(selection),
+        merge ?? sourceBlocker(selection),
+      ),
       'selection-group': actionAvailability(
         selection.length >= 2 && selection.every((p) => !p.groupId),
         organization,
       ),
       'group-select': actionAvailability(!!group && !context.equivalent.groupSelection),
-      'group-hdr': actionAvailability(originalMergeApplicable(group?.originals ?? []), merge),
-      'group-noise': actionAvailability(originalMergeApplicable(group?.originals ?? []), merge),
+      'group-hdr': actionAvailability(
+        originalMergeApplicable(group?.originals ?? []),
+        merge ?? sourceBlocker(group?.originals ?? []),
+      ),
+      'group-noise': actionAvailability(
+        originalMergeApplicable(group?.originals ?? []),
+        merge ?? sourceBlocker(group?.originals ?? []),
+      ),
       'group-ungroup': actionAvailability(!!group, organization),
       'library-scan': actionAvailability(context.originalArwCount >= 2, organization),
       'photo-trash': actionAvailability(!!photo, trash(photo ? [photo.id] : [])),
@@ -2133,14 +2693,19 @@ export class PhotoLibrary {
   listGallery(offset = 0, selectedIds: string[] = []) {
     return this.stacks.gallery(offset, selectedIds)
   }
-  locateGalleryPhoto(id: string, direction: -1 | 0 | 1 = 0, revision?: GalleryRevision) {
+  locateGalleryPhoto(
+    id: string,
+    direction: -1 | 0 | 1 = 0,
+    revision?: GalleryRevision,
+    folderId = revision?.folderId,
+  ) {
     if (typeof id !== 'string' || !hashPattern.test(id) || ![-1, 0, 1].includes(direction))
       throw new Error('Invalid photo navigation.')
     if (!this.find(id)) return null
-    return this.stacks.locate(id, direction, revision)
+    return this.stacks.locate(id, direction, revision, folderId)
   }
-  getGalleryRange(from: string, to: string) {
-    return this.stacks.range(from, to)
+  getGalleryRange(from: string, to: string, folderId?: string) {
+    return this.stacks.range(from, to, folderId)
   }
   private mutateStack<T>(work: () => Promise<T>): Promise<T> {
     this.admission.assertTask()
@@ -2233,12 +2798,7 @@ export class PhotoLibrary {
           this.changed()
           try {
             if (this.stacks.capture(photo.id)?.version !== CAPTURE_METADATA_VERSION) {
-              const path = join(
-                this.root,
-                'originals',
-                photo.id,
-                `original${extname(photo.filename).toLowerCase()}`,
-              )
+              const path = this.sourcePath(photo)
               const metadata = await this.inspectCapture(path, task.abort.signal)
               task.abort.signal.throwIfAborted()
               await this.write({
@@ -2297,10 +2857,10 @@ export class PhotoLibrary {
     if (reason) throw new Error(reason)
     this.assertRecovered(true)
     if (this.exports?.leased(ids))
-      throw new Error('Finish or cancel the export before deleting its source photographs.')
+      throw new Error('Finish or cancel the export before removing its source photographs.')
     if (this.merges.leased(ids))
       throw new Error(
-        'Close the merge review or cancel its task before deleting source photographs.',
+        'Close the merge review or cancel its task before removing source photographs.',
       )
     const photos = [...new Set(ids)]
       .map((id) => this.find(id))
@@ -2311,10 +2871,10 @@ export class PhotoLibrary {
       snapshot: {
         id,
         kind: 'delete',
-        title: 'Moving photos to Trash',
+        title: 'Removing photos from Library',
         status: 'running',
         progress: { completed: 0, total: photos.length, unit: 'items' },
-        items: { completed: 0, total: photos.length, label: 'photos moved to Trash' },
+        items: { completed: 0, total: photos.length, label: 'photos removed from Library' },
         errorCount: 0,
       } as BackgroundTask,
       errors: [] as TaskErrorPage['errors'],
@@ -2354,10 +2914,10 @@ export class PhotoLibrary {
                     this.assertRecovered()
                     if (this.exports?.leased([photo.id]))
                       throw new Error(
-                        'Finish or cancel the export before deleting its source photographs.',
+                        'Finish or cancel the export before removing its source photographs.',
                       )
                     if (this.merges.leased([photo.id]))
-                      throw new Error('Close the merge review before deleting source photographs.')
+                      throw new Error('Close the merge review before removing source photographs.')
                     if (!this.find(photo.id)) return
                     const stack = this.getPhotoStack(photo.id)
                     const cover = stack?.coverId
@@ -2369,8 +2929,11 @@ export class PhotoLibrary {
                     let replacementId = cover && cover !== photo.id ? cover : neighbor?.photo.id
                     await this.fullPreviews.beginRemoval(photo.id)
                     try {
-                      await this.removals.remove(photo.id)
-                      for (const hashes of this.importSuppression.values()) hashes.add(photo.id)
+                      const source = this.folderSources.get(photo.id)
+                      await this.write({ operation: 'removal.finish', payload: { id: photo.id } })
+                      if (source)
+                        for (const hashes of this.importSuppression.values())
+                          hashes.add(JSON.stringify([source.filename, source.sourceHash]))
                       // A surviving promoted cover occupies the deleted cover's gallery position.
                       replacementId =
                         this.listStacks().stacks.find((s) => s.id === stack?.id)?.coverId ??
@@ -2400,10 +2963,10 @@ export class PhotoLibrary {
                   ? 'failed'
                   : 'completed'
               task.snapshot.title = task.abort.signal.aborted
-                ? 'Deletion cancelled'
+                ? 'Removal cancelled'
                 : task.errors.length
-                  ? 'Deletion finished with errors'
-                  : 'Moved to Trash'
+                  ? 'Removal finished with errors'
+                  : 'Removed from Library'
               task.snapshot.errorCount = task.errors.length
               task.snapshot.detail = undefined
               task.snapshot.finishedAt = Date.now()
@@ -2418,7 +2981,7 @@ export class PhotoLibrary {
           task.errors.push({ filename: 'Library', message: errorMessage(error) })
         if (!task.snapshot.finishedAt) {
           task.snapshot.status = task.abort.signal.aborted ? 'cancelled' : 'failed'
-          task.snapshot.title = task.abort.signal.aborted ? 'Deletion cancelled' : 'Deletion failed'
+          task.snapshot.title = task.abort.signal.aborted ? 'Removal cancelled' : 'Removal failed'
           task.snapshot.errorCount = task.errors.length
           task.snapshot.finishedAt = Date.now()
           this.changed()
@@ -2430,7 +2993,10 @@ export class PhotoLibrary {
           this.objectSelections.endRemoval(photo.id)
           this.retouch?.endRemoval(photo.id)
           if (!this.find(photo.id))
-            await this.retouchAssets.removePhoto(photo.id).catch(() => undefined)
+            await Promise.all([
+              this.retouchAssets.removePhoto(photo.id),
+              rm(join(this.root, 'cache', 'browsing', photo.id), { recursive: true, force: true }),
+            ]).catch(() => undefined)
           this.maskPreviews.endRemoval(photo.id)
           this.photoDiagnostics.endRemoval(photo.id)
           this.maskEdges.endRemoval(photo.id)
@@ -2493,13 +3059,15 @@ export class PhotoLibrary {
     if (!['running', 'cancelling'].includes(task.snapshot.status)) return
     task.snapshot.status = 'cancelling'
     task.snapshot.title =
-      task.snapshot.kind === 'delete'
-        ? 'Cancelling deletion…'
-        : task.snapshot.kind === 'merge'
-          ? 'Cancelling merge…'
-          : task.snapshot.kind === 'capture-grouping'
-            ? 'Cancelling capture grouping…'
-            : 'Cancelling import…'
+      task.snapshot.kind === 'open'
+        ? 'Cancelling opening…'
+        : task.snapshot.kind === 'delete'
+          ? 'Cancelling removal…'
+          : task.snapshot.kind === 'merge'
+            ? 'Cancelling merge…'
+            : task.snapshot.kind === 'capture-grouping'
+              ? 'Cancelling capture grouping…'
+              : 'Cancelling import…'
     this.changed()
     if (task.abort) {
       task.abort.abort()
@@ -2972,17 +3540,15 @@ export class PhotoLibrary {
   private liveCameraOriginal(id: string): Photo | undefined {
     if (!this.cameraRecognition.live(id)) return
     const photo = this.find(id)
-    return photo &&
-      existsSync(
-        join(this.root, 'originals', id, `original${extname(photo.filename).toLowerCase()}`),
-      )
-      ? photo
-      : undefined
+    const folder = this.session?.destination
+    const source = this.folderSources.get(id)
+    if (!photo || !source || source.folderId !== folder?.id) return
+    return ['online', 'read-only'].includes(this.folderSources.status(source)) ? photo : undefined
   }
 
   private async recognize(s: Session, c: Candidate, signal: AbortSignal): Promise<void> {
     const witness = c.sourceWitness
-    if (!witness || c.status === 'error' || c.recognitionRejected) return
+    if (!s.destination || !witness || c.status === 'error' || c.recognitionRejected) return
     const binding = c.cameraKey && this.cameraRecognition.binding(c.cameraKey)
     // A changed observation must go through the ordinary copy/hash path, even if samples agree.
     if (binding && !cameraMetadataMatches(binding, witness)) return
@@ -3002,7 +3568,7 @@ export class PhotoLibrary {
         : undefined
     const pool =
       s.verificationMode === 'camera-fast'
-        ? this.cameraRecognition.candidates(c.filename, c.bytes)
+        ? this.cameraRecognition.candidates(c.filename, c.bytes, s.destination.id)
         : []
     if (!boundId && !legacy && !pool.length) return
     s.checkingPrevious = c.filename
@@ -3013,14 +3579,15 @@ export class PhotoLibrary {
       const hash = await this.hashPreviousSource(s, c, signal)
       await this.validateSource(s, c)
       signal.throwIfAborted()
-      if (this.liveCameraOriginal(hash)) {
+      const match = s.destination && this.knownDestination(s.destination.id, c.filename, hash)
+      if (match && this.liveCameraOriginal(match.photoId)) {
         c.verifiedHash = hash
         if (c.cameraKey)
           await this.write({
             operation: 'camera.record',
-            payload: { key: c.cameraKey, witness, photoId: hash, proof: 'full' },
+            payload: { key: c.cameraKey, witness, photoId: match.photoId, proof: 'full' },
           })
-        this.markRecognized(s, c, hash)
+        this.markRecognized(s, c, match.photoId)
       } else c.recognitionRejected = true
       return
     }
@@ -3032,12 +3599,9 @@ export class PhotoLibrary {
       let digest = this.cameraRecognition.sample(original.id)
       if (!digest) {
         try {
-          const path = join(
-            this.root,
-            'originals',
-            original.id,
-            `original${extname(original.filename).toLowerCase()}`,
-          )
+          const photo = this.liveCameraOriginal(original.id)
+          if (!photo) continue
+          const path = this.sourcePath(photo)
           digest = (await this.sampleSource(path, signal, this.sourceReadControl(s, c, signal)))
             .digest
           signal.throwIfAborted()
@@ -3183,6 +3747,8 @@ export class PhotoLibrary {
     return {
       sessionId: id,
       source: s.source,
+      destination: s.destination?.directory,
+      destinationFolderId: s.destination?.id,
       sourceError: s.sourceError,
       checkingPrevious: s.checkingPrevious,
       onlyMissing: s.onlyMissing,
@@ -3313,7 +3879,8 @@ export class PhotoLibrary {
       throw new Error('Finish or cancel the current library operation first.')
     this.assertRecovered()
     const s = this.getSession(id)
-    this.refreshAlreadyImported(s)
+    if (!s.destination) throw new Error('Choose an import destination folder.')
+    this.refreshAlreadyImported(s, true)
     if (
       s.phase !== 'review' ||
       s.verificationPending ||
@@ -3345,7 +3912,7 @@ export class PhotoLibrary {
                 payload: {
                   key: c.cameraKey,
                   witness: c.sourceWitness,
-                  photoId: hash,
+                  photoId: c.sourcePhotoId!,
                   proof: 'full',
                 },
               })
@@ -3466,13 +4033,24 @@ export class PhotoLibrary {
     const count = this.importOptions.workers ?? preparationWorkers()
     if (this.processor.createWorker)
       while (processors.length < count) processors.push(this.processor.createWorker())
-    const stagingFor = (c: Candidate) => join(this.root, 'staging', s.id, `copy-${c.id}`)
-    const known = (hash: string) =>
-      suppressed.has(hash)
-        ? ('deleted' as const)
-        : this.find(hash)
-          ? ('duplicate' as const)
-          : undefined
+    const destination = s.destination
+    if (!destination) throw new Error('Choose an import destination folder.')
+    if (
+      (await realpath(destination.directory)) !== destination.directory ||
+      (await this.ensureFolder(destination.directory)).id !== destination.id
+    )
+      throw new Error('Import destination changed.')
+    const staging = await createImportStaging(this.root, destination.directory, s.id)
+    const stagingFor = (c: Candidate) => join(staging.path, c.id)
+    const known = (hash: string, candidate: Candidate) => {
+      if (suppressed.has(JSON.stringify([candidate.filename, hash]))) return 'deleted' as const
+      if (
+        candidate.copiedHash === hash &&
+        candidate.sourcePhotoId &&
+        this.liveCameraOriginal(candidate.sourcePhotoId)
+      )
+        return 'duplicate' as const
+    }
     let activeCopyBytes = 0
     try {
       task.snapshot.unprocessed = await runImportPipeline(
@@ -3481,11 +4059,13 @@ export class PhotoLibrary {
         this.scheduler,
         signal,
         {
+          key: (hash, candidate) => JSON.stringify([candidate.filename, hash]),
           known,
           copy: async (c) => {
             await this.validateSource(s, c, true)
             const directory = stagingFor(c)
-            await mkdir(directory, { recursive: true })
+            await staging.validate()
+            await mkdir(directory)
             task.snapshot.detail = c.filename
             this.changed(s)
             const path = join(directory, `original${extname(c.path).toLowerCase()}`)
@@ -3522,7 +4102,14 @@ export class PhotoLibrary {
             if (!hashPattern.test(hash))
               throw new Error('The copied photo has an invalid content hash.')
             transfer.copied++
+            if ((await hashImportSource(path, signal)) !== hash)
+              throw new Error('The staged copy differs from the source.')
             c.copiedHash = hash
+            const match = this.knownDestination(destination.id, c.filename, hash)
+            c.sourcePhotoId =
+              match && (await hashImportSource(referencedPath(match), signal)) === hash
+                ? match.photoId
+                : undefined
             return { hash, path, directory }
           },
           prepare: async (processor, staged, abort, fallback, seed) => {
@@ -3546,41 +4133,44 @@ export class PhotoLibrary {
             this.scheduler.mutate(async () => {
               this.assertRecovered()
               signal.throwIfAborted()
-              const existing = known(staged.hash)
+              const existing = known(staged.hash, c)
               if (existing) return existing
-              const finalDir = join(this.root, 'originals', staged.hash)
-              const photo: Photo = {
-                ...preview.metadata,
-                id: staged.hash,
-                filename: c.filename,
-                format: extname(c.path).slice(1).toUpperCase(),
-                bytes: c.bytes,
-                importedAt: new Date().toISOString(),
-                thumbnailUrl: `irodori-photo://library/${staged.hash}/thumb`,
-                previewUrl: `irodori-photo://library/${staged.hash}/preview`,
-                previewSource: preview.source,
-              }
-              await rename(staged.directory, finalDir)
-              try {
-                await this.write({
-                  operation: 'original.publish',
-                  payload: {
-                    photo,
-                    processingIdentity: preview.processing?.hdrEligible
-                      ? 'hdr-v1'
-                      : 'display-referred-v1',
-                    metadata: preview.processing,
-                    capture: preview.captureMetadata,
-                    createdAt: photo.importedAt,
-                  },
-                })
-              } catch (error) {
-                // An acknowledgement can be lost after durable publication. The dead writer
-                // cannot make further progress; preserve this owned bundle for readback/reopen.
-                if (error instanceof CatalogWriterFailure) throw error
-                await rm(finalDir, { recursive: true, force: true })
-                throw error
-              }
+              await staging.validate()
+              const sourceSettings = inspectPortableFolder(dirname(c.path), false, basename(c.path))
+              const record = sourceSettings?.photos.find((p) => p.filename === basename(c.path))
+              if (record && record.sourceHash !== staged.hash)
+                throw new Error('The source settings refer to different original bytes.')
+              const source =
+                sourceSettings && record
+                  ? {
+                      directory: dirname(c.path),
+                      folderId: sourceSettings.folderId,
+                      photoId: record.photoId,
+                      sourceHash: staged.hash,
+                      filename: record.filename,
+                    }
+                  : undefined
+              const published = await publishImportFile(
+                destination.directory,
+                c.filename,
+                staged.path,
+                staged.hash,
+                signal,
+              )
+              const photo = await this.publishFolderOriginal(
+                destination,
+                published.path,
+                staged.hash,
+                staged.directory,
+                preview,
+                signal,
+                source,
+                c.filename,
+              )
+              c.sourcePhotoId = photo.id
+              c.thumbnailUrl = photo.thumbnailUrl
+              s.firstImportedId ??= photo.id
+              if (published.duplicate) return 'duplicate'
               task.snapshot.items!.completed++
               task.snapshot.outcomes!.imported++
               c.thumbnailUrl = photo.thumbnailUrl
@@ -3590,7 +4180,9 @@ export class PhotoLibrary {
               return 'imported'
             }, signal),
           clean: async (c) => {
-            await rm(stagingFor(c), { recursive: true, force: true }).catch(() => undefined)
+            await staging.validate()
+            await recoverImportPartial(destination.directory, stagingFor(c))
+            await rm(stagingFor(c), { recursive: true, force: true })
           },
           resolved: async (c, outcome, error) => {
             c.selected = false
@@ -3614,31 +4206,31 @@ export class PhotoLibrary {
             this.countCandidate(s, c)
             task.snapshot.progress!.completed = task.snapshot.outcomes!.processed
             this.changed(s)
-            if (
-              (outcome === 'imported' || outcome === 'duplicate') &&
-              c.sourceRecord &&
-              c.copiedHash
-            )
+            const localId =
+              c.sourcePhotoId ??
+              (c.copiedHash &&
+                this.knownDestination(destination.id, c.filename, c.copiedHash)?.photoId)
+            if ((outcome === 'imported' || outcome === 'duplicate') && c.sourceRecord && localId)
               await this.write({
                 operation: 'source.record',
                 payload: {
                   key: c.sourceRecord.key,
                   witness: c.sourceRecord.witness,
-                  photoId: c.copiedHash,
+                  photoId: localId,
                 },
               })
             if (
               (outcome === 'imported' || outcome === 'duplicate') &&
               c.cameraKey &&
               c.sourceWitness &&
-              c.copiedHash
+              localId
             )
               await this.write({
                 operation: 'camera.record',
                 payload: {
                   key: c.cameraKey,
                   witness: c.sourceWitness,
-                  photoId: c.copiedHash,
+                  photoId: localId,
                   proof: 'full',
                 },
               })
@@ -3664,6 +4256,7 @@ export class PhotoLibrary {
         this.importOptions,
       )
     } finally {
+      await staging.finish().catch(() => undefined)
       await Promise.all(processors.map((p) => p.close()))
     }
   }
@@ -3717,10 +4310,7 @@ export class PhotoLibrary {
     if (parsed.hostname === 'library' && parts.length === 2) {
       const [id, kind] = parts
       if (hashPattern.test(id) && ['thumb', 'preview'].includes(kind) && this.find(id)) {
-        const original = join(this.root, 'originals', id, `${kind}.jpg`)
-        if (existsSync(original)) return original
-        const staged = this.removals.stagedPath(id)
-        return staged ? join(staged, `${kind}.jpg`) : original
+        return join(this.root, 'cache', 'browsing', id, `${kind}.jpg`)
       }
     }
     if (
@@ -3765,22 +4355,26 @@ export class PhotoLibrary {
       { manifest: string } | undefined
     if (!row) throw new Error('This photo is not a merged asset.')
     const manifest = JSON.parse(row.manifest) as MergeBundleManifest
-    const available = await Promise.all(
-      manifest.recipe.sources.map(async (source) => {
-        const photo = this.find(source.id)
-        return (
-          !!photo &&
-          existsSync(
-            join(
-              this.root,
-              'originals',
-              source.id,
-              `original${extname(photo.filename).toLowerCase()}`,
-            ),
-          )
+    const available = manifest.recipe.sources.map((source) => {
+      const location = manifest.sourceLocations?.[source.id]
+      if (location) {
+        const candidates = this.folderSources.byPortableSource(
+          location.folderId,
+          location.photoId,
+          location.sha256,
         )
-      }),
-    )
+        const usable = candidates.filter((entry) =>
+          ['online', 'read-only'].includes(this.folderSources.status(entry)),
+        )
+        return usable.length > 0
+      }
+      const original = this.find(source.id)
+      try {
+        return !!original && existsSync(this.sourcePath(original))
+      } catch {
+        return false
+      }
+    })
     let supportedSource = true
     try {
       validateHdrSource(manifest.asset.source)
@@ -3796,13 +4390,61 @@ export class PhotoLibrary {
         available.every(Boolean),
     }
   }
-  private commitMerge(manifest: MergeManifest): Promise<void> {
-    return this.write({
-      operation: 'merge.publish',
-      payload: { manifest, createdAt: manifest.photo.importedAt },
-    })
+  private async openPortableMaster(path: string): Promise<void> {
+    const manifest = JSON.parse((await readPortableMaster(path)).toString()) as MergeManifest
+    if (!hashPattern.test(manifest.photo?.id) || manifest.photo.filename !== basename(path))
+      throw new Error('The master filename or identity differs from its manifest.')
+    await verifyMaster(path, manifest)
+    await this.registerPortableMaster(dirname(path), manifest, true)
   }
-  startMerge(reviewId: string, revision: number): string {
+
+  private async registerPortableMaster(
+    directory: string,
+    manifest: MergeManifest,
+    reconnect = false,
+  ) {
+    const folder = await this.ensureFolder(directory, reconnect)
+    const filename = manifest.photo.filename
+    const known = this.folderSources.byName(folder.id, filename)
+    const saved = inspectPortableFolder(directory, false, filename)?.photos[0]
+    if (
+      (known && known.sourceHash !== manifest.asset.sha256) ||
+      (saved && saved.sourceHash !== manifest.asset.sha256)
+    )
+      throw new Error('The merge master differs from the result saved in this folder.')
+    const existing = this.find(manifest.photo.id)
+    const id =
+      known?.photoId ??
+      (existing && existing.folderId !== folder.id ? newPortablePhotoId() : manifest.photo.id)
+    const photo: Photo = {
+      ...manifest.photo,
+      id,
+      folderId: folder.id,
+      sourceSha256: manifest.asset.sha256,
+      sourceStatus: folder.readOnly ? 'read-only' : 'online',
+      thumbnailUrl: `irodori-photo://library/${id}/thumb`,
+      previewUrl: `irodori-photo://library/${id}/preview`,
+    }
+    const cache = join(this.root, 'cache', 'browsing', id)
+    await mkdir(cache, { recursive: true })
+    for (const name of ['thumb.jpg', 'preview.jpg'])
+      await cp(join(directory, filename, name), join(cache, name))
+    const registration = await this.folderRegistration(
+      photo,
+      folder,
+      manifest.asset.sha256,
+      saved?.photoId ?? manifest.photo.id,
+    )
+    if (this.find(id)) await this.write({ operation: 'folder.bind', payload: registration })
+    else
+      await this.write({
+        operation: 'merge.publish',
+        payload: { manifest: { ...manifest, photo }, createdAt: photo.importedAt, ...registration },
+      })
+    return photo
+  }
+
+  startMerge(reviewId: string, revision: number, destination?: string): string {
     this.admission.assertTask()
     if (this.closed || this.hasCaptureTask() || this.session?.phase === 'scanning')
       throw new Error('Finish the current library operation first.')
@@ -3826,7 +4468,7 @@ export class PhotoLibrary {
     this.tasks.set(id, task)
     this.changed()
     task.work = (async () => {
-      let pendingDirectory: string | undefined
+      let pendingDirectory: { path: string; identity: Stats } | undefined
       let journaled = false
       const acceptedAt = performance.now()
       let publication: MergeMeasurements['publication']
@@ -3854,6 +4496,13 @@ export class PhotoLibrary {
           async () => {
             const admittedAt = performance.now()
             const { review } = accepted
+            const reference = review.sources.find(
+              (s) => s.photo.id === review.settings.referenceId,
+            )!
+            const folder = await this.ensureFolder(
+              destination ?? dirname(this.sourcePath(reference.photo)),
+            )
+            if (folder.readOnly) throw new Error('Choose a writable folder for the merged photo.')
             const { result, output } = await accepted.render(task.abort.signal)
             task.snapshot.title = 'Publishing merged photo'
             const publicationStart = performance.now()
@@ -3880,11 +4529,8 @@ export class PhotoLibrary {
             task.snapshot.phase = 'Verifying master'
             task.snapshot.detail = undefined
             this.changed()
-            const photoId = createHash('sha256').update(randomUUID()).digest('hex'),
-              directory = join(this.root, 'merge-publications', photoId)
-            const reference = review.sources.find(
-              (s) => s.photo.id === review.settings.referenceId,
-            )!
+            const photoId = newPortablePhotoId(),
+              directory = pendingMasterPath(folder.directory, photoId)
             const referenceDate =
               [
                 reference.captureMetadata?.preciseTime,
@@ -3898,7 +4544,7 @@ export class PhotoLibrary {
             const photo: Photo = {
               id: photoId,
               assetKind: 'derived',
-              filename: `${basename(reference.photo.filename, extname(reference.photo.filename))}-${review.settings.mode === 'hdr' ? 'HDR' : 'Stack'}.irodori`,
+              filename: `${basename(reference.photo.filename, extname(reference.photo.filename))}-${review.settings.mode === 'hdr' ? 'HDR' : 'Stack'}-${photoId.slice(0, 12)}.irodori`,
               format: 'IRODORI HDR',
               bytes: result.asset.byteLength,
               width: result.asset.width,
@@ -3922,7 +4568,18 @@ export class PhotoLibrary {
               capture: undefined,
               mergeMaster: undefined,
             }
+            const sourceLocations: NonNullable<MergeManifest['sourceLocations']> = {}
+            for (const source of review.sources) {
+              const entry = this.folderSources.get(source.photo.id)
+              if (entry)
+                sourceLocations[source.photo.id] = {
+                  folderId: entry.portableFolderId,
+                  photoId: entry.portablePhotoId,
+                  sha256: entry.sourceHash,
+                }
+            }
             const manifest: MergeManifest = {
+              sourceLocations,
               version: MERGE_VERSION,
               photo,
               metadata,
@@ -3932,8 +4589,10 @@ export class PhotoLibrary {
             await verifyMaster(output, manifest, publication.sourceVerification)
             task.abort.signal.throwIfAborted()
             // Cleanup ownership begins only after this job creates its own directory.
+            if ((await this.ensureFolder(folder.directory)).portableId !== folder.portableId)
+              throw new Error('The merge destination changed during review.')
             await mkdir(directory)
-            pendingDirectory = directory
+            pendingDirectory = { path: directory, identity: await lstat(directory) }
             let copiedBytes = 0
             for (const name of ['linear.f32', 'motion.mask', 'thumb.jpg', 'preview.jpg']) {
               task.abort.signal.throwIfAborted()
@@ -3956,9 +4615,7 @@ export class PhotoLibrary {
             await timed('manifestMs', () => durableJson(join(directory, 'manifest.json'), manifest))
             await verifyMaster(directory, manifest, publication.destinationVerification)
             await timed('directorySyncMs', () => syncDirectory(directory))
-            await timed('directorySyncMs', () =>
-              syncDirectory(join(this.root, 'merge-publications')),
-            )
+            await timed('directorySyncMs', () => syncDirectory(folder.directory))
             await this.mergeBoundary?.('staged')
             task.abort.signal.throwIfAborted()
             const mutationQueuedAt = performance.now()
@@ -3968,6 +4625,11 @@ export class PhotoLibrary {
                 mutationAdmitted = true
                 publication!.mutationQueueMs = performance.now() - mutationQueuedAt
                 this.assertRecovered()
+                if (
+                  (await this.ensureFolder(folder.directory)).portableId !== folder.portableId ||
+                  !sameFile(await lstat(directory), pendingDirectory!.identity)
+                )
+                  throw new Error('The merge destination changed before publication.')
                 const journalStart = performance.now()
                 // Once journaled, finish publication even when cancellation arrives.
                 try {
@@ -3975,6 +4637,8 @@ export class PhotoLibrary {
                     operation: 'merge.journal',
                     payload: {
                       id: photoId,
+                      destination: folder.directory,
+                      filename: photo.filename,
                       manifestSha256: createHash('sha256')
                         .update(JSON.stringify(manifest))
                         .digest('hex'),
@@ -4007,16 +4671,14 @@ export class PhotoLibrary {
                 task.snapshot.progress!.completed = 2
                 this.changed()
                 await timed('renameMs', () =>
-                  rename(directory, join(this.root, 'originals', photoId)),
+                  rename(directory, join(folder.directory, photo.filename)),
                 )
-                await timed('directorySyncMs', () => syncDirectory(join(this.root, 'originals')))
-                await timed('directorySyncMs', () =>
-                  syncDirectory(join(this.root, 'merge-publications')),
-                )
+                await timed('directorySyncMs', () => syncDirectory(folder.directory))
                 await this.mergeBoundary?.('published')
                 const commitStart = performance.now()
                 try {
-                  await this.commitMerge(manifest)
+                  await this.registerPortableMaster(folder.directory, manifest)
+                  await this.write({ operation: 'merge.finish', payload: { id: photoId } })
                 } finally {
                   publication!.catalogCommitMs = performance.now() - commitStart
                 }
@@ -4053,8 +4715,11 @@ export class PhotoLibrary {
       } finally {
         const cleanupStart = performance.now()
         try {
-          if (pendingDirectory && !journaled)
-            await rm(pendingDirectory, { recursive: true, force: true })
+          if (pendingDirectory && !journaled) {
+            const current = await lstat(pendingDirectory.path).catch(() => undefined)
+            if (current?.isDirectory() && sameFile(current, pendingDirectory.identity))
+              await rm(pendingDirectory.path, { recursive: true, force: true })
+          }
           await this.merges.dispose(reviewId, true)
         } finally {
           if (publication) {
@@ -4078,6 +4743,7 @@ export class PhotoLibrary {
   }
 
   stopAdmission(): void {
+    for (const task of this.tasks.values()) if (task.snapshot.kind === 'open') task.abort?.abort()
     this.admission.seal()
     this.editTransfers?.stopAdmission()
     this.merges.stopAdmission()

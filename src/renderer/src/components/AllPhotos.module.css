@@ -57,6 +57,7 @@
   white-space: nowrap;
 }
 .grouping select {
+  max-width: 160px;
   border: 1px solid var(--line-subtle);
   border-radius: 4px;
   padding: 6px 10px;

@@ -86,7 +86,9 @@ test('a cold fractional crop and sharpening variant retains matching pixels and 
   }
   await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
   await importPhotos(app, page, [resolve(fixture.path)], false, 'keyboard')
-  const id = fixture.sha256,
+  const id = (await page.evaluate(() => window.irodori.listPhotos())).photos.find(
+      (photo) => photo.sourceSha256 === fixture.sha256,
+    )!.id,
     state = () => page.evaluate((id) => window.irodori.getEdits(id), id),
     history = () => page.evaluate((id) => window.irodori.getEditHistory(id), id),
     epoch = () => page.evaluate(() => performance.timeOrigin + performance.now()),
@@ -106,7 +108,7 @@ test('a cold fractional crop and sharpening variant retains matching pixels and 
       variant = new URL(displayed.sourceUrl!).pathname.split('/').filter(Boolean)[3],
       directory = join(
         userDataDir,
-        'library',
+        'folder-library-v1',
         'cache',
         'previews',
         PREVIEW_ASSET_VERSION,
@@ -552,7 +554,9 @@ test('a cold fractional crop and sharpening variant retains matching pixels and 
         photos = (await page.evaluate(() => window.irodori.listPhotos())).photos,
         managed = await managedOriginalHashes(
           userDataDir,
-          inputs.map((input) => photos.find((photo) => photo.id === input.sha256)!) as Photo[],
+          inputs.map((input) =>
+            photos.find((photo) => photo.sourceSha256 === input.sha256)!,
+          ) as Photo[],
         ),
         finalHashes = await Promise.all(inputs.map((input) => nativeOriginalHash(input.path))),
         finalUpstreamHash = await nativeOriginalHash(upstreamFile)

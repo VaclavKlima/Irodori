@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { execFile } from 'node:child_process'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -250,13 +251,13 @@ test(
     await importPhotos(app, page, [resolve(input.path)], false, 'keyboard')
     const photos = await page.evaluate(() => window.irodori.listPhotos()),
       id = photos.photos[0].id,
-      managedOriginal = join(userDataDir, 'library', 'originals', id, 'original.jpg'),
+      managedOriginal = registeredFixtureSource(join(userDataDir, 'folder-library-v1'), id),
       state = () => page.evaluate((id) => window.irodori.getEdits(id), id),
       history = () => page.evaluate((id) => window.irodori.getEditHistory(id), id),
       canvas = page.getByTestId('main-preview'),
       viewport = page.getByTestId('preview-viewport')
     expect(photos.total).toBe(1)
-    expect(id).toBe(input.sha256)
+    expect(photos.photos[0].sourceSha256).toBe(input.sha256)
     expect(await nativeOriginalHash(managedOriginal)).toBe(input.sha256)
     await expect(canvas).toHaveAttribute('data-editing', 'ready', { timeout: 120000 })
     await expect(canvas).toHaveAttribute('data-backend', 'webgl2')
@@ -388,7 +389,7 @@ test(
           [photoId, kind, version, variant, extra] = url.pathname.split('/').filter(Boolean),
           directory = join(
             userDataDir,
-            'library',
+            'folder-library-v1',
             'cache',
             'previews',
             version,
@@ -438,7 +439,7 @@ test(
             linearUrl.pathname.split('/').filter(Boolean),
           actualLinearPath = join(
             userDataDir,
-            'library',
+            'folder-library-v1',
             'cache',
             'previews',
             linearVersion,

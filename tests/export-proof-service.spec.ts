@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { expect, test } from '@playwright/test'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -99,7 +100,7 @@ test('preparation expiry and source replacement require reopening Export without
     await expect(f.proofs.request('dialog', f.request())).rejects.toThrow('expired')
     Date.now = now
     await writeFile(
-      join(f.root, 'library', 'originals', f.photos[0].id, 'original.png'),
+      registeredFixtureSource(join(f.root, 'library'), f.photos[0].id),
       'changed original',
     )
     await expect(f.proofs.request('dialog', f.request())).rejects.toThrow('source changed')

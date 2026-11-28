@@ -1,6 +1,7 @@
+import { beforeFixtureRemoval, registeredFixtureSource } from './folder-storage.helpers'
 import { test, expect } from '@playwright/test'
-import { readFile, rename, mkdir, rm } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { cropGeometry, identityCrop } from '../src/shared/crop'
 import type { ProcessingOptions } from '../src/shared/lens'
@@ -166,37 +167,31 @@ test('paused task admission permits flush writes and resumes; a queued group pub
   }
 })
 
-test('shutdown waits for an isolated in-flight Trash call and preserves recoverable bundles', async () => {
+test('shutdown drains an in-flight removal and preserves the registered original', async () => {
   const t = await transferFixture(2),
     entered = gate(),
     release = gate()
-  const trash = join(t.root, 'isolated-trash')
   let closing: Promise<void> | undefined
-  let destination = ''
   try {
-    await mkdir(trash)
-    const original = await readFile(join(t.library.root, 'originals', t.ids[0], 'original.png'))
-    const removal = (t.library as unknown as { removals: { trash(path: string): Promise<void> } })
-      .removals
-    removal.trash = async (path) => {
+    const originalPath = registeredFixtureSource(t.library.root, t.ids[0])
+    const original = await readFile(originalPath)
+    beforeFixtureRemoval(t.library.catalogCommands, async () => {
       entered.resolve()
       await release.promise
-      destination = join(trash, basename(path))
-      await rename(path, destination)
-    }
+    })
     t.library.deletePhotos([t.ids[0]])
     await entered.promise
     const db = new DatabaseSync(join(t.library.root, 'catalog.sqlite'), { readOnly: true })
-    expect(db.prepare('SELECT COUNT(*) AS n FROM removals').get()).toMatchObject({ n: 1 })
+    expect(db.prepare('SELECT id FROM photos WHERE id=?').get(t.ids[0])).toBeTruthy()
     db.close()
     closing = t.library.close()
     expect(t.library.catalogCommands.isClosed).toBe(false)
     release.resolve()
     await closing
-    expect(await readFile(join(destination, 'original.png'))).toEqual(original)
+    expect(await readFile(originalPath)).toEqual(original)
     await t.restart()
     expect(t.library.list().photos.map((p) => p.id)).toEqual([t.ids[1]])
-    expect(await readFile(join(destination, 'original.png'))).toEqual(original)
+    expect(await readFile(originalPath)).toEqual(original)
   } finally {
     release.resolve()
     await closing

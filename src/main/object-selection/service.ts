@@ -4,6 +4,7 @@ import { mkdir, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { neutralAdjustments } from '../../shared/adjustments'
 import { noLensSettings } from '../../shared/lens'
+import { retouchPixelIdentity } from '../../shared/retouch-render'
 import {
   maskCapabilities,
   neutralMaskEdge,
@@ -172,12 +173,14 @@ export class ObjectSelectionService {
     signal.throwIfAborted()
     const context = await this.validate(request)
     const source = await this.owner.source(request.photoId)
+    const repairs = source.processing.retouch
     const key = hash({
       version: 'selection-neutral-source-v1',
       photoId: request.photoId,
       source: source.identity,
       metadata: source.processing.metadata,
       processing: source.processing.processing,
+      retouch: retouchPixelIdentity(repairs),
     })
     const { canonicalWidth: width, canonicalHeight: height } = context.geometry
     const admission = await this.owner.admission(signal)
@@ -195,6 +198,7 @@ export class ObjectSelectionService {
       try {
         const frame = await this.decoder.renderFull(source.path, directory, signal, {
           ...source.processing,
+          retouchAdmission: repairs?.length ? admission : undefined,
           settings: { ...noLensSettings },
           adjustments: structuredClone(neutralAdjustments),
           crop: undefined,

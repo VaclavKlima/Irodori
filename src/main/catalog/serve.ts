@@ -4,6 +4,7 @@ import { CatalogMutations } from './domain'
 import { CatalogConnectionError } from './transaction'
 
 const operations = new Set([
+  'portable.bind',
   'checkpoint.create',
   'checkpoint.rename',
   'checkpoint.delete',
@@ -24,6 +25,11 @@ const operations = new Set([
   'stack.expanded',
   'capture.publish',
   'capture.reconcile',
+  'folder.status',
+  'folder.register',
+  'folder.source',
+  'folder.locate',
+  'folder.bind',
   'original.publish',
   'source.record',
   'camera.record',
@@ -32,6 +38,7 @@ const operations = new Set([
   'removal.clear',
   'removal.finish',
   'merge.journal',
+  'merge.finish',
   'merge.publish',
   'export.authorize',
   'export.accept',

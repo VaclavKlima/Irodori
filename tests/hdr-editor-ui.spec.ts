@@ -105,7 +105,7 @@ test(
     expect(await nativeFocus()).toEqual({ window: true, contents: true })
     await expect(preview).toBeFocused()
     await pressNativeKey('Delete')
-    await expect(page.getByRole('dialog')).toContainText('Move photo to Trash?')
+    await expect(page.getByRole('dialog')).toContainText('Remove photo from Library?')
     await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
     await pressNativeKey('Escape')
     await expect(preview).toBeFocused()

@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { expect, test } from '@playwright/test'
 import { copyFile, mkdir, readFile, readdir, stat, symlink, utimes } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -96,7 +97,7 @@ test('device scan recurses photo folders while skipping hidden, system, symlink 
     expect(t.service.list().total).toBe(1)
     expect(
       await readFile(
-        join(t.root, 'library', 'originals', t.service.list().photos[0].id, 'original.jpg'),
+        registeredFixtureSource(join(t.root, 'library'), t.service.list().photos[0].id),
       ),
     ).toEqual(await readFile('tests/fixtures/photos/alpine-lake.jpg'))
   } finally {

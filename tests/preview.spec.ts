@@ -192,11 +192,11 @@ test(
     await expect(zoom).toHaveValue('1')
     await page.keyboard.press('Shift+F10')
     await expect(
-      page.getByRole('menuitem', { name: 'Move selected photo to Trash…' }),
+      page.getByRole('menuitem', { name: 'Remove selected photo from Library…' }),
     ).toBeVisible()
     await page.keyboard.press('Escape')
     await page.keyboard.press('Delete')
-    await expect(page.getByRole('dialog')).toContainText('Move photo to Trash?')
+    await expect(page.getByRole('dialog')).toContainText('Remove photo from Library?')
     await page.keyboard.press('Escape')
     await zoom.selectOption('fit')
     await viewport.dblclick()

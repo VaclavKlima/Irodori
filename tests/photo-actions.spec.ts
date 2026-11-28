@@ -1,9 +1,9 @@
 import { readFile, readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { expect, test } from './electron.fixture'
 import { foregroundTest } from './foreground'
 import { importPhotos } from './import.helpers'
-import { isolateTrash } from './photo-actions.helpers'
+import { holdCatalogRemoval, isolateTrash } from './photo-actions.helpers'
 import { focusPreviewWindow } from './preview-pan.helpers'
 
 const sources = [
@@ -35,7 +35,7 @@ test(
     for (const key of ['Delete', 'Backspace']) {
       await card(0).click()
       await press(key)
-      await expect(page.getByRole('dialog')).toContainText('Move photo to Trash?')
+      await expect(page.getByRole('dialog')).toContainText('Remove photo from Library?')
       await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
       await press(key)
       await expect(page.getByRole('dialog')).toHaveCount(1)
@@ -43,23 +43,23 @@ test(
       await expect(card(0)).toBeFocused()
       await card(1).click({ modifiers: ['Shift'] })
       await press(key)
-      await expect(page.getByRole('dialog')).toContainText('Move 2 photos to Trash?')
+      await expect(page.getByRole('dialog')).toContainText('Remove 2 photos from Library?')
       await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
       await press('Escape')
     }
     expect(await readdir(trash)).toHaveLength(0)
     await press('Backspace')
-    await expect(page.getByRole('dialog')).toContainText('Move 2 photos to Trash?')
-    await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
+    await expect(page.getByRole('dialog')).toContainText('Remove 2 photos from Library?')
+    await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
     await expect
       .poll(async () => (await page.evaluate(() => window.irodori.listPhotos())).total)
       .toBe(1)
     await card(2).click()
     await press('Delete')
-    await expect(page.getByRole('dialog')).toContainText('Move photo to Trash?')
-    await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
+    await expect(page.getByRole('dialog')).toContainText('Remove photo from Library?')
+    await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
     await expect(page.getByTestId('empty-library')).toBeVisible()
-    expect(await readdir(trash)).toHaveLength(3)
+    expect(await readdir(trash)).toEqual([])
     for (const source of sources.slice(0, 3))
       expect((await readFile(source)).length).toBeGreaterThan(0)
   },
@@ -202,13 +202,13 @@ test('selects ranges and individual photos, and preserves or replaces selection 
   await expect(page.getByTestId('preview-filename')).toHaveText(photos[4].filename)
   await card(1).click({ button: 'right' })
   await expect(
-    page.getByRole('menuitem', { name: 'Move 3 selected photos to Trash…' }),
+    page.getByRole('menuitem', { name: 'Remove 3 selected photos from Library…' }),
   ).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(card(1)).toBeFocused()
   await card(2).click({ button: 'right' })
   await expect(page.getByTestId('selection-count')).toHaveText('1 selected')
-  await page.getByRole('menuitem', { name: 'Move selected photo to Trash…' }).click()
+  await page.getByRole('menuitem', { name: 'Remove selected photo from Library…' }).click()
   await expect(page.getByRole('dialog')).toContainText(photos[2].filename)
   await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await page.keyboard.press('Delete')
@@ -255,92 +255,102 @@ test('deletes a confirmed group and the last photos while preserving source file
   await page.getByTestId(`photo-card-${photos[0].id}`).click()
   await page.getByTestId(`photo-card-${photos[2].id}`).click({ modifiers: ['Shift'] })
   await page.keyboard.press('Delete')
-  await expect(page.getByRole('dialog')).toContainText('Move 3 photos to Trash?')
-  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
+  await expect(page.getByRole('dialog')).toContainText('Remove 3 photos from Library?')
+  await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect
     .poll(async () => (await page.evaluate(() => window.irodori.listPhotos())).total)
     .toBe(2)
   await expect(page.getByTestId('preview-filename')).toHaveText(photos[3].filename)
   await expect(page.getByTestId('selection-count')).toHaveText('0 selected')
-  expect(await readdir(trash)).toHaveLength(3)
+  expect(await readdir(trash)).toEqual([])
   for (const source of sources) expect((await readFile(source)).length).toBeGreaterThan(0)
   await page.getByTestId('main-preview').click({ button: 'right' })
-  await page.getByRole('menuitem', { name: 'Move selected photo to Trash…' }).click()
-  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Remove selected photo from Library…' }).click()
+  await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
   await expect
     .poll(async () => (await page.evaluate(() => window.irodori.listPhotos())).total)
     .toBe(1)
   await expect(page.getByTestId('preview-filename')).toHaveText(photos[4].filename)
   await page.getByTestId(`photo-card-${photos[4].id}`).click()
   await page.keyboard.press('Delete')
-  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
+  await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
   await expect(page.getByTestId('empty-library')).toBeVisible()
-  expect(await readdir(trash)).toHaveLength(5)
+  expect(await readdir(trash)).toEqual([])
   const restarted = await irodori.restart()
   await expect(restarted.page.getByTestId('empty-library')).toBeVisible()
 })
 
-test('keeps deletion running through reload and cancels after the current OS move', async ({
+test('keeps removal running through reload and cancels after the current catalog write', async ({
   irodori,
 }, testInfo) => {
   const { app, page } = irodori
   await importPhotos(app, page, sources)
-  await isolateTrash(app, { delay: 3000 })
+  const hold = await holdCatalogRemoval(app)
   const photos = (await page.evaluate(() => window.irodori.listPhotos())).photos
   await page.getByTestId(`photo-card-${photos[0].id}`).click()
   await page.getByTestId(`photo-card-${photos[4].id}`).click({ modifiers: ['Shift'] })
   await page.keyboard.press('Delete')
-  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
+  await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await expect(page.getByTestId('task-progress')).toContainText('Moving photos to Trash')
+  await expect(page.getByTestId('task-progress')).toContainText('Removing photos from Library')
+  await expect.poll(() => hold.evaluate((control) => control.admitted())).toBe(1)
   await page.reload()
-  await expect(page.getByTestId('task-progress')).toContainText('Moving photos to Trash')
+  await expect(page.getByTestId('task-progress')).toContainText('Removing photos from Library')
   const id = await page.evaluate(
     async () => (await window.irodori.listTasks()).find((task) => task.kind === 'delete')!.id,
   )
   await page.getByRole('button', { name: 'Import photos', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await expect(page.getByTestId(`task-${id}`)).toContainText('0 / 5 photos moved to Trash')
+  await expect(page.getByTestId(`task-${id}`)).toContainText('0 / 5 photos removed from Library')
   await page.getByRole('button', { name: 'Cancel task', exact: true }).click()
-  await expect(page.getByTestId(`task-${id}`)).toContainText('Cancelling deletion')
+  await expect(page.getByTestId(`task-${id}`)).toContainText('Cancelling removal')
   await page.screenshot({ path: testInfo.outputPath('background-deletion.png') })
+  await hold.evaluate((control) => control.release())
   await expect(page.getByTestId(`task-${id}`)).toHaveAttribute('data-status', 'cancelled')
   expect((await page.evaluate(() => window.irodori.listPhotos())).total).toBe(4)
-  expect(await readdir(join(irodori.userDataDir, 'library', 'removed'))).toEqual([])
+  for (const source of sources) {
+    const copy = testInfo.outputPath('import-destination', basename(source))
+    expect((await readFile(copy)).equals(await readFile(source))).toBe(true)
+  }
 })
 
 test('retains failed photos and confirms quit during deletion', async ({ irodori }) => {
   const { app, page } = irodori
   await importPhotos(app, page, sources.slice(0, 2))
   const photos = (await page.evaluate(() => window.irodori.listPhotos())).photos
-  await isolateTrash(app, { failId: photos[0].id })
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(irodori.userDataDir, 'folder-library-v1', 'catalog.sqlite'))
+  try {
+    db.exec(
+      "CREATE TRIGGER fixture_removal_error BEFORE DELETE ON photos BEGIN SELECT RAISE(ABORT, 'Fixture removal failed'); END",
+    )
+  } finally {
+    db.close()
+  }
   await page.getByTestId(`photo-card-${photos[0].id}`).click()
   await page.keyboard.press('Delete')
-  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
-  await expect(page.getByTestId('task-progress')).toContainText('Deletion finished with errors')
+  await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
+  await expect(page.getByTestId('task-progress')).toContainText('Removal finished with errors')
   await expect(page.getByTestId(`photo-card-${photos[0].id}`)).toHaveAttribute(
     'aria-pressed',
     'true',
   )
   await page.getByTestId('task-progress').click()
   await page.getByRole('button', { name: 'Show 1 errors' }).click()
-  await expect(page.getByTestId('task-details')).toContainText('System Trash is unavailable')
+  await expect(page.getByTestId('task-details')).toContainText('Fixture removal failed')
   await page.keyboard.press('Escape')
-  await isolateTrash(app, { delay: 2000 })
-  const admitted = await app.evaluateHandle(({ shell }) => {
-    const original = shell.trashItem,
-      calls: string[] = []
-    shell.trashItem = async (path) => {
-      calls.push(path)
-      return original(path)
-    }
-    return { calls }
-  })
+  const retryDb = new DatabaseSync(join(irodori.userDataDir, 'folder-library-v1', 'catalog.sqlite'))
+  try {
+    retryDb.exec('DROP TRIGGER fixture_removal_error')
+  } finally {
+    retryDb.close()
+  }
+  const admitted = await holdCatalogRemoval(app, 2000)
   await page.getByTestId(`photo-card-${photos[0].id}`).click()
   await page.keyboard.press('Delete')
-  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
-  await expect.poll(() => admitted.evaluate((s) => s.calls.length)).toBe(1)
+  await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
+  await expect.poll(() => admitted.evaluate((s) => s.admitted())).toBe(1)
   const options = await app.evaluate(async ({ dialog, BrowserWindow }) => {
     let shown!: (options: Electron.MessageBoxOptions) => void
     const result = new Promise<Electron.MessageBoxOptions>((resolve) => {
@@ -353,8 +363,8 @@ test('retains failed photos and confirms quit during deletion', async ({ irodori
     BrowserWindow.getAllWindows()[0].close()
     return result
   })
-  expect(options.buttons).toEqual(['Keep working', 'Cancel task and quit'])
-  await expect(page.getByTestId('task-progress')).toContainText('Moving photos to Trash')
+  expect(options.buttons).toEqual(['Keep open', 'Cancel task and quit'])
+  await expect(page.getByTestId('task-progress')).toContainText('Removing photos from Library')
   await app.evaluate(({ dialog }) => {
     dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false })
   })
@@ -363,7 +373,10 @@ test('retains failed photos and confirms quit during deletion', async ({ irodori
       setImmediate(() => app.quit())
     })
   })
-  expect(await readdir(join(irodori.userDataDir, 'library', 'removed'))).toEqual([])
+  for (const source of sources.slice(0, 2)) {
+    const copy = test.info().outputPath('import-destination', basename(source))
+    expect((await readFile(copy)).equals(await readFile(source))).toBe(true)
+  }
   const restarted = await irodori.restart()
   expect((await restarted.page.evaluate(() => window.irodori.listPhotos())).total).toBe(1)
 })

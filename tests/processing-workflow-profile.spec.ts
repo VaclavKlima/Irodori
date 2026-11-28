@@ -30,7 +30,7 @@ test('records cold RAW opening, merge source preparation and complete frozen exp
   const coldFrame = await settledHealthyPreview(page),
     coldImportAndOpenMs = performance.now() - started
   const photo = (await page.evaluate(() => window.irodori.listPhotos())).photos[0]
-  expect(photo.id).toBe(inputHash)
+  expect(photo.sourceSha256).toBe(inputHash)
   await activateButton(page.getByRole('button', { name: 'Library', exact: true }), 'keyboard')
   const revisitStarted = performance.now()
   await activateButton(page.getByRole('button', { name: 'Editor', exact: true }), 'keyboard')

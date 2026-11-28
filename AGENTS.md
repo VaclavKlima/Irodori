@@ -3,7 +3,7 @@
 ## Language and scope
 
 - Write all application UI, source code, comments, documentation, and project instructions in English.
-- Read [Irodori.md](Irodori.md) for the product direction and [README.md](README.md) for the current milestone. The current implementation imports photographs into a persistent managed library and generates review and browsing previews.
+- Read [Irodori.md](Irodori.md) for the product direction and [README.md](README.md) for the current milestone. The current implementation references originals in user-selected folders. Import copies selected files into a user-chosen folder. Folder settings own portable edits and the device index owns collection membership and preview caches.
 - Keep unfinished behavior explicit. Exposure, contrast, highlights, shadows, whites, blacks, Master/RGB curves with photo targeting, Saturation/Vibrance, eight-range mixer, three-way grading, verified Sony RAW white balance, crop/straighten, single-image luminance/chroma noise reduction, detail sharpening, selective copy/paste and verified lens corrections share persisted history; later tools remain unavailable until implemented. Combined real RAW/raster/ISO gain-map/v4-merge edit/export/restart, neutral preview comparison, native keyboard/minimum-size, full-source resource refusal/cancellation and 1.25× full-size SDR export pass focused checks. The [curve brief](docs/features/tone-curves.md) records version-12 appearance migration, warmed dragging and explicit clipping/platform/activation limits. Strong-noise photographic quality and remaining sustained responsiveness stay open. Acceptance limits and evidence are recorded in [professional editing](docs/features/professional-editing-processing.md). The Console runs a restricted Codex photo session with a dedicated sign-in, frozen request targets and shared undoable application tools; see [console ownership and limits](docs/features/agent-console.md). Arbitrary command execution and other providers remain unavailable. Never reintroduce demo photographs or fabricated metadata into the application.
 - Scope work through one selected [GitHub issue in VaclavKlima/Irodori](https://github.com/VaclavKlima/Irodori/issues), the source of task scope, priority and completion. Use the [Irodori GitHub tasks skill](.agents/skills/irodori-github-tasks/SKILL.md) for task operations and follow [task management](docs/task-management.md). The [legacy map](docs/features/README.md#workspace-feedback-backlog) resolves historical TODO numbers; the [editing guide](docs/features/professional-editing.md) retains technical context. The former two-goal aggregate plan is historical. Preserve existing work and evidence; unrelated research, optional tools and unverified calibration/performance claims stay in their own tasks. Stop after the selected deliverable and relevant checks; do not automatically resume the entire old milestone or repeat passed verification.
 - Keep the interface dark, neutral, compact, keyboard-accessible, and usable at a minimum content size of 1100 × 700. Preserve independent panel scrolling and the central photograph as the main visual focus.
@@ -57,8 +57,8 @@
 ## Selection and deletion
 
 - Keep the active preview separate from the selected ID set and range anchor. Selection spans loaded and unloaded records and survives import updates. Await pending range selection before freezing deletion targets.
-- Delete only internal managed photo bundles after confirmation, using system Trash. Never permanently delete as a fallback. Keep removal journals and recoverable bundles outside disposable staging; preserve bundles restored by the OS.
-- Admit confirmed deletion and requested merges during background import through the foreground scheduler. Serialize publication and Trash mutations, and wait for an in-flight Trash call before cancelling or quitting. Use isolated Trash adapters for automated tests.
+- Remove from Library affects local membership after confirmation. Preserve the original files, merge bundles and portable settings so explicitly reopening restores the edits.
+- Admit confirmed deletion and requested merges during background import through the foreground scheduler. Serialize publication and collection mutations and drain admitted work before quitting. Use isolated test profiles and destination folders.
 
 ## Preview interaction
 
@@ -71,9 +71,9 @@
 - Keep zoom and pan local to the active photo ID. Reset on a different photo, preserve the view across same-photo catalog updates, and constrain pan after zoom or resize. Scope shortcuts and wheel handling to the preview so gallery, forms, menus, and console remain independent.
 - Verify pointer anchoring, capture cleanup, loading/retry states, and the minimum window size with the console open when changing preview controls. Keep production filesystem access in the main process.
 
-## Managed library
+## Folder-based library
 
 - Background imports belong to the main-process task registry. Close review after import acceptance, keep progress totals fixed, preserve the selected photo while the catalog grows, and retain cancelled/error results until dismissed. Keep the status-bar progress component reusable for tasks with known or unknown totals. Confirm close/quit while an import is active and finish cancellation cleanup before exit.
-- Preserve originals byte-for-byte under the user-data library. Content hashes identify duplicates; SQLite publishes only complete imports. Keep staging recovery limited to application-owned files.
+- Preserve original bytes at their registered locations. Use separate local/portable IDs and content fingerprints. Keep import staging on the destination volume and recovery limited to application-owned files. Commit edits and their dependent assets to the containing folder’s versioned settings database.
 - Test the real Sony ZV-1 compressed ARW fixture through both embedded and decoder fallback paths when changing preview processing.
 - `npm run verify -- mcp` and `npm run check:full` include an isolated end-to-end import through MCP. `npm run mcp:test` runs it independently; `npm run mcp:check` is reserved for intentional inspection of an already running development window.

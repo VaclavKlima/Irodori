@@ -20,7 +20,7 @@ export function ImportDialog({
   onStarted,
 }: {
   onClose: () => void
-  onStarted: (sessionId: string) => void
+  onStarted: (destinationFolderId?: string) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const activeSession = useRef<string | null>(null)
@@ -324,7 +324,7 @@ export function ImportDialog({
       <header className={styles.importHeader}>
         <div>
           <h1 id="import-title">Import photographs</h1>
-          <p>Review your selection. Originals will be copied into your library.</p>
+          <p>Copy selected photographs to a folder on this computer or an external drive.</p>
         </div>
         <Button
           className={styles.iconButton}
@@ -634,7 +634,22 @@ export function ImportDialog({
         </div>
       )}
       <footer className={styles.importFooter}>
-        <span>Original files stay untouched.</span>
+        <span title={review?.destination}>
+          {review?.destination ?? 'Source files stay on the card or disk.'}
+        </span>
+        {sessionId && !terminal && (
+          <Button
+            disabled={pending || importing}
+            onClick={() =>
+              void action(async () => {
+                if (await window.irodori.chooseImportDestination(sessionId)) refreshReview()
+              })
+            }
+          >
+            <FolderOpen size={15} />{' '}
+            {review?.destination ? 'Change destination' : 'Choose destination'}
+          </Button>
+        )}
         <Button className={styles.secondaryButton} disabled={pending} onClick={close}>
           {terminal ? 'Done' : 'Cancel'}
         </Button>
@@ -647,7 +662,8 @@ export function ImportDialog({
               scanning ||
               importing ||
               review?.verificationPending ||
-              !review?.selected ||
+              !review?.destination ||
+              !review.selected ||
               !!review.sourceError
             }
             onClick={() =>
@@ -661,7 +677,7 @@ export function ImportDialog({
                 await window.irodori.importSelected(id)
                 activeSession.current = null
                 dialog.current?.close()
-                onStarted(id)
+                onStarted(review?.destinationFolderId)
               })
             }
           >

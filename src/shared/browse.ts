@@ -16,6 +16,7 @@ export function isBrowseCatalogChanged(error: unknown): boolean {
 }
 export type BrowseGrouping = 'date' | 'month' | 'year'
 export interface BrowseQuery {
+  folderId?: string
   search: string
   grouping: BrowseGrouping
 }

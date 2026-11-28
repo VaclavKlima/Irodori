@@ -1,6 +1,7 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { createHash } from 'node:crypto'
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import sharp from 'sharp'
 import { MERGE_VERSION } from '../src/shared/merge'
 import { verifyMaster } from '../src/main/merge/store'
@@ -287,7 +288,7 @@ test('real Sony, photographic raster and decoded ISO input preserve combined Goa
   expect(await managedOriginalHashes(irodori.userDataDir, ordered)).toEqual(originals)
   // Reimport an actual photographic HDR JPEG derived reproducibly from the committed RAW.
   const photographicHdr = join(destination, frozen.files[0].outputName!),
-    photographicId = await acceptanceHash(photographicHdr)
+    photographicHash = await acceptanceHash(photographicHdr)
   const previousTasks = await page.evaluate(async () =>
     (await window.irodori.listTasks()).map((task) => task.id),
   )
@@ -305,6 +306,9 @@ test('real Sony, photographic raster and decoded ISO input preserve combined Goa
       { timeout: 30000 },
     )
     .toBe('completed')
+  const photographicId = (await page.evaluate(() => window.irodori.listPhotos())).photos.find(
+    (photo) => photo.sourceSha256 === photographicHash,
+  )!.id
   const photographicState = await page.evaluate((id) => window.irodori.getEdits(id), photographicId)
   expect(photographicState.hdrJpeg).toMatchObject({ state: 'supported' })
   const photographicSample = await page.evaluate(
@@ -356,7 +360,7 @@ test('real Sony, photographic raster and decoded ISO input preserve combined Goa
   expect(await page.evaluate((id) => window.irodori.getEditHistory(id), photographicId)).toEqual(
     photographicHistory,
   )
-  expect(await acceptanceHash(photographicHdr)).toBe(photographicId)
+  expect(await acceptanceHash(photographicHdr)).toBe(photographicHash)
   for (const [index, id] of ids.entries())
     expect(await page.evaluate((id) => window.irodori.getEditHistory(id), id)).toEqual(
       histories[index],
@@ -478,7 +482,9 @@ test('genuine Sony v4 review and publication retain a durable master through glo
   await importPhotos(app, page, paths, false, 'keyboard')
   await activateButton(page.getByRole('button', { name: 'Library', exact: true }))
   const imported = (await page.evaluate(() => window.irodori.listPhotos())).photos,
-    sourcePhotos = entries.map((entry) => imported.find((photo) => photo.id === entry.sha256)!),
+    sourcePhotos = entries.map((entry) =>
+      imported.find((photo) => photo.sourceSha256 === entry.sha256)!,
+    ),
     sourceIds = sourcePhotos.map((photo) => photo.id),
     originals = await managedOriginalHashes(irodori.userDataDir, sourcePhotos)
   expect(sourcePhotos.map((photo) => photo.bytes)).toEqual(entries.map((entry) => entry.bytes))
@@ -503,7 +509,7 @@ test('genuine Sony v4 review and publication retain a durable master through glo
   expect(preview.height).toBeGreaterThan(3000)
   const reviewedDirectory = join(
       irodori.userDataDir,
-      'library',
+      'folder-library-v1',
       'merge-reviews',
       review.id,
       `revision-${review.revision}`,
@@ -524,7 +530,9 @@ test('genuine Sony v4 review and publication retain a durable master through glo
     master = (await page.evaluate(() => window.irodori.listPhotos())).photos.find(
       (photo) => photo.id === masterId,
     )!,
-    masterDirectory = join(irodori.userDataDir, 'library', 'originals', masterId),
+    masterDirectory = dirname(
+      registeredFixtureSource(join(irodori.userDataDir, 'folder-library-v1'), masterId),
+    ),
     provenance = await page.evaluate((id) => window.irodori.getMergeProvenance(id), masterId)
   expect(master.assetKind).toBe('derived')
   expect(provenance).toMatchObject({

@@ -20,7 +20,7 @@ export async function observeMainSqlTiming(app: ElectronApplication, isolatedUse
     )
       throw new Error('SQL observation requires the shared isolated fixture profile.')
     const expectedCatalog = fs.realpathSync(
-      path.join(isolatedUserDataDir, 'library', 'catalog.sqlite'),
+      path.join(isolatedUserDataDir, 'folder-library-v1', 'catalog.sqlite'),
     )
     const location = sqlite.DatabaseSync.prototype.location
     if (typeof location !== 'function')

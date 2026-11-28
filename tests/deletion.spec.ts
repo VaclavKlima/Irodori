@@ -1,18 +1,9 @@
+import { beforeFixtureRemoval } from './folder-storage.helpers'
+import { processingMetadata } from '../src/main/processing/metadata'
 import { expect, test } from '@playwright/test'
-import { randomUUID } from 'node:crypto'
-import {
-  copyFile,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  writeFile,
-} from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { join, resolve } from 'node:path'
 import { PhotoLibrary } from './photo-library.helpers'
 import type { PreviewProcessor } from '../src/main/preview-types'
 
@@ -21,20 +12,19 @@ const preview: PreviewProcessor = {
   process: async (_path, output) => {
     await copyFile(fixture, join(output, 'thumb.jpg'))
     await copyFile(fixture, join(output, 'preview.jpg'))
-    return { metadata: { width: 1200, height: 800 }, source: 'image' }
+    return {
+      processing: processingMetadata({}),
+      metadata: { width: 1200, height: 800 },
+      source: 'image',
+    }
   },
   close: async () => {},
 }
-async function setup(trash?: (path: string) => Promise<void>) {
+async function setup(beforeRemoval?: (id: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'irodori-delete-'))
-  await mkdir(join(root, 'trash'))
-  const move =
-    trash ??
-    (async (path: string) => {
-      await rename(path, join(root, 'trash', basename(path)))
-    })
-  const service = new PhotoLibrary(join(root, 'library'), preview, () => {}, undefined, move)
+  const service = new PhotoLibrary(join(root, 'library'), preview, () => {}, undefined, undefined)
   await service.open()
+  if (beforeRemoval) beforeFixtureRemoval(service.catalogCommands, beforeRemoval)
   return {
     root,
     service,
@@ -64,7 +54,7 @@ async function finished(service: PhotoLibrary, id: string) {
   return service.listTasks().find((task) => task.id === id)!
 }
 
-test('trashes managed bundles, preserves sources, reports fixed totals, and allows reimport', async () => {
+test('removes local membership, preserves sources and destination files, reports fixed totals and allows reimport', async () => {
   const t = await setup()
   try {
     const sources = await populate(t.service, t.root)
@@ -78,15 +68,13 @@ test('trashes managed bundles, preserves sources, reports fixed totals, and allo
       progress: { completed: 2, total: 2 },
     })
     expect(t.service.list().photos.map((photo) => photo.id)).toEqual([photos[2].id])
-    const bundles = await readdir(join(t.root, 'trash'))
-    expect(bundles).toHaveLength(2)
-    for (const bundle of bundles)
-      expect(await readdir(join(t.root, 'trash', bundle))).toEqual([
-        'original.jpg',
-        'preview.jpg',
-        'thumb.jpg',
-      ])
-    expect(await readdir(join(t.root, 'library', 'removed'))).toEqual([])
+    for (const photo of photos)
+      expect(await readFile(join(t.root, 'imported-photos', photo.filename), 'utf8')).toBe(
+        'photo ' + photo.filename.match(/\d+/)?.[0],
+      )
+    await expect(readdir(join(t.root, 'library', 'removed'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
     for (let index = 0; index < sources.length; index++)
       expect(await readFile(sources[index], 'utf8')).toBe(`photo ${index}`)
     const review = await t.service.scan(sources, true)
@@ -98,14 +86,11 @@ test('trashes managed bundles, preserves sources, reports fixed totals, and allo
   }
 })
 
-test('a Trash failure restores its original and keeps the photo while the batch continues', async () => {
+test('a catalog failure retains membership and allows the remaining batch to complete', async () => {
   let attempts = 0
-  let root = ''
-  const t = await setup(async (path) => {
-    if (++attempts === 1) throw new Error('Trash is unavailable')
-    await rename(path, join(root, 'trash', basename(path)))
+  const t = await setup(async () => {
+    if (++attempts === 1) throw new Error('Membership write failed.')
   })
-  root = t.root
   try {
     await populate(t.service, t.root)
     const photos = t.service.list().photos
@@ -117,20 +102,22 @@ test('a Trash failure restores its original and keeps the photo while the batch 
       progress: { completed: 3, total: 3 },
     })
     expect(t.service.list().photos).toEqual([photos[0]])
-    expect(
-      await readFile(join(root, 'library', 'originals', photos[0].id, 'original.jpg'), 'utf8'),
-    ).toBe('photo 2')
+    expect(await readFile(join(t.root, 'imported-photos', photos[0].filename), 'utf8')).toBe(
+      'photo 2',
+    )
     expect(t.service.taskErrors(id)).toEqual({
       total: 1,
-      errors: [{ filename: 'photo-2.jpg', message: 'Trash is unavailable' }],
+      errors: [{ filename: 'photo-2.jpg', message: 'Membership write failed.' }],
     })
-    expect(await readdir(join(root, 'library', 'removed'))).toEqual([])
+    await expect(readdir(join(t.root, 'library', 'removed'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
   } finally {
     await t.close()
   }
 })
 
-test('cancellation waits for the current Trash move and queues subsequent confirmed deletion', async () => {
+test('cancellation waits for the current membership commit and queues subsequent confirmed removal', async () => {
   let release!: () => void
   let entered!: () => void
   const started = new Promise<void>((resolve) => {
@@ -139,13 +126,10 @@ test('cancellation waits for the current Trash move and queues subsequent confir
   const gate = new Promise<void>((resolve) => {
     release = resolve
   })
-  let root = ''
-  const t = await setup(async (path) => {
+  const t = await setup(async () => {
     entered()
     await gate
-    await rename(path, join(root, 'trash', basename(path)))
   })
-  root = t.root
   try {
     await populate(t.service, t.root)
     const photos = t.service.list().photos
@@ -171,57 +155,34 @@ test('cancellation waits for the current Trash move and queues subsequent confir
       items: { completed: 1, total: 3 },
     })
     expect(t.service.list().total).toBe(2)
-    expect(await readdir(join(root, 'library', 'removed'))).toEqual([])
+    await expect(readdir(join(t.root, 'library', 'removed'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
   } finally {
     release()
     await t.close()
   }
 })
 
-test('current catalogs reconcile interrupted removals without erasing OS-restored bundles', async () => {
+test('membership removal survives restart and explicit reopening restores the portable edits', async () => {
   const t = await setup()
   try {
-    await populate(t.service, t.root)
-    const photos = t.service.list().photos
+    await populate(t.service, t.root, 1)
+    const photo = t.service.list().photos[0]
+    await t.service.updateEdits(photo.id, { exposureEv: 0.5 }, 0)
+    await finished(t.service, t.service.deletePhotos([photo.id])!)
     await t.service.close()
-    const library = join(t.root, 'library')
-    const journal = new DatabaseSync(join(library, 'catalog.sqlite'))
-    const version = journal.prepare('PRAGMA user_version').get()
-    for (const photo of photos)
-      journal
-        .prepare('INSERT INTO removals VALUES (?, ?)')
-        .run(photo.id, `${photo.id}-${randomUUID()}`)
-    const entries = journal.prepare('SELECT id, staged FROM removals').all() as {
-      id: string
-      staged: string
-    }[]
-    // First: staged before crash. Second: already trashed. Third: intent before rename.
-    await rename(
-      join(library, 'originals', entries[0].id),
-      join(library, 'removed', entries[0].staged),
-    )
-    await rename(
-      join(library, 'originals', entries[1].id),
-      join(t.root, 'trash', entries[1].staged),
-    )
-    const restored = join(library, 'removed', 'manually-restored')
-    await mkdir(restored)
-    await writeFile(join(restored, 'original.jpg'), 'keep this recovered original')
-    journal.close()
-    const recovered = new PhotoLibrary(library, preview, () => {})
-    await recovered.open()
+    const reopened = new PhotoLibrary(join(t.root, 'library'), preview, () => {})
+    await reopened.open()
     try {
-      expect(recovered.list().total).toBe(2)
-      expect(await readFile(join(library, 'originals', entries[0].id, 'original.jpg'))).toBeTruthy()
-      expect(await readFile(join(restored, 'original.jpg'), 'utf8')).toBe(
-        'keep this recovered original',
-      )
-      const check = new DatabaseSync(join(library, 'catalog.sqlite'))
-      expect(check.prepare('SELECT * FROM removals').all()).toEqual([])
-      expect(check.prepare('PRAGMA user_version').get()).toEqual(version)
-      check.close()
+      expect(reopened.list().total).toBe(0)
+      await reopened.openPaths([join(t.root, 'imported-photos', photo.filename)])
+      expect(await reopened.getEdits(reopened.list().photos[0].id)).toMatchObject({
+        settings: { exposureEv: 0.5 },
+        canUndo: true,
+      })
     } finally {
-      await recovered.close()
+      await reopened.close()
     }
   } finally {
     await t.close()

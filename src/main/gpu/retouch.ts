@@ -4,6 +4,9 @@ import { maskCanonicalLensWgsl } from '../../shared/mask-geometry-wgsl'
 import type { RetouchBounds } from '../../shared/retouch'
 import {
   HDR_RETOUCH_KNEE,
+  RETOUCH_COLOR_MATCH_VERSION,
+  RETOUCH_SDR_SEAM_VERSION,
+  RETOUCH_SEAM_OFFSET_LIMIT,
   hdrRetouchLogRange,
   type HdrRetouchMapping,
   type RetouchColorMatch,
@@ -24,6 +27,8 @@ const retouchParameterWords = 72
 export const RETOUCH_PARAMETER_BYTES = retouchParameterWords * Uint32Array.BYTES_PER_ELEMENT
 
 export function retouchColorCalibrationBytes(colorMatch?: RetouchColorMatch) {
+  if (colorMatch?.version === RETOUCH_SDR_SEAM_VERSION)
+    return (5 + 3 * colorMatch.bounds[2] * colorMatch.bounds[3]) * Float32Array.BYTES_PER_ELEMENT
   return (
     ((colorMatch?.anchors.length ?? 0) * colorAnchorFloats +
       (colorMatch?.edgeAnchors?.length ?? 0) * edgeColorAnchorFloats) *
@@ -38,7 +43,7 @@ struct Params {
   repairOrigin:vec2f, outputOrigin:vec2f,
   sourceSize:vec2f, correctedSize:vec2f,
   correctionOffset:vec2f, regionWidth:u32, colorMatchCount:u32,
-  edgeColorMatchCount:u32, vertices:u32,
+  edgeColorMatchCount:u32, vertices:u32, seamGridStart:u32, seamContrast:f32,
   donor:vec4f, extent:vec4f, leftBias:vec4f, rightBias:vec4f,
   polygon:array<vec4f,8>
 }
@@ -102,6 +107,20 @@ fn matchEdges(base:vec3f, feature:vec3f, position:vec2f, anchorStart:u32, peak:f
 }
 
 fn matchSurroundings(rgb:vec3f, point:vec2f)->vec3f {
+  if(p.seamGridStart!=0u) {
+    let start=p.seamGridStart;
+    let size=vec2u(vec2f(calibration[start+3u],calibration[start+4u]));
+    let cell=clamp(point/f32(p.edge)*calibration[start]-.5-
+      vec2f(calibration[start+1u],calibration[start+2u]),vec2f(0.),vec2f(size-1u));
+    let lo=vec2u(floor(cell));
+    let hi=min(lo+1u,size-1u);
+    let data=start+5u;
+    let offset=mix(
+      mix(calibrationColor(data+3u*(lo.y*size.x+lo.x)),calibrationColor(data+3u*(lo.y*size.x+hi.x)),fract(cell.x)),
+      mix(calibrationColor(data+3u*(hi.y*size.x+lo.x)),calibrationColor(data+3u*(hi.y*size.x+hi.x)),fract(cell.x)),fract(cell.y));
+    let srgb=select(1.055*pow(rgb,vec3f(1./2.4))-.055,12.92*rgb,rgb<=vec3f(.0031308));
+    return linear(clamp(srgb*p.seamContrast+offset,vec3f(0.),vec3f(1.)));
+  }
   if(p.colorMatchCount==0u) { return rgb; }
   let lumaWeights=select(vec3f(.2126,.7152,.0722),vec3f(.2627,.678,.0593),p.hdrPeak>0.);
   let sum=max(1e-6,rgb.r+rgb.g+rgb.b);
@@ -291,21 +310,30 @@ export async function createRetouchGpu() {
           const parameters = new Uint32Array(retouchParameterWords),
             floats = new Float32Array(parameters.buffer),
             lut = c?.distortion ?? [1],
-            colorAnchorCount = colorMatch?.anchors.length ?? 0,
-            edgeColorAnchorCount = colorMatch?.edgeAnchors?.length ?? 0,
+            anchorMatch =
+              colorMatch?.version === RETOUCH_COLOR_MATCH_VERSION ? colorMatch : undefined,
+            colorAnchorCount = anchorMatch?.anchors.length ?? 0,
+            edgeColorAnchorCount = anchorMatch?.edgeAnchors?.length ?? 0,
             calibration = new Float32Array(
-              lut.length +
-                colorAnchorCount * colorAnchorFloats +
-                edgeColorAnchorCount * edgeColorAnchorFloats,
+              lut.length + retouchColorCalibrationBytes(colorMatch) / 4,
             )
           calibration.set(lut)
-          colorMatch?.anchors.forEach(({ x, y, gain, color, radius }, i) => {
+          if (colorMatch?.version === RETOUCH_SDR_SEAM_VERSION) {
+            parameters[22] = lut.length
+            floats[23] = colorMatch.contrast
+            calibration.set([colorMatch.side, ...colorMatch.bounds], lut.length)
+            const bytes = Buffer.from(colorMatch.offsets, 'base64')
+            for (let i = 0; i < bytes.length; i++)
+              calibration[lut.length + 5 + i] =
+                (Math.max(-127, bytes[i] - 128) * RETOUCH_SEAM_OFFSET_LIMIT) / (127 * 255)
+          }
+          anchorMatch?.anchors.forEach(({ x, y, gain, color, radius }, i) => {
             calibration.set(
               [x, y, ...gain, ...color, ...radius],
               lut.length + i * colorAnchorFloats,
             )
           })
-          colorMatch?.edgeAnchors?.forEach(({ x, y, gain, color, radius, spatialRadius }, i) => {
+          anchorMatch?.edgeAnchors?.forEach(({ x, y, gain, color, radius, spatialRadius }, i) => {
             calibration.set(
               [x, y, ...gain, ...color, ...radius, spatialRadius],
               lut.length + colorAnchorCount * colorAnchorFloats + i * edgeColorAnchorFloats,

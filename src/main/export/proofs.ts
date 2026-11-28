@@ -196,8 +196,11 @@ export class OutputProofs {
       signal.throwIfAborted()
       const pixelKey = outputProofPixelKey(request.options, source.hdr),
         hdr = JSON.parse(pixelKey).output === 'hdr'
-      if (source.photo.assetKind !== 'derived' && (await hashFile(source.path)) !== source.photo.id)
-        throw new Error('The managed output preview original is damaged.')
+      if (
+        source.photo.assetKind !== 'derived' &&
+        (await hashFile(source.path)) !== (source.photo.sourceSha256 ?? source.photo.id)
+      )
+        throw new Error('The output preview original is damaged.')
       const dimensions = source.processing.metadata.mergeMaster?.asset ?? source.photo
       if (!dimensions.width || !dimensions.height)
         throw new Error('Output preview source dimensions are unavailable.')

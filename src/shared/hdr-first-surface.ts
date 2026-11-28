@@ -315,9 +315,10 @@ export function hdrFirstSurfaceOfferMatches(
   request: HdrFirstSurfaceRequest,
   photoId: string,
   requestId: string,
+  originalSha256 = photoId,
 ): boolean {
   try {
-    return checkedOfferMatches(offer, request, photoId, requestId)
+    return checkedOfferMatches(offer, request, photoId, requestId, originalSha256)
   } catch {
     return false
   }
@@ -328,6 +329,7 @@ function checkedOfferMatches(
   request: HdrFirstSurfaceRequest,
   photoId: string,
   requestId: string,
+  originalSha256: string,
 ): boolean {
   const identity = offer.identity
   const width = Math.round(request.viewport.width * request.dpr)
@@ -336,7 +338,8 @@ function checkedOfferMatches(
     offer.version !== HDR_FIRST_SURFACE_VERSION ||
     offer.photoId !== photoId ||
     offer.requestId !== requestId ||
-    identity.originalSha256 !== photoId ||
+    !/^[a-f0-9]{64}$/.test(originalSha256) ||
+    identity.originalSha256 !== originalSha256 ||
     !/^[a-f0-9]{64}$/.test(identity.parentWorkingKey) ||
     !/^[a-f0-9]{64}$/.test(offer.sha256) ||
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(offer.surfaceId) ||

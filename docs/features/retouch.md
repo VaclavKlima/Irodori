@@ -99,6 +99,17 @@ the accepted version. At Fit, look for a visible outline. At 100%,
 check corners, texture and remnants of the removed object before applying either
 result. The existing match remains the default while photographic review is open.
 
+On opaque SDR JPEG and PNG, both controls can also match dark, textured
+surfaces. When the smooth-surface fit cannot establish a correction, the
+worker looks for corresponding light and dark details around the repair.
+It measures the color difference at the boundary and interpolates it through
+the fill. It reduces excess contrast only when a separate set of boundary
+samples favors that version. The automatic match uses clean pixels in the
+disclosed crop. The native comparison uses the working-image seam probes.
+Click **Compare native seam match** again to return to the previous color
+match or the uncorrected fill. A declined match keeps the reviewed preview
+available for Apply or Discard.
+
 ## Console Retouch
 
 An explicit request in the managed Console can generate and apply one repair
@@ -521,3 +532,45 @@ protected and zero-coverage pixels, and the shared Retouch lifecycle through
 restart and frozen SDR/HDR export. All eight stages passed with 1,100 test
 passes and zero failures in 102.5 seconds. The 34 Linux-only native RAW skips
 caused exit 2. [Local verification](../../artifacts/verification/2026-11-19T11-53-49.342Z-check-DcVbfS/summary.md)
+
+### Dark textured SDR repairs on Bazzite
+
+On November 28, both matchers declined a 900 × 900 SDR repair that removed
+lettering from dark timber. The smooth-surface estimator requires usable
+signal in every color channel. Dark blue values and variations along the
+grain left too little evidence for its fit. The patch also had stronger
+contrast than the surrounding wood.
+
+The SDR worker now checks whether light and dark details correspond across
+multiple neighborhoods. It estimates local color offsets from comparable
+pixels and interpolates them through the repair on a grid of at most
+128 × 128 cells. A versioned recipe stores the portion used by the mask.
+Spatially separate samples must confirm the improvement. They stay out of
+the accepted fit. The worker evaluates contrast reduction against the same
+samples. The GPU applies the recipe to the original generated pixels and
+then composites with the existing effective coverage. This uses the
+boundary interpolation principle described by Pérez, Gangnet and Blake.
+[Poisson Image Editing](https://www.cs.jhu.edu/~misha/Fall07/Papers/Perez03.pdf)
+
+The original unmatched GPU render reproduced the reported draft byte for byte.
+Across 2,996 boundary pairs, the median absolute step in 8-bit sRGB luma
+fell from 10.69 to 3.00 with the automatic match and 3.33 with the native
+comparison. The corresponding means were 12.13, 4.68 and 5.25. All
+754,679 zero-coverage pixels in the crop retained their original Float32
+words. The RX 7900 XTX and integrated Ryzen 9 7900X3D Radeon produced
+identical review PNGs with RADV Mesa 26.3.1. At native size, some generated
+grain and small discontinuities along the beams remain visible.
+[Private comparison](../../artifacts/research/retouch-color-match/wood-review-ezmy3W/comparison.png),
+[measurements](../../artifacts/research/retouch-color-match/wood-review-ezmy3W/seam-measurements.json),
+[Apple Silicon verification](https://github.com/VaclavKlima/Irodori/issues/150).
+
+The five focused targets recorded 1,147 passes in 98.24 seconds, with the
+Wayland layout check deferred. Its approved foreground rerun passed in
+6.8 seconds. The final isolated Editor run recorded 1,137 passes in
+83.64 seconds, including returning to a previously reviewed texture, both
+buttons, refusal feedback, Apply, Undo/Redo, cold reopen and frozen SDR JPEG
+pixels. The launcher tests used a temporary directory with the checkout's
+Vite dependency available to their isolated fixtures.
+[Combined verification](../../artifacts/verification/2026-11-28T10-27-26.609Z-check-IMFqyd/summary.md),
+[final Editor run](../../artifacts/verification/2026-11-28T10-31-15.486Z-check-G9We10/summary.md),
+[foreground layout](../../artifacts/verification/playwright-1795862062100-45f92768-14c0-4d3f-adda-aa332e4a3615/playwright/summary.json).

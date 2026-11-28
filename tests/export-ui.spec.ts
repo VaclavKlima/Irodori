@@ -349,9 +349,9 @@ test('an active export permits a new file import while preserving the current ph
         'true',
       )
     expect((await readdir(destination)).sort()).toEqual(['alpine-lake.jpg', 'mountain-ridge.jpg'])
-    expect(await readdir(join(irodori.userDataDir, 'library', 'staging'))).toEqual([])
+    expect(await readdir(join(irodori.userDataDir, 'folder-library-v1', 'staging'))).toEqual([])
     expect(
-      await readdir(join(irodori.userDataDir, 'library', 'export-work', exportId)).catch(
+      await readdir(join(irodori.userDataDir, 'folder-library-v1', 'export-work', exportId)).catch(
         (error) => {
           if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
           throw error
@@ -495,7 +495,7 @@ test('header export awaits pending ranges and includes unloaded photos hidden by
   irodori,
 }) => {
   test.setTimeout(90000)
-  await seedLargeBrowser(irodori.app, irodori.page, irodori.userDataDir, 125)
+  await seedLargeBrowser(irodori.app, irodori.page, 125)
   const { app, page } = await irodori.restart()
   await page
     .getByRole('navigation', { name: 'Workspaces' })

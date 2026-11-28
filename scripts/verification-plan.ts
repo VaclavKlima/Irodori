@@ -17,6 +17,7 @@ interface Suite {
   explicitOnly?: boolean
 }
 const definitions: Suite[] = [
+  { file: 'portable-edits', group: 'service', scopes: ['adjustments', 'library'] },
   {
     file: 'retouch-lifecycle',
     group: 'electron',
@@ -718,6 +719,7 @@ const definitions: Suite[] = [
   { file: 'continuous-scroll-context', group: 'service', scopes: ['library'] },
   { file: 'workspace-recovery', group: 'service', scopes: ['library'] },
   { file: 'continuous-scroll-ui', group: 'electron', scopes: ['library', 'ui'] },
+  { file: 'folder-storage-ui', group: 'electron', scopes: ['library', 'ui'], exclusive: true },
   { file: 'workspace-recovery-ui', group: 'electron', scopes: ['library', 'ui'] },
   { file: 'work-scheduler', group: 'node', scopes: ['library', 'preview'] },
   { file: 'catalog-import-completion', group: 'node', scopes: ['library'] },
@@ -737,6 +739,8 @@ const definitions: Suite[] = [
     scopes: ['ui', 'preview', 'library'],
     exclusive: true,
   },
+  { file: 'folder-export', group: 'raw-gpu', scopes: ['library'] },
+  { file: 'folder-storage', group: 'service', scopes: ['library'] },
   { file: 'import-pipeline', group: 'service', scopes: ['library'] },
   { file: 'import-preparation-raw', group: 'raw-gpu', scopes: ['library'] },
   {
@@ -977,6 +981,18 @@ const definitions: Suite[] = [
     exclusive: true,
   },
   { file: 'retouch-ui', group: 'electron', scopes: ['adjustments', 'ui'], exclusive: true },
+  {
+    file: 'retouch-color-match-editor',
+    group: 'electron',
+    scopes: ['adjustments', 'ui'],
+    exclusive: true,
+  },
+  {
+    file: 'retouch-object-selection',
+    group: 'electron',
+    scopes: ['adjustments', 'ui'],
+    exclusive: true,
+  },
   { file: 'sunflower-fidelity', group: 'electron', scopes: ['ui'], exclusive: true },
   { file: 'desktop-package', group: 'raw-gpu', scopes: [], exclusive: true },
   { file: 'desktop-integration', group: 'node', scopes: ['ui'] },

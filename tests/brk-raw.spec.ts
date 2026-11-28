@@ -3,9 +3,9 @@ import { runMerge as runMergeReference } from './merge-reference-engine'
 /* eslint-disable no-empty-pattern -- Playwright requires destructured fixtures for TestInfo. */
 import { expect, test } from '@playwright/test'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import sharp from 'sharp'
 import { RawGpuRenderer } from '../src/main/gpu/raw-renderer'
 import { loadPreparation, savePreparation } from '../src/main/merge/preparation-cache'
@@ -90,9 +90,7 @@ for (const stem of stems)
           new PreviewProcess(workerPath),
           () => {},
           undefined,
-          async (path) => {
-            await rename(path, join(root, 'trash', basename(path)))
-          },
+          undefined,
           new PreviewProcess(workerPath),
           resolve('out/main/merge-worker.js'),
           undefined,

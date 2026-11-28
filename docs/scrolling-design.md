@@ -18,6 +18,8 @@ and dialogs restart closed. Check `checkpoints-ui` and `checkpoints-native`.
 
 ## Collection behavior
 
+Editor Photos and Library share a device-local folder selector. **All Photos** includes every registered folder. Folder identity is part of the read, cache and scroll context. Ranges use the current folder, and selections outside the view remain selected. A group wholly within the folder retains its cover and expansion. Members of a cross-folder group appear as individual rows in a filtered view, and whole-group commands still resolve the complete group. Opening a folder or accepting an import selects that location. Recursive opens and files from multiple folders return to All Photos.
+
 Editor Photos, grouped Library, import review, and task errors have independent native scrollbars. Their scroll extents represent the entire known collection. Discovery increases the import extent as records become known. Virtual rows render the viewport plus two overscan rows, with stable placeholders for records still being read. Card dimensions never grow to accommodate a cache limit. Task errors use measured, fully readable rows in a separate area capped at 240 pixels; measurements of hidden rows are ignored.
 
 Scrolling never changes selection, browser focus, or the active preview. Explicit navigation reveals its destination at the nearest edge. Selected IDs, the range anchor, Editor active photo, browser focus, and pending selection operations are independent of the record cache. Eviction changes none of them. Whole-group and range operations resolve all current members across loaded and unloaded records.

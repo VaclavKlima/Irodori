@@ -27,6 +27,7 @@ export interface GalleryEntry {
   mergeSourceCount?: number
 }
 export interface GalleryRevision {
+  folderId?: string
   catalogRevision: number
   revision: number
 }

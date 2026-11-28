@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { revealEditorPhoto, revealImportCandidate } from './collection-ui.helpers'
 import { copyFile, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -38,15 +39,12 @@ test('reviews a folder, excludes photos, copies originals, persists, and marks d
   await expect(page.getByTestId('preview-filename')).toHaveText('výlet.jpg')
   const catalog = await page.evaluate(() => window.irodori.listPhotos())
   expect(catalog.total).toBe(1)
-  const stored = join(
-    irodori.userDataDir,
-    'library',
-    'originals',
+  const stored = registeredFixtureSource(
+    join(irodori.userDataDir, 'folder-library-v1'),
     catalog.photos[0].id,
-    'original.jpg',
   )
   expect(await readFile(stored)).toEqual(original)
-  expect(await readdir(join(irodori.userDataDir, 'library', 'staging'))).toEqual([])
+  expect(await readdir(join(irodori.userDataDir, 'folder-library-v1', 'staging'))).toEqual([])
   await rm(source, { recursive: true })
   const restarted = await irodori.restart()
   await expect(restarted.page.getByTestId('preview-filename')).toHaveText('výlet.jpg')
@@ -58,12 +56,12 @@ test('reviews a folder, excludes photos, copies originals, persists, and marks d
     )
     .toBeGreaterThan(0)
   await mkdir(source)
-  await writeFile(join(source, 'renamed.jpg'), original)
+  await writeFile(join(source, 'výlet.jpg'), original)
   await restarted.page.getByRole('button', { name: 'Import photos', exact: true }).click()
-  await choose(restarted.app, restarted.page, [join(source, 'renamed.jpg')])
+  await choose(restarted.app, restarted.page, [join(source, 'výlet.jpg')])
   await expect(restarted.page.getByTestId('import-status')).toContainText('Ready to import')
   await expect(restarted.page.getByTestId('import-status')).toContainText('1 awaiting checks')
-  await expect(restarted.page.getByRole('checkbox', { name: 'Import renamed.jpg' })).toBeEnabled()
+  await expect(restarted.page.getByRole('checkbox', { name: 'Import výlet.jpg' })).toBeEnabled()
   await restarted.page.getByRole('button', { name: 'Import 1 photos', exact: true }).click()
   await expectImportComplete(restarted.page)
   expect((await restarted.page.evaluate(() => window.irodori.listPhotos())).total).toBe(1)
@@ -95,7 +93,7 @@ test('supports picker cancellation, nonrecursive folders, select all and keyboar
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   expect((await page.evaluate(() => window.irodori.listPhotos())).total).toBe(0)
-  expect(await readdir(join(irodori.userDataDir, 'library', 'staging'))).toEqual([])
+  expect(await readdir(join(irodori.userDataDir, 'folder-library-v1', 'staging'))).toEqual([])
 })
 
 test('reviews and browses a library across loaded and unloaded records', async ({
@@ -156,7 +154,7 @@ test('reviews and browses a library across loaded and unloaded records', async (
     .click({ modifiers: ['Shift'] })
   await expect(page.getByTestId('selection-count')).toHaveText('61 selected')
   await page.keyboard.press('Delete')
-  await expect(page.getByRole('dialog')).toContainText('Move 61 photos to Trash?')
+  await expect(page.getByRole('dialog')).toContainText('Remove 61 photos from Library?')
   await page.keyboard.press('Escape')
   await page
     .getByRole('button', { name: `Select ${oldest}`, exact: true })
@@ -164,7 +162,7 @@ test('reviews and browses a library across loaded and unloaded records', async (
   await expect(page.getByTestId('selection-count')).toHaveText('60 selected')
   await isolateTrash(app)
   await page.keyboard.press('Delete')
-  await page.getByRole('button', { name: 'Move to Trash', exact: true }).click()
+  await page.getByRole('button', { name: 'Remove from Library', exact: true }).click()
   await expect
     .poll(async () => (await page.evaluate(() => window.irodori.listPhotos())).total)
     .toBe(1)

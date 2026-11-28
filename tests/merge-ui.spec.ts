@@ -237,7 +237,7 @@ test('shared Actions menu hides inapplicable merges and preserves pending right-
   await expect(page.getByRole('menu')).toHaveCount(0)
   await hold.evaluate((h) => h.release())
   await expect(
-    page.getByRole('menuitem', { name: 'Move 2 selected photos to Trash…' }),
+    page.getByRole('menuitem', { name: 'Remove 2 selected photos from Library…' }),
   ).toBeVisible()
   await expect(page.getByRole('menuitem', { name: 'Merge selected photos to HDR…' })).toHaveCount(0)
   await page.keyboard.press('Escape')
@@ -254,7 +254,7 @@ test('shared Actions menu hides inapplicable merges and preserves pending right-
   await expect(page.getByRole('menuitem', { name: 'Copy edits', exact: true })).toBeFocused()
   await page.keyboard.press('End')
   await expect(
-    page.getByRole('menuitem', { name: 'Move 2 selected photos to Trash…' }),
+    page.getByRole('menuitem', { name: 'Remove 2 selected photos from Library…' }),
   ).toBeFocused()
   const bounds = await page.getByRole('menu').boundingBox()
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(1092)

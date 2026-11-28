@@ -1,3 +1,4 @@
+import { FolderSelect } from './FolderSelect'
 import { useCollection } from '../hooks/useCollection'
 import { useCollectionThumbnails } from '../hooks/useCollectionThumbnails'
 import { CollectionThumbnail } from './CollectionThumbnail'
@@ -6,7 +7,8 @@ import { captureAnchor, collectionWindow, locateAnchor } from '../collections/la
 import type { WorkspaceState } from '../../../shared/workspace'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Layers, Search } from 'lucide-react'
-import type { Photo, PhotoReference } from '../../../shared/contracts'
+import { sourceStatusLabel } from './photo-source-status'
+import type { FolderLocation, Photo, PhotoReference } from '../../../shared/contracts'
 import {
   BROWSE_CHUNK_SIZE,
   browseSectionKey,
@@ -73,6 +75,13 @@ export function AllPhotos({
   onFocusPhoto,
   onOpen,
   onContextMenu,
+  onOpenFolder,
+  folderId,
+  onFolderChange,
+  folders,
+  locating,
+  onLocate,
+  onRefreshFolders,
   onImport,
   onError,
   initialState,
@@ -89,6 +98,13 @@ export function AllPhotos({
   onFocusPhoto: (photo: BrowsePhoto | null) => void
   onOpen: (id: string, doubleClick?: boolean) => void
   onContextMenu: (photo: Photo, element: HTMLElement, x: number, y: number) => void
+  onOpenFolder: () => void
+  folderId?: string
+  onFolderChange: (id?: string) => void
+  folders: FolderLocation[]
+  locating: string | null
+  onLocate: (id: string) => void
+  onRefreshFolders: () => void
   onImport: () => void
   onError: (message: string) => void
 }) {
@@ -183,7 +199,10 @@ export function AllPhotos({
       const currentScroll = currentView.active
         ? (viewport.current?.scrollTop ?? currentView.scrollTop)
         : currentView.scrollTop
-      reset = reset || currentView.presentation.query.search !== nextQuery.search
+      reset =
+        reset ||
+        currentView.presentation.query.search !== nextQuery.search ||
+        currentView.presentation.query.folderId !== nextQuery.folderId
       const scrollTicket = scrollRevision.current
       const oldLayout = createBrowseLayout(
         currentView.presentation.summary?.sections ?? [],
@@ -203,7 +222,8 @@ export function AllPhotos({
       const changed =
         currentView.presentation.summary?.revision !== summary.revision ||
         currentView.presentation.query.search !== nextQuery.search ||
-        currentView.presentation.query.grouping !== nextQuery.grouping
+        currentView.presentation.query.grouping !== nextQuery.grouping ||
+        currentView.presentation.query.folderId !== nextQuery.folderId
       let nextScroll = reset ? 0 : currentScroll
       if (anchor && !reset && changed) {
         const index = await locateAnchor(
@@ -328,6 +348,16 @@ export function AllPhotos({
     },
     [refreshRunner],
   )
+  useEffect(() => {
+    if (queryRef.current.folderId === folderId) return
+    const next = { ...queryRef.current }
+    if (folderId) next.folderId = folderId
+    else delete next.folderId
+    queryRef.current = next
+    setQuery(next)
+    onState({ query: next })
+    void refresh(next, true)
+  }, [folderId, onState, refresh])
   const retryRefresh = useCallback(() => {
     if (retryTimer.current) return
     retryTimer.current = setTimeout(() => {
@@ -462,7 +492,7 @@ export function AllPhotos({
     if (!storedPresentation.summary) return
     const { query, summary } = storedPresentation
     collection.controller.configure(
-      `${query.search}:${query.grouping}:${summary.revision}`,
+      JSON.stringify([query.folderId, query.search, query.grouping, summary.revision]),
       summary.total,
       async (offset) => ({
         records: (await globalThis.window.irodori.getBrowseChunk(query, offset, summary.revision))
@@ -610,6 +640,9 @@ export function AllPhotos({
     >
       <div className={styles.toolbar}>
         <h1>Library</h1>
+        <label className={styles.grouping}>
+          <FolderSelect folders={folders} selected={folderId} onChange={onFolderChange} />
+        </label>
         <label className={styles.search}>
           <Search size={15} />
           <input
@@ -658,6 +691,22 @@ export function AllPhotos({
         </button>
       </div>
       <div className={styles.selection}>
+        <button data-focus-key="refresh-folders" disabled={!!locating} onClick={onRefreshFolders}>
+          Refresh folders
+        </button>
+        {query.folderId &&
+          (locating === query.folderId ||
+            folders.some(
+              (folder) => folder.id === query.folderId && folder.availability === 'offline',
+            )) && (
+            <button
+              data-focus-key="locate-folder"
+              disabled={!!locating}
+              onClick={() => onLocate(query.folderId!)}
+            >
+              {locating ? 'Locating…' : 'Locate Folder…'}
+            </button>
+          )}
         <span role="status" data-testid="browse-selection-count">
           {presentation.summary?.total ?? 0} matching · {selected.size} selected
           {presentation.summary?.outsideSelected
@@ -761,7 +810,16 @@ export function AllPhotos({
           </div>
         ) : presentation.summary?.total === 0 ? (
           <div className={styles.empty}>
-            {query.search ? 'No photos match your search.' : 'Your library is empty.'}
+            {query.search
+              ? 'No photos match your search.'
+              : query.folderId
+                ? 'No photographs in this folder.'
+                : 'Your library is empty.'}
+            {!query.search && (
+              <button data-focus-key="open-folder" onClick={onOpenFolder}>
+                Open Folder
+              </button>
+            )}
             {!query.search && (
               <button data-focus-key="import" onClick={onImport}>
                 Import photos
@@ -878,6 +936,9 @@ export function AllPhotos({
                           </span>
                           <span className={styles.caption}>
                             <span>{photo.filename}</span>
+                            {sourceStatusLabel(photo.sourceStatus) && (
+                              <small>{sourceStatusLabel(photo.sourceStatus)}</small>
+                            )}
                             {photo.dateOrigin.kind === 'merge-reference' && (
                               <Layers size={12} className={styles.origin} aria-label={origin} />
                             )}

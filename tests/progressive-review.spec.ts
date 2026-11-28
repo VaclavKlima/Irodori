@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { expect, test } from '@playwright/test'
 import { copyFile, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
@@ -210,7 +211,7 @@ test('accepts unchecked files and prepares selected unique staged originals only
     expect(t.service.list().total).toBe(1)
     expect(
       await readFile(
-        join(t.root, 'library', 'originals', t.service.list().photos[0].id, 'original.jpg'),
+        registeredFixtureSource(join(t.root, 'library'), t.service.list().photos[0].id),
       ),
     ).toEqual(await readFile(photo))
     const next = await scan(t.service, [duplicate])
@@ -252,7 +253,7 @@ test('retries identical selected content after preparation fails and skips only 
     expect(imported).toHaveLength(1)
     expect(imported[0].filename).toBe('retry.jpg')
     expect(
-      await readFile(join(t.root, 'library', 'originals', imported[0].id, 'original.jpg')),
+      await readFile(registeredFixtureSource(join(t.root, 'library'), imported[0].id)),
     ).toEqual(await readFile(photo))
     expect(await readdir(join(t.root, 'library', 'staging'))).toEqual([])
   } finally {

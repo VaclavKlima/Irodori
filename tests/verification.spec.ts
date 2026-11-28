@@ -1,7 +1,7 @@
 /* eslint-disable no-empty-pattern -- Playwright requires destructured fixture arguments. */
 import { expect, test } from '@playwright/test'
 import type { FullConfig, FullResult, TestCase, TestResult } from '@playwright/test/reporter'
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -1225,6 +1225,7 @@ async function developmentLauncherFixture(runtime: string) {
     ),
   )
   await Promise.all([
+    symlink(resolve('node_modules/vite'), join(directory, 'node_modules/vite'), 'junction'),
     writeFile(join(directory, 'scripts/dev-mcp.mjs'), launcher),
     ...['development-supervisor.mjs', 'development-protocol.mjs'].map(async (name) =>
       writeFile(join(directory, 'scripts', name), await readFile(join('scripts', name))),

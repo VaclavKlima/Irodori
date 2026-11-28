@@ -1,9 +1,8 @@
-import { seedFixtureEdits } from './catalog-fixture.helpers'
+import { fixtureFolder, registeredFixtureSource } from './folder-storage.helpers'
 import { test, expect } from '@playwright/test'
 import { cp, mkdir, mkdtemp, rm, readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
-import { DatabaseSync } from 'node:sqlite'
 import { PhotoLibrary } from './photo-library.helpers'
 import { PreviewEngine } from '../src/main/preview-engine'
 import { PreviewProcess } from '../src/main/preview-process'
@@ -96,44 +95,28 @@ for (const count of [2, 3, 5, 9])
         )
       try {
         await library.open()
-        const db = new DatabaseSync(join(root, 'catalog.sqlite')),
+        const publish = await fixtureFolder(library.catalogCommands, root + '-photos')
+        const bytes = await readFile(path),
           ids: string[] = []
-        try {
-          for (let i = 0; i < count; i++) {
-            const id = createHash('sha256').update(`${count}:${iteration}:${i}`).digest('hex'),
-              directory = join(root, 'originals', id)
-            ids.push(id)
-            await mkdir(directory, { recursive: true })
-            await cp(path, join(directory, 'original.arw'))
-            const photo = {
+        for (let i = 0; i < count; i++) {
+          const id = createHash('sha256').update(`${count}:${iteration}:${i}`).digest('hex')
+          const photo = await publish(
+            {
               id,
               filename: `calibration-${i}.ARW`,
               format: 'ARW',
               width: 5496,
               height: 3672,
-              bytes: (await stat(path)).size,
-              importedAt: '2026',
+              bytes: bytes.byteLength,
+              importedAt: '2026-01-01T00:00:00Z',
               thumbnailUrl: '',
               previewUrl: '',
               previewSource: 'decoded',
-            }
-            db.prepare("INSERT INTO photos VALUES (?, ?, ?, 'hdr-v1')").run(
-              id,
-              '2026',
-              JSON.stringify(photo),
-            )
-            db.prepare('INSERT INTO processing VALUES (?, ?)').run(
-              id,
-              JSON.stringify({
-                metadata,
-                settings: { distortion: true, vignetting: true, chromaticAberration: true },
-                revision: 0,
-              }),
-            )
-            seedFixtureEdits(db)
-          }
-        } finally {
-          db.close()
+            },
+            bytes,
+            metadata,
+          )
+          ids.push(photo.id)
         }
         const start = performance.now(),
           review = await library.createMergeReview(ids, 'noise'),
@@ -151,7 +134,7 @@ for (const count of [2, 3, 5, 9])
         expect(reused.measurements!.attempts).toHaveLength(0)
         expect(reused.measurements!.preparation.every((p) => p.reused)).toBe(true)
         const publicationStart = Date.now(),
-          taskId = library.startMerge(review.id, updated.revision)
+          taskId = library.startMerge(review.id, updated.revision, root + '-photos')
         await expect
           .poll(() => library.listTasks().find((t) => t.id === taskId)?.finishedAt, {
             timeout: 180000,
@@ -180,6 +163,7 @@ for (const count of [2, 3, 5, 9])
       } finally {
         await library.close()
         await rm(root, { recursive: true, force: true })
+        await rm(root + '-photos', { recursive: true, force: true })
       }
     }
     const measurements = {
@@ -257,40 +241,24 @@ for (const count of [2, 3, 5, 9])
         )
       try {
         await library.open()
-        const db = new DatabaseSync(join(root, 'catalog.sqlite'))
-        try {
-          for (const s of originals) {
-            const directory = join(root, 'originals', s.id)
-            await mkdir(directory, { recursive: true })
-            await cp(s.path, join(directory, 'original.arw'))
-            db.prepare("INSERT INTO photos VALUES (?, ?, ?, 'hdr-v1')").run(
-              s.id,
-              '2026',
-              JSON.stringify({
-                id: s.id,
-                filename: basename(s.path),
-                format: 'ARW',
-                width: 5496,
-                height: 3672,
-                bytes: s.bytes,
-                importedAt: '2026',
-                thumbnailUrl: '',
-                previewUrl: '',
-                previewSource: 'decoded',
-              }),
-            )
-            db.prepare('INSERT INTO processing VALUES (?, ?)').run(
-              s.id,
-              JSON.stringify({
-                metadata: s.metadata,
-                settings: { distortion: true, vignetting: true, chromaticAberration: true },
-                revision: 0,
-              }),
-            )
-            seedFixtureEdits(db)
-          }
-        } finally {
-          db.close()
+        const publish = await fixtureFolder(library.catalogCommands, root + '-photos')
+        for (const original of originals) {
+          await publish(
+            {
+              id: original.id,
+              filename: basename(original.path),
+              format: 'ARW',
+              width: 5496,
+              height: 3672,
+              bytes: original.bytes,
+              importedAt: '2026-01-01T00:00:00Z',
+              thumbnailUrl: '',
+              previewUrl: '',
+              previewSource: 'decoded',
+            },
+            await readFile(original.path),
+            original.metadata,
+          )
         }
         const start = Date.now(),
           review = await library.createMergeReview(
@@ -300,7 +268,7 @@ for (const count of [2, 3, 5, 9])
           preview = await library.requestMergePreview(review.id, review.revision),
           cold = await library.getMergeDiagnostics(review.id, review.revision),
           publicationStart = Date.now(),
-          taskId = library.startMerge(review.id, review.revision)
+          taskId = library.startMerge(review.id, review.revision, root + '-photos')
         await expect
           .poll(() => library.listTasks().find((t) => t.id === taskId)?.finishedAt, {
             timeout: 180000,
@@ -335,13 +303,14 @@ for (const count of [2, 3, 5, 9])
         })
         if (iteration === 0)
           await cp(
-            join(root, 'originals', task.resultPhotoId!),
+            dirname(registeredFixtureSource(root, task.resultPhotoId!)),
             info.outputPath('published-master'),
             { recursive: true },
           )
       } finally {
         await library.close()
         await rm(root, { recursive: true, force: true })
+        await rm(root + '-photos', { recursive: true, force: true })
       }
     }
     const measurements = {

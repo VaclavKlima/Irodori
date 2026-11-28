@@ -38,6 +38,7 @@ export function useFullPreview(
   firstSurface?: HdrFirstSurfaceRequest,
   ordinaryRaster = false,
   cropRevision?: number,
+  originalSha256 = photoId,
 ) {
   const { begin } = useForegroundActivity(photoId, undefined, enabled)
   const latestRevision = useRef(0)
@@ -49,23 +50,34 @@ export function useFullPreview(
     requestId: string
     firstSurface?: HdrFirstSurfaceRequest
   } | null>(null)
-  const isFirstSurfaceCurrent = useCallback((offer: HdrFirstSurfaceOffer) => {
-    const current = activeRequest.current,
-      snapshot = latestFirstSurface.current
-    if (!current?.firstSurface || !snapshot) return false
-    try {
-      return (
-        hdrFirstSurfaceOfferMatches(
-          offer,
-          current.firstSurface,
-          current.photoId,
-          current.requestId,
-        ) && hdrFirstSurfaceOfferMatches(offer, snapshot, current.photoId, current.requestId)
-      )
-    } catch {
-      return false
-    }
-  }, [])
+  const isFirstSurfaceCurrent = useCallback(
+    (offer: HdrFirstSurfaceOffer) => {
+      const current = activeRequest.current,
+        snapshot = latestFirstSurface.current
+      if (!current?.firstSurface || !snapshot) return false
+      try {
+        return (
+          hdrFirstSurfaceOfferMatches(
+            offer,
+            current.firstSurface,
+            current.photoId,
+            current.requestId,
+            originalSha256,
+          ) &&
+          hdrFirstSurfaceOfferMatches(
+            offer,
+            snapshot,
+            current.photoId,
+            current.requestId,
+            originalSha256,
+          )
+        )
+      } catch {
+        return false
+      }
+    },
+    [originalSha256],
+  )
   useEffect(
     () => () => {
       displayedLease.current?.release()

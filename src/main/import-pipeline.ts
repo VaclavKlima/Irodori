@@ -28,7 +28,8 @@ interface Job<T> {
 }
 interface PipelineHooks<T> {
   copy(candidate: T): Promise<StagedOriginal>
-  known(hash: string): 'duplicate' | 'deleted' | undefined
+  key?(hash: string, candidate: T): string
+  known(hash: string, candidate: T): 'duplicate' | 'deleted' | undefined
   prepare(
     processor: PreviewProcessor,
     staged: StagedOriginal,
@@ -116,20 +117,22 @@ export async function runImportPipeline<T extends { bytes: number }>(
       const duplicates: Promise<void>[] = []
       try {
         const hash = job.staged?.hash
-        const owners = hash ? reservations.get(hash) : undefined
+        const key = hash && (hooks.key?.(hash, job.candidate) ?? hash)
+        const owners = key ? reservations.get(key) : undefined
         if (owners?.[0] === job) {
           owners.shift()
           if (outcome) {
-            if (outcome === 'imported') published.add(hash!)
-            reservations.delete(hash!)
+            if (outcome === 'imported') published.add(key!)
+            reservations.delete(key!)
             for (const duplicate of owners)
               duplicates.push(
-                finish(duplicate, hooks.known(hash!) === 'deleted' ? 'deleted' : 'duplicate').catch(
-                  failed,
-                ),
+                finish(
+                  duplicate,
+                  hooks.known(hash!, duplicate.candidate) === 'deleted' ? 'deleted' : 'duplicate',
+                ).catch(failed),
               )
           } else if (owners.length) enqueue(owners[0])
-          else reservations.delete(hash!)
+          else reservations.delete(key!)
         }
       } catch (reason) {
         failed(reason)
@@ -176,15 +179,16 @@ export async function runImportPipeline<T extends { bytes: number }>(
         try {
           job.staged = await hooks.copy(candidate)
           signal.throwIfAborted()
-          const known = hooks.known(job.staged.hash)
-          if (known || published.has(job.staged.hash)) await finish(job, known ?? 'duplicate')
+          const key = hooks.key?.(job.staged.hash, candidate) ?? job.staged.hash
+          const known = hooks.known(job.staged.hash, candidate)
+          if (known || published.has(key)) await finish(job, known ?? 'duplicate')
           else {
-            const owners = reservations.get(job.staged.hash)
+            const owners = reservations.get(key)
             if (owners) {
               owners.push(job)
               job.state = 'waiting'
             } else {
-              reservations.set(job.staged.hash, [job])
+              reservations.set(key, [job])
               enqueue(job)
             }
           }

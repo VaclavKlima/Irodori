@@ -77,7 +77,10 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi {
     request: import('./retouch').PrepareRetouchRequest,
   ): Promise<import('./retouch').PreparedRetouch>
   generateRetouch(id: string): Promise<import('./retouch').RetouchGenerationResult>
-  setRetouchColorMatch(id: string, enabled: boolean | 'native'): Promise<void>
+  setRetouchColorMatch(
+    id: string,
+    choice: import('./retouch').RetouchColorMatchChoice,
+  ): Promise<Pick<import('./retouch').PreparedRetouch, 'colorMatched' | 'nativeColorMatched'>>
   cancelRetouch(id: string, scope?: 'generation' | 'draft'): Promise<void>
   refineRetouchTexture(id: string): Promise<import('./retouch').TextureRefinementResult>
   discardRetouchTexture(id: string): Promise<void>
@@ -126,8 +129,9 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi {
     photoId: string,
     direction?: -1 | 0 | 1,
     revision?: import('./stacks').GalleryRevision,
+    folderId?: string,
   ): Promise<import('./stacks').GalleryLocation | null>
-  getGalleryRange(fromId: string, toId: string): Promise<PhotoReference[]>
+  getGalleryRange(fromId: string, toId: string, folderId?: string): Promise<PhotoReference[]>
   groupCaptureSequences(): Promise<string>
   getActiveMergeReview(): Promise<import('./merge').MergeReview | null>
   getMergeDiagnostics(id: string, revision: number): Promise<import('./merge').MergeDiagnostics>
@@ -141,7 +145,8 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi {
     settings: import('./merge').MergeSettings,
   ): Promise<import('./merge').MergeReview>
   requestMergePreview(id: string, revision: number): Promise<import('./merge').MergePreview>
-  startMerge(id: string, revision: number): Promise<string>
+  chooseMergeDestination(reviewId: string): Promise<{ token: string; label: string } | null>
+  startMerge(id: string, revision: number, destinationToken?: string): Promise<string>
   disposeMergeReview(id: string): Promise<void>
   getMergeProvenance(
     photoId: string,
@@ -305,7 +310,10 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi {
   getWorkspaceState(): Promise<import('./workspace').WorkspaceSnapshot>
   saveWorkspaceState(change: import('./workspace').WorkspaceChange): Promise<number>
   onFlushWorkspace(listener: () => Promise<void>): () => void
-  getGallerySummary(selectedIds?: string[]): Promise<import('./stacks').GallerySummary>
+  getGallerySummary(
+    selectedIds?: string[],
+    folderId?: string,
+  ): Promise<import('./stacks').GallerySummary>
   getGalleryChunk(
     offset: number,
     revision: import('./stacks').GalleryRevision,
@@ -358,6 +366,14 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi {
   cancelTask(id: string): Promise<void>
   dismissTask(id: string): Promise<void>
   getTaskErrors(id: string, offset?: number): Promise<TaskErrorPage>
+  openPhotoSources(
+    kind: 'files' | 'folder',
+    recursive: boolean,
+  ): Promise<{ folderId?: string } | null>
+  listPhotoFolders(): Promise<FolderLocation[]>
+  refreshPhotoFolders(availabilityOnly?: boolean): Promise<FolderLocation[] | null>
+  locatePhotoFolder(folderId: string): Promise<boolean>
+  chooseImportDestination(sessionId: string): Promise<boolean>
   chooseSource(kind: 'files' | 'folder', recursive: boolean): Promise<string | null>
   listImportDevices(): Promise<import('./import-devices').ImportDevice[]>
   chooseDevice(
@@ -393,7 +409,17 @@ export interface PhotoMetadata {
   focalLength?: string
 }
 
+export interface FolderLocation {
+  id: string
+  name: string
+  path: string
+  availability: 'online' | 'offline' | 'read-only'
+}
+
 export interface Photo extends PhotoMetadata {
+  sourceSha256?: string
+  folderId?: string
+  sourceStatus?: 'online' | 'offline' | 'changed' | 'read-only'
   assetKind?: 'original' | 'derived'
   id: string
   filename: string
@@ -471,7 +497,7 @@ export interface BackgroundTask {
   }
   exportWorkerProgress?: import('./export').ExportWorkerProgressSnapshot
   mergeMeasurements?: import('./merge').MergeMeasurements
-  kind: 'import' | 'delete' | 'merge' | 'capture-grouping' | 'export' | 'edit-application'
+  kind: 'open' | 'import' | 'delete' | 'merge' | 'capture-grouping' | 'export' | 'edit-application'
   export?: {
     exported: number
     skipped: number
@@ -535,6 +561,8 @@ export interface ImportCandidate {
 export type ImportVerificationMode = 'camera-fast' | 'full'
 
 export interface ImportReview {
+  destinationFolderId?: string
+  destination?: string
   sessionId: string
   source: string
   sourceError?: string

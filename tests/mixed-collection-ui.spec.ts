@@ -7,7 +7,7 @@ test('unloaded group rows span chunks and Show current reveals hidden active mem
   irodori,
 }) => {
   test.setTimeout(60000)
-  await seedLargeBrowser(irodori.app, irodori.page, irodori.userDataDir, 185)
+  await seedLargeBrowser(irodori.app, irodori.page, 185)
   const { page } = await irodori.restart()
   const summary = await page.evaluate(() => window.irodori.getGallerySummary())
   const first = (await page.evaluate((s) => window.irodori.getGalleryChunk(0, s), summary)).entries

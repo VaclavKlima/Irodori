@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { openInspectorTool } from './inspector.helpers'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -27,6 +28,8 @@ test('imports and browses the real Sony ZV-1 compressed ARW through the preview 
   expect(previewSize.backing).toBe(Math.round(previewSize.displayed * previewSize.dpr))
   expect(photos[0]).toMatchObject({ format: 'ARW', camera: 'ZV-1', previewSource: 'embedded' })
   expect(
-    await readFile(join(irodori.userDataDir, 'library', 'originals', photos[0].id, 'original.arw')),
+    await readFile(
+      registeredFixtureSource(join(irodori.userDataDir, 'folder-library-v1'), photos[0].id),
+    ),
   ).toEqual(await readFile('tests/fixtures/sony-zv1.ARW'))
 })

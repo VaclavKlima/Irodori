@@ -1,7 +1,8 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import sharp from 'sharp'
 import { MERGE_VERSION } from '../src/shared/merge'
 import { identityCrop } from '../src/shared/crop'
@@ -106,10 +107,11 @@ test('genuine published Sony HDR master retains neutral above-white range sampli
     'keyboard',
   )
   await activateButton(page.getByRole('button', { name: 'Library', exact: true }))
-  const sourceIds = entries.map((entry) => entry.sha256)
-  const sourcePhotos = (await page.evaluate(() => window.irodori.listPhotos())).photos.filter(
-    (photo) => sourceIds.includes(photo.id),
+  const imported = (await page.evaluate(() => window.irodori.listPhotos())).photos
+  const sourcePhotos = entries.map((entry) =>
+    imported.find((photo) => photo.sourceSha256 === entry.sha256)!,
   )
+  const sourceIds = sourcePhotos.map((photo) => photo.id)
   const originals = await managedOriginalHashes(userDataDir, sourcePhotos)
   const sourceHistories = await page.evaluate(
     (ids) => Promise.all(ids.map((id) => window.irodori.getEditHistory(id))),
@@ -135,7 +137,9 @@ test('genuine published Sony HDR master retains neutral above-white range sampli
   expect(id).toMatch(/^[a-f0-9]{64}$/)
   const provenance = await page.evaluate((id) => window.irodori.getMergeProvenance(id), id)
   expect(provenance).toMatchObject({ reproducible: true, manifest: { version: MERGE_VERSION } })
-  const masterDirectory = join(userDataDir, 'library', 'originals', id)
+  const masterDirectory = dirname(
+    registeredFixtureSource(join(userDataDir, 'folder-library-v1'), id),
+  )
   await verifyMaster(masterDirectory, provenance.manifest)
   const bundle = await durableBundleHashes(masterDirectory)
   const referenceGeometry = await page.evaluate(

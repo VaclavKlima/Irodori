@@ -51,7 +51,7 @@ export async function createGroup(page: Page, ids: string[], expanded = false) {
 export function groupDeletionNames(page: Page) {
   return page
     .getByRole('dialog')
-    .getByRole('list', { name: 'Photos to move to Trash' })
+    .getByRole('list', { name: 'Photos to remove from Library' })
     .getByRole('listitem')
     .allTextContents()
 }

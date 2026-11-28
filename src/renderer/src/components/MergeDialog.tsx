@@ -32,6 +32,9 @@ export function MergeDialog({
   const [error, setError] = useState(''),
     [updating, setUpdating] = useState(true),
     [starting, setStarting] = useState(false)
+  const [destination, setDestination] = useState<{ token: string; label: string } | null>(null)
+  const [pickingDestination, setPickingDestination] = useState(false)
+  const [destinationError, setDestinationError] = useState('')
   const [comparison, setComparison] = useState(false),
     [overlay, setOverlay] = useState(false)
   const desired = useRef<MergeSettings | null>(null),
@@ -148,7 +151,11 @@ export function MergeDialog({
     if (!review || !preview || decodedPreview !== preview || updating || error) return
     setStarting(true)
     try {
-      const taskId = await window.irodori.startMerge(review.id, preview.revision)
+      const taskId = await window.irodori.startMerge(
+        review.id,
+        preview.revision,
+        destination?.token,
+      )
       reviewRef.current = null
       dialog.current?.close()
       onStarted(taskId)
@@ -294,6 +301,39 @@ export function MergeDialog({
                 />{' '}
                 Show deghost overlay
               </label>
+              <p>
+                Result folder:{' '}
+                <span data-selectable-text>
+                  {destination?.label ?? 'Same folder as the reference photo'}
+                </span>
+              </p>
+              <Button
+                disabled={starting || pickingDestination || !review}
+                onClick={async () => {
+                  if (!review) return
+                  setPickingDestination(true)
+                  setDestinationError('')
+                  try {
+                    const next = await window.irodori.chooseMergeDestination(review.id)
+                    if (next) setDestination(next)
+                  } catch (failure) {
+                    setDestinationError(String(failure))
+                  } finally {
+                    setPickingDestination(false)
+                  }
+                }}
+              >
+                Choose result folder…
+              </Button>
+              {destination && (
+                <Button
+                  disabled={starting || pickingDestination}
+                  onClick={() => setDestination(null)}
+                >
+                  Use reference folder
+                </Button>
+              )}
+              {destinationError && <p role="alert">{destinationError}</p>}
               <p>Magenta marks areas resolved from the selected reference.</p>
               <p>
                 Original RAW data, common reference white balance and fixed lens corrections. Source
@@ -321,6 +361,7 @@ export function MergeDialog({
           variant="primary"
           disabled={
             starting ||
+            pickingDestination ||
             updating ||
             !!error ||
             !preview ||

@@ -480,7 +480,9 @@ export function Retouch({
               <Button
                 aria-pressed={!!prepared.nativeColorMatched}
                 disabled={busy || selecting || retouch.sdrReviewBlocked}
-                onClick={() => void retouch.changeColorMatch('native')}
+                onClick={() =>
+                  void retouch.changeColorMatch(prepared.nativeColorMatched ? 'previous' : 'native')
+                }
               >
                 Compare native seam match
               </Button>

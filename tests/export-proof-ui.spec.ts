@@ -186,7 +186,7 @@ test('explicit decoded JPEG preview preserves source view and preferences, and u
       history,
     )
     await expect
-      .poll(() => readdir(join(irodori.userDataDir, 'library', 'cache', 'output-proofs')))
+      .poll(() => readdir(join(irodori.userDataDir, 'folder-library-v1', 'cache', 'output-proofs')))
       .toEqual([])
   } finally {
     await observer.evaluate((o) => o.restore())
@@ -246,7 +246,7 @@ test('obsolete completion is released, Escape remains available during loading, 
     await observer.evaluate((o) => o.release())
     await expect(page.getByTestId('output-proof-viewport').locator('canvas')).toHaveCount(0)
     await expect
-      .poll(() => readdir(join(irodori.userDataDir, 'library', 'cache', 'output-proofs')))
+      .poll(() => readdir(join(irodori.userDataDir, 'folder-library-v1', 'cache', 'output-proofs')))
       .toEqual([])
     await observer.evaluate((o) => o.hold())
     await activateButton(dialog.getByRole('button', { name: 'Preview output', exact: true }))
@@ -255,7 +255,7 @@ test('obsolete completion is released, Escape remains available during loading, 
     await expect(dialog).toHaveCount(0)
     await observer.evaluate((o) => o.release())
     await expect
-      .poll(() => readdir(join(irodori.userDataDir, 'library', 'cache', 'output-proofs')))
+      .poll(() => readdir(join(irodori.userDataDir, 'folder-library-v1', 'cache', 'output-proofs')))
       .toEqual([])
     await openOutputProof(page)
     await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeEnabled()

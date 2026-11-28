@@ -109,7 +109,7 @@ const api: IrodoriApi = {
     ipcRenderer.on('workspace:flush', handler)
     return () => ipcRenderer.removeListener('workspace:flush', handler)
   },
-  getGallerySummary: (ids = []) => ipcRenderer.invoke('gallery:summary', ids),
+  getGallerySummary: (ids = [], folderId) => ipcRenderer.invoke('gallery:summary', ids, folderId),
   getGalleryChunk: (offset, revision) =>
     collectionResult(ipcRenderer.invoke('gallery:chunk', offset, revision)),
   getReviewSummary: (id) => ipcRenderer.invoke('review:summary', id),
@@ -179,9 +179,9 @@ const api: IrodoriApi = {
     ipcRenderer.invoke('stacks:expand', id, expanded, revision),
   listGallery: (offset = 0, selectedIds = []) =>
     ipcRenderer.invoke('gallery:list', offset, selectedIds),
-  locateGalleryPhoto: (id, direction = 0, revision) =>
-    collectionResult(ipcRenderer.invoke('gallery:locate', id, direction, revision)),
-  getGalleryRange: (from, to) => ipcRenderer.invoke('gallery:range', from, to),
+  locateGalleryPhoto: (id, direction = 0, revision, folderId) =>
+    collectionResult(ipcRenderer.invoke('gallery:locate', id, direction, revision, folderId)),
+  getGalleryRange: (from, to, folderId) => ipcRenderer.invoke('gallery:range', from, to, folderId),
   groupCaptureSequences: () => ipcRenderer.invoke('stacks:capture-scan'),
   getActiveMergeReview: () => mergeResult(ipcRenderer.invoke('merge:active')),
   getMergeDiagnostics: (id, revision) =>
@@ -191,7 +191,9 @@ const api: IrodoriApi = {
     mergeResult(ipcRenderer.invoke('merge:update', id, revision, settings)),
   requestMergePreview: (id, revision) =>
     mergeResult(ipcRenderer.invoke('merge:preview', id, revision)),
-  startMerge: (id, revision) => mergeResult(ipcRenderer.invoke('merge:start', id, revision)),
+  chooseMergeDestination: (id) => ipcRenderer.invoke('merge:choose-destination', id),
+  startMerge: (id, revision, token) =>
+    mergeResult(ipcRenderer.invoke('merge:start', id, revision, token)),
   disposeMergeReview: (id) => mergeResult(ipcRenderer.invoke('merge:dispose', id)),
   getMergeProvenance: (id) => mergeResult(ipcRenderer.invoke('merge:provenance', id)),
   getPreviewDiagnostics: () => ipcRenderer.invoke('preview:diagnostics'),
@@ -444,6 +446,13 @@ const api: IrodoriApi = {
   chooseDevice: (id, searchEntireDevice, onlyMissing = true, verificationMode = 'camera-fast') =>
     ipcRenderer.invoke('library:device', id, searchEntireDevice, onlyMissing, verificationMode),
   requestReviewThumbnails: (id, ids) => ipcRenderer.invoke('library:thumbnails', id, ids),
+  openPhotoSources: (kind, recursive) =>
+    ipcRenderer.invoke('library:open-sources', kind, recursive),
+  listPhotoFolders: () => ipcRenderer.invoke('library:folders'),
+  refreshPhotoFolders: (availabilityOnly = false) =>
+    ipcRenderer.invoke('library:refresh-folders', availabilityOnly),
+  locatePhotoFolder: (id) => ipcRenderer.invoke('library:locate-folder', id),
+  chooseImportDestination: (id) => ipcRenderer.invoke('library:import-destination', id),
   chooseSource: (kind, recursive) => ipcRenderer.invoke('library:choose', kind, recursive),
   getReview: (id, offset = 0) => ipcRenderer.invoke('library:review', id, offset),
   selectCandidates: (id, ids, selected) => ipcRenderer.invoke('library:select', id, ids, selected),

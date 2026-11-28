@@ -1,6 +1,7 @@
+import { beforeFixtureRemoval } from './folder-storage.helpers'
 import { test, expect } from '@playwright/test'
-import { basename, join } from 'node:path'
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { readFile, readdir } from 'node:fs/promises'
 import type { MergeManifest } from '../src/shared/merge'
 import { stackFixture, finishTask } from './stack.helpers'
 import { sequenceMetadata } from './capture.helpers'
@@ -157,14 +158,11 @@ test('capture and merge covers use current membership, including older results a
   }
 })
 
-test('deletion moves exactly the frozen range bundles despite later regrouping and preserves every external source', async () => {
+test('removal forgets exactly the frozen range despite later regrouping and preserves every external source', async () => {
   const t = await stackFixture(8)
   try {
     const ids = t.photos.map((p) => p.id)
-    const sources = join(t.root, 'sources')
-    await mkdir(sources)
-    for (const [index, photo] of t.photos.entries())
-      await writeFile(join(sources, photo.filename), `original-${index}`)
+    const sources = join(t.root, 'photos')
     const stack = await t.library.groupPhotos(
       ids.slice(2, 6),
       ids[5],
@@ -178,14 +176,7 @@ test('deletion moves exactly the frozen range bundles despite later regrouping a
       status: 'completed',
       items: { completed: 6, total: 6 },
     })
-    const trashed = await readdir(join(t.root, 'trash'))
-    expect(trashed.map((name) => name.slice(0, 64)).sort()).toEqual([...frozen].sort())
-    for (const bundle of trashed) {
-      const index = ids.indexOf(bundle.slice(0, 64))
-      expect(await readFile(join(t.root, 'trash', bundle, 'original.jpg'), 'utf8')).toBe(
-        `original-${index}`,
-      )
-    }
+    expect(await readdir(join(t.root, 'trash'))).toEqual([])
     for (const [index, photo] of t.photos.entries())
       expect(await readFile(join(sources, photo.filename), 'utf8')).toBe(`original-${index}`)
     expect(t.library.list().photos.map((p) => p.id)).toEqual([ids[1], ids[0]])
@@ -198,7 +189,7 @@ test('deletion moves exactly the frozen range bundles despite later regrouping a
   }
 })
 
-test('range deletion restores a failed cover and waits for an in-flight move before cancelling and repairing the survivors', async () => {
+test('range deletion preserves a failed cover and waits for an in-flight catalog change before cancelling and repairing the survivors', async () => {
   const t = await stackFixture(5)
   let release!: () => void
   const gate = new Promise<void>((resolve) => {
@@ -208,19 +199,16 @@ test('range deletion restores a failed cover and waits for an in-flight move bef
     const ids = t.photos.map((p) => p.id)
     const stack = await t.library.groupPhotos(ids, ids[0], t.library.listStacks().revision)
     let attempts = 0
-    await t.restart(async (path) => {
-      if (++attempts === 1) throw new Error('Trash unavailable for the cover')
+    beforeFixtureRemoval(t.library.catalogCommands, async () => {
+      if (++attempts === 1) throw new Error('Injected catalog failure')
       await gate
-      await rename(path, join(t.root, 'trash', basename(path)))
     })
     const range = t.library.getGalleryRange(ids[0], ids[0]).map((p) => p.id)
     const task = t.library.deletePhotos(range)!
     await expect.poll(() => attempts).toBe(2)
     const cancellation = t.library.cancelTask(task)
     expect(t.library.listTasks().find((t) => t.id === task)?.status).toBe('cancelling')
-    expect(
-      await readFile(join(t.root, 'library', 'originals', ids[0], 'original.jpg'), 'utf8'),
-    ).toBe('original-0')
+    expect(await readFile(join(t.root, 'photos', t.photos[0].filename), 'utf8')).toBe('original-0')
     release()
     await cancellation
     expect(await finishTask(t.library, task)).toMatchObject({
@@ -233,9 +221,8 @@ test('range deletion restores a failed cover and waits for an in-flight move bef
       count: 4,
       coverId: ids[0],
     })
-    expect((await readdir(join(t.root, 'trash'))).map((name) => name.slice(0, 64))).toEqual([
-      ids[1],
-    ])
+    expect(t.library.list().photos.map((photo) => photo.id)).not.toContain(ids[1])
+    expect(await readdir(join(t.root, 'trash'))).toEqual([])
     await t.restart()
     expect(t.library.getPhotoStack(ids[0])?.count).toBe(4)
     expect(t.db.prepare('SELECT * FROM removals').all()).toEqual([])

@@ -40,6 +40,7 @@ export function checkedFirstSurfaceOffer(offer: HdrFirstSurfaceOffer): HdrFirstS
       { ...copy.identity, rendererReservation: { ramBytes: 0, vramBytes: 0 } },
       copy.photoId,
       copy.requestId,
+      copy.identity.originalSha256,
     )
   )
     throw new Error('Invalid first HDR surface descriptor.')

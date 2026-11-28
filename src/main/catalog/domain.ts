@@ -1,3 +1,5 @@
+import { bindPortableEdits, portableEditTransaction } from './portable-edits'
+import { FolderSources } from '../folder-sources'
 import { publishRetouchAsset } from '../retouch/store'
 import { MaskContentStore } from '../mask-store'
 import { catalogTransaction } from './transaction'
@@ -48,6 +50,9 @@ export class CatalogMutations {
   transaction<T>(work: () => T): T {
     return catalogTransaction(this.db, work)
   }
+  private editTransaction<T>(id: string, work: () => T): T {
+    return this.transaction(() => portableEditTransaction(this.db, id, work))
+  }
   private photo(id: string): Photo {
     if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid photo ID.')
     const row = this.db.prepare('SELECT photo FROM photos WHERE id = ?').get(id) as
@@ -92,8 +97,10 @@ export class CatalogMutations {
   }
   execute(command: CatalogCommand): unknown {
     switch (command.operation) {
+      case 'portable.bind':
+        return this.transaction(() => bindPortableEdits(this.db, command.payload))
       case 'checkpoint.create':
-        return this.transaction(() => {
+        return this.editTransaction(command.payload.photoId, () => {
           const { photoId, name, expectedRevision, id, createdAt } = command.payload
           this.photo(photoId)
           const history = this.readEdits(photoId)
@@ -117,11 +124,13 @@ export class CatalogMutations {
           })
         })
       case 'checkpoint.rename':
-        return this.transaction(() =>
+        return this.editTransaction(command.payload.photoId, () =>
           this.checkpoints.rename(command.payload, command.payload.updatedAt),
         )
       case 'checkpoint.delete':
-        return this.transaction(() => this.checkpoints.delete(command.payload))
+        return this.editTransaction(command.payload.photoId, () =>
+          this.checkpoints.delete(command.payload),
+        )
       case 'preset.create':
         return this.transaction(() => this.presets.create(command.payload.preset))
       case 'preset.update':
@@ -140,7 +149,11 @@ export class CatalogMutations {
             .prepare('INSERT OR REPLACE INTO processing (id, data) VALUES (?, ?)')
             .run(id, JSON.stringify(data))
           const history = this.seedEdits(id, data, createdAt)
-          if (data.metadata.hdrJpeg?.state === 'supported') {
+          // A portable record already has an authored processing identity and complete history.
+          if (
+            data.metadata.hdrJpeg?.state === 'supported' &&
+            !this.db.prepare('SELECT 1 FROM portable_bindings WHERE local_id=?').get(id)
+          ) {
             this.db.prepare("UPDATE photos SET processing_identity = 'hdr-v1' WHERE id = ?").run(id)
             history.settings.processing = 'hdr-v1'
             for (const snapshot of history.snapshots) snapshot.settings.processing = 'hdr-v1'
@@ -167,7 +180,7 @@ export class CatalogMutations {
           history.revision !== expectedRevision
         )
           throw new Error('Edit conflict: reload the confirmed settings and try again.')
-        return this.transaction(() => {
+        return this.editTransaction(history.photoId, () => {
           this.photo(history.photoId)
           const previous = this.readEdits(history.photoId)
           if (previous.revision !== expectedRevision)
@@ -292,6 +305,49 @@ export class CatalogMutations {
         })
       case 'capture.reconcile':
         return this.stacks.reconcileCaptures()
+      case 'folder.status':
+        return this.transaction(() => {
+          this.db
+            .prepare("UPDATE photos SET photo=json_set(photo,'$.sourceStatus',?) WHERE id=?")
+            .run(command.payload.status, command.payload.photoId)
+          // A browse chunk contains the complete Photo, including source availability.
+          this.db.prepare('UPDATE browse_state SET revision = revision + 1').run()
+        })
+      case 'folder.register':
+        return this.transaction(() => new FolderSources(this.db).putFolder(command.payload))
+      case 'folder.locate':
+        return this.transaction(() => {
+          const { folder, previousDirectory, rows } = command.payload
+          const sources = new FolderSources(this.db)
+          if (
+            !sources
+              .folders()
+              .some((f) => f.id === folder.id && f.directory === previousDirectory) ||
+            sources.entries(folder.id).length !== rows.length
+          )
+            throw new Error('The folder changed during relocation. Try again.')
+          sources.putFolder(folder)
+          for (const row of rows) {
+            const source = sources.get(row.photoId)
+            if (source?.folderId !== folder.id)
+              throw new Error('The photo selection changed during relocation.')
+            if (row.registration) {
+              sources.putEntry(row.registration.folderSource)
+              bindPortableEdits(this.db, row.registration.portable)
+            }
+            this.db
+              .prepare("UPDATE photos SET photo=json_set(photo,'$.sourceStatus',?) WHERE id=?")
+              .run(row.status, row.photoId)
+          }
+          this.db.prepare('UPDATE browse_state SET revision=revision+1').run()
+        })
+      case 'folder.bind':
+        return this.transaction(() => {
+          new FolderSources(this.db).putEntry(command.payload.folderSource)
+          bindPortableEdits(this.db, command.payload.portable)
+        })
+      case 'folder.source':
+        return this.transaction(() => new FolderSources(this.db).putEntry(command.payload))
       case 'original.publish':
         return this.transaction(() => {
           const { photo, processingIdentity, metadata, capture, createdAt } = command.payload
@@ -313,6 +369,10 @@ export class CatalogMutations {
           }
           if (capture) this.stacks.putCapture(photo.id, capture)
           this.browse.put(photo, metadata, undefined, capture)
+          if (command.payload.folderSource && command.payload.portable) {
+            new FolderSources(this.db).putEntry(command.payload.folderSource)
+            bindPortableEdits(this.db, command.payload.portable)
+          }
         })
       case 'source.record': {
         const p = command.payload
@@ -344,8 +404,19 @@ export class CatalogMutations {
       case 'merge.journal':
         return this.transaction(() => {
           this.db
-            .prepare('INSERT INTO merge_publications (id, manifest_sha256) VALUES (?, ?)')
-            .run(command.payload.id, command.payload.manifestSha256)
+            .prepare(
+              'INSERT INTO merge_publications (id, manifest_sha256, destination, filename) VALUES (?, ?, ?, ?)',
+            )
+            .run(
+              command.payload.id,
+              command.payload.manifestSha256,
+              command.payload.destination,
+              command.payload.filename,
+            )
+        })
+      case 'merge.finish':
+        return this.transaction(() => {
+          this.db.prepare('DELETE FROM merge_publications WHERE id = ?').run(command.payload.id)
         })
       case 'merge.publish':
         return this.transaction(() => {
@@ -375,7 +446,8 @@ export class CatalogMutations {
           this.seedEdits(photo.id, options, createdAt)
           this.browse.put(photo, options.metadata, manifest)
           this.stacks.attachMerge(manifest)
-          this.db.prepare('DELETE FROM merge_publications WHERE id = ?').run(photo.id)
+          new FolderSources(this.db).putEntry(command.payload.folderSource)
+          bindPortableEdits(this.db, command.payload.portable)
         })
       case 'export.authorize':
         return this.exports.authorize(command.payload)

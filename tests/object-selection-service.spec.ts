@@ -111,6 +111,9 @@ async function fixture() {
             chromaticAberration: false,
           })
           expect(processing?.adjustments?.localMasks ?? []).toEqual([])
+          expect(processing?.retouch).toEqual(source.processing.retouch)
+          if (processing?.retouch?.length)
+            expect(processing.retouchAdmission).toEqual(options.admission ?? cropAdmission())
           await options.beforeDecode?.(signal)
           signal.throwIfAborted()
           const bytes = Buffer.alloc(16 * 16 * 4, 127)
@@ -360,6 +363,31 @@ for (const selection of selectionModes) {
     }
   })
 }
+
+test('selection reuses its decoded source across revisions only while the enabled repair pixels match', async () => {
+  const f = await fixture()
+  try {
+    const repair = {
+      bounds: { x: 2, y: 3, size: 4 },
+      patch: { path: 'patch.png', sha256: 'a'.repeat(64) },
+      coverage: { path: 'coverage.r8', sha256: 'b'.repeat(64) },
+    }
+    await f.service.create(await f.request())
+    const select = async (repairs: typeof f.source.processing.retouch, decodes: number) => {
+      f.source.processing.retouch = repairs
+      f.revision()
+      await f.service.create(await f.request())
+      expect(f.calls.decode).toBe(decodes)
+    }
+    await select([repair], 2)
+    await select([structuredClone(repair)], 2)
+    await select([{ ...repair, coverage: { ...repair.coverage, sha256: 'c'.repeat(64) } }], 3)
+    await select(undefined, 4)
+    expect(f.calls).toMatchObject({ run: 5, commits: 0 })
+  } finally {
+    await f.close()
+  }
+})
 
 test('equal-sized rotation, source identity and revision changes reject stale requests before preparation', async () => {
   for (const change of ['rotation', 'source', 'revision'] as const) {

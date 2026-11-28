@@ -7,6 +7,7 @@ import {
   type PrepareRetouchRequest,
   type PreparedRetouch,
   type RetouchCoverageDraft,
+  type RetouchColorMatchChoice,
   type RetouchCoverageSource,
   type RetouchGenerationResult,
   type RetouchProgress,
@@ -41,6 +42,7 @@ interface Session {
   texture?: TextureRefinementResult
   retryVariant?: RetouchPreviewVariant
   colorMatchError?: string
+  beforeNative?: { texture?: TextureRefinementResult; variant?: RetouchPreviewVariant }
 }
 
 interface Options {
@@ -390,13 +392,13 @@ export function useRetouch(options: Options) {
       if (value?.preparation?.response.id === id) publish({ ...value, error: errorMessage(cause) })
     })
   }
-  const changeColorMatch = async (enabled: boolean | 'native') => {
+  const changeColorMatch = async (enabled: RetouchColorMatchChoice) => {
     const value = live.current
     const preparation = value?.preparation
     if (
       !value ||
       !preparation?.response.hasCandidate ||
-      !(enabled === 'native'
+      !(typeof enabled !== 'boolean'
         ? preparation.response.canNativeColorMatch
         : preparation.response.canColorMatch) ||
       preparation.input !== value.draft ||
@@ -408,30 +410,36 @@ export function useRetouch(options: Options) {
     const token = ++epoch.current
     setBrushMode(null)
     work('color-match')
-    publish({ ...value, error: undefined, colorMatchError: undefined })
+    const review = { ...value, progress: undefined, error: undefined, colorMatchError: undefined }
+    publish(review)
     try {
-      await window.irodori.setRetouchColorMatch(id, enabled)
+      const match = await window.irodori.setRetouchColorMatch(id, enabled)
       if (!isCurrent(token, value.draft)) return
       const updated = {
         ...preparation,
         response: {
           ...preparation.response,
-          colorMatched: Boolean(enabled),
-          nativeColorMatched: enabled === 'native',
+          ...match,
         },
       }
+      const restore = enabled === 'previous' ? value.beforeNative : undefined
       publish({
-        ...value,
+        ...review,
         preparation: updated,
-        texture: undefined,
+        beforeNative:
+          enabled === 'native'
+            ? { texture: value.texture, variant: value.display?.variant }
+            : undefined,
+        texture: restore?.texture,
         display: undefined,
         error: undefined,
         colorMatchError: undefined,
       })
       work('preview')
-      await showCandidate(updated, token)
+      await showCandidate(updated, token, restore?.variant)
     } catch (cause) {
-      if (isCurrent(token, value.draft)) publish({ ...value, colorMatchError: errorMessage(cause) })
+      if (isCurrent(token, value.draft))
+        publish({ ...review, colorMatchError: errorMessage(cause) })
     } finally {
       if (token === epoch.current) work(null)
     }

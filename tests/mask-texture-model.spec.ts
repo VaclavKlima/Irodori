@@ -144,7 +144,7 @@ test('Texture duplicates independently, resolves with root state and resets with
 
 test('settings-19 migration fills Texture in every snapshot without changing history branches, revisions or timestamps', () => {
   expect(SETTINGS_VERSION).toBe(20)
-  expect(CATALOG_VERSION).toBe(31)
+  expect(CATALOG_VERSION).toBe(32)
   const f = made(),
     settings = structuredClone(initialSettings())
   settings.maskStack = f.stack

@@ -1,4 +1,4 @@
-import type { PhotoReference } from './contracts'
+import type { Photo, PhotoReference } from './contracts'
 import type { StackSummary } from './stacks'
 
 export const photoActionIds = [
@@ -27,6 +27,7 @@ export type PhotoActionAvailability =
 
 /** Stored catalog facts only: no originals, thumbnails, or processing metadata. */
 export interface ActionPhotoReference extends PhotoReference {
+  sourceStatus?: Photo['sourceStatus']
   format: string
   assetKind: 'original' | 'derived'
   groupId: string | null
@@ -157,14 +158,16 @@ export function buildPhotoMenu(context: PhotoActionsContext, toolbar: boolean): 
     section('library', 'Library operations', [
       { id: 'library-scan', label: 'Group capture sequences', icon: 'group' },
     ])
-  section('trash', 'Trash', [
+  section('trash', 'Remove from Library', [
     ...(!context.equivalent.photoSelection
-      ? ([{ id: 'photo-trash', label: 'Move this photo to Trash…', icon: 'trash' }] as const)
+      ? ([{ id: 'photo-trash', label: 'Remove this photo from Library…', icon: 'trash' }] as const)
       : []),
     {
       id: 'selection-trash',
       label:
-        count === 1 ? 'Move selected photo to Trash…' : `Move ${count} selected photos to Trash…`,
+        count === 1
+          ? 'Remove selected photo from Library…'
+          : `Remove ${count} selected photos from Library…`,
       icon: 'trash',
       shortcut: 'Del',
     },
@@ -172,7 +175,7 @@ export function buildPhotoMenu(context: PhotoActionsContext, toolbar: boolean): 
       ? ([
           {
             id: 'group-trash',
-            label: `Move entire group to Trash (${groupCount} ${groupCount === 1 ? 'photo' : 'photos'})…`,
+            label: `Remove entire group from Library (${groupCount} ${groupCount === 1 ? 'photo' : 'photos'})…`,
             icon: 'trash',
           },
         ] as const)

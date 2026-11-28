@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { navigateInspector } from './inspector.helpers'
 import { execFile } from 'node:child_process'
 import { realpath, writeFile } from 'node:fs/promises'
@@ -260,13 +261,13 @@ test(
       expect(photos.total).toBe(1)
       const photo = photos.photos[0],
         id = photo.id,
-        original = join(irodori.userDataDir, 'library', 'originals', id, 'original.arw'),
+        original = registeredFixtureSource(join(irodori.userDataDir, 'folder-library-v1'), id),
         state = () => page.evaluate((id) => window.irodori.getEditHistory(id), id),
         initial = await state()
       expect(photo).toMatchObject({
         filename: 'capt_DSC07247.ARW',
         format: 'ARW',
-        id: fixture.sha256,
+        sourceSha256: fixture.sha256,
       })
       expect(await nativeOriginalHash(original)).toBe(fixture.sha256)
       expect(initial).toMatchObject({

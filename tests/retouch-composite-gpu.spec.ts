@@ -20,6 +20,9 @@ import { automaticLensSettings, noLensSettings, type ProcessingOptions } from '.
 import {
   createHdrRetouchMapping,
   HDR_RETOUCH_RENDER_VERSION,
+  RETOUCH_SDR_SEAM_VERSION,
+  retouchPixelIdentity,
+  validateRetouchColorMatch,
   RETOUCH_RENDER_VERSION,
   type RetouchRenderRepair,
 } from '../src/shared/retouch-render'
@@ -517,4 +520,72 @@ test('native texture on a scaled fill blends partial Protect once and preserves 
   await expect(
     composeRetouch(frame, [repair], cropAdmission(), new AbortController().signal),
   ).rejects.toThrow('saved pixels')
+})
+
+test('replays a cropped SDR seam grid at pixel centers before applying coverage and Protect', async () => {
+  const dir = test.info().outputPath('seam-grid')
+  await mkdir(dir, { recursive: true })
+  const size = 16,
+    bounds = { x: 2, y: 1, size },
+    width = 20,
+    height = 19
+  const coverage = Buffer.alloc(size * size, 255)
+  coverage[6 * size + 7] = 127
+  coverage[6 * size + 8] = 0
+  const repair = await fixtureRepair(dir, 'seam', bounds, [100, 70, 40], coverage)
+  const offsets = Buffer.from([
+    128, 150, 100, 178, 150, 100, 148, 150, 100, 198, 150, 100,
+  ]).toString('base64')
+  const match = {
+    version: RETOUCH_SDR_SEAM_VERSION,
+    side: 4,
+    bounds: [1, 1, 2, 2],
+    contrast: 0.8,
+    offsets,
+  } as const
+  validateRetouchColorMatch(match)
+  for (const invalid of [
+    { ...match, contrast: NaN },
+    { ...match, bounds: [3, 1, 2, 2] },
+    { ...match, side: 129 },
+    { ...match, offsets: offsets.slice(4) },
+    { ...match, offsets: '!' + offsets.slice(1) },
+  ])
+    expect(() => validateRetouchColorMatch(invalid)).toThrow()
+  expect(() => validateRetouchColorMatch(match, createHdrRetouchMapping(1))).toThrow()
+  expect(retouchPixelIdentity([{ ...repair, colorMatch: match }])).not.toEqual(
+    retouchPixelIdentity([{ ...repair, colorMatch: { ...match, contrast: 0.7 } }]),
+  )
+  const data = new Float32Array(width * height * 4)
+  for (let i = 0; i < data.length; i += 4) data.set([-0, 0.25, 0.5, 1], i)
+  const original = new Uint32Array(data.slice().buffer)
+  await composeRetouch(
+    { width, height, data },
+    [{ ...repair, colorMatch: match }],
+    cropAdmission(),
+    new AbortController().signal,
+  )
+  const words = new Uint32Array(data.buffer)
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const dx = x - bounds.x,
+        dy = y - bounds.y,
+        i = 4 * (y * width + x)
+      const alpha =
+        dx < 0 || dy < 0 || dx >= size || dy >= size ? 0 : coverage[dy * size + dx] / 255
+      if (!alpha) {
+        expect(Array.from(words.subarray(i, i + 4))).toEqual(
+          Array.from(original.subarray(i, i + 4)),
+        )
+        continue
+      }
+      const unit = (p: number) => Math.min(1, Math.max(0, (p + 0.5) / 4 - 1.5))
+      const delta = [50 * unit(dx) + 20 * unit(dy), 22, -28]
+      for (const [c, code] of [100, 70, 40].entries()) {
+        const s = (code * 0.8 + (delta[c] * 48) / 127) / 255
+        const linear = s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+        expect(data[i + c]).toBeCloseTo([0, 0.25, 0.5][c] * (1 - alpha) + linear * alpha, 5)
+      }
+      expect(data[i + 3]).toBe(1)
+    }
 })

@@ -1,19 +1,10 @@
-import { seedFixtureEdits } from './catalog-fixture.helpers'
+import { beforeFixtureRemoval, fixtureFolder } from './folder-storage.helpers'
+import { processingMetadata } from '../src/main/processing/metadata'
 import type { PreviewProcess } from '../src/main/preview-process'
 import { expect, test } from '@playwright/test'
-import {
-  cp,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  realpath,
-  writeFile,
-} from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { PhotoLibrary } from './photo-library.helpers'
 import { copyOriginal } from '../src/main/copy-original'
 import type { PreviewProcessor, PreviewResult } from '../src/main/preview-types'
@@ -33,12 +24,16 @@ function gate() {
   })
   return { promise, release }
 }
-const result: PreviewResult = { metadata: { width: 12, height: 8 }, source: 'image' }
+const result: PreviewResult = {
+  processing: processingMetadata({}),
+  metadata: { width: 12, height: 8 },
+  source: 'image',
+}
 async function setup(
   processor: PreviewProcessor,
   transfer = copyOriginal,
   options: ImportPipelineOptions = {},
-  trash?: (path: string) => Promise<void>,
+  beforeRemoval?: () => Promise<void>,
   capture?: Pick<PreviewProcess, 'inspectCapture' | 'close'>,
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'irodori-pipeline-')))
@@ -47,10 +42,7 @@ async function setup(
     processor,
     () => {},
     transfer,
-    trash ??
-      (async (path) => {
-        await rename(path, join(root, basename(path)))
-      }),
+    undefined,
     undefined,
     undefined,
     undefined,
@@ -60,6 +52,7 @@ async function setup(
     options,
   )
   await library.open()
+  if (beforeRemoval) beforeFixtureRemoval(library.catalogCommands, beforeRemoval)
   const paths = []
   for (let i = 0; i < 8; i++) {
     const path = join(root, `${i}.jpg`)
@@ -151,9 +144,9 @@ test('copying overlaps two preparation workers and respects candidate and reserv
     })
     expect(peakWorkers).toBe(2)
     for (const photo of t.library.list().photos)
-      expect(
-        await readFile(join(t.root, 'library', 'originals', photo.id, 'original.jpg'), 'utf8'),
-      ).toBe(`photo ${photo.filename[0]}`)
+      expect(await readFile(join(t.root, 'imported-photos', photo.filename), 'utf8')).toBe(
+        `photo ${photo.filename[0]}`,
+      )
     expect(await readdir(join(t.root, 'library', 'staging'))).toEqual([])
   } finally {
     hold.release()
@@ -217,8 +210,15 @@ test('a waiting duplicate is promoted after its owner crashes; published content
     },
   )
   try {
-    for (const path of t.paths) await writeFile(path, 'identical')
-    const id = await scan(t.library, t.paths.slice(0, 3))
+    const matches = []
+    for (let index = 0; index < 3; index++) {
+      const folder = join(t.root, 'source-' + index)
+      await mkdir(folder)
+      const file = join(folder, 'same.jpg')
+      await writeFile(file, 'identical')
+      matches.push(file)
+    }
+    const id = await scan(t.library, matches)
     t.library.importSelected(id)
     await expect.poll(() => copies).toBe(3)
     hold.release()
@@ -275,7 +275,9 @@ test('deletion during import suppresses later copies of that content only for th
     await finished(t.library, first)
     const photo = t.library.list().photos[0]
     await t.library.dispose(first)
-    const repeated = join(t.root, 'repeat.jpg')
+    const folder = join(t.root, 'second-source')
+    await mkdir(folder)
+    const repeated = join(folder, '0.jpg')
     await writeFile(repeated, 'photo 0')
     const id = await scan(t.library, [t.paths[1], repeated])
     pause = true
@@ -306,8 +308,7 @@ test('failed and unattempted deletion targets remain eligible while successful p
     trashEntered = gate(),
     finishTrash = gate()
   let pause = false,
-    attempts = 0,
-    root = ''
+    attempts = 0
   const t = await setup(
     { process: async () => result, close: async () => {} },
     async (...args) => {
@@ -318,14 +319,12 @@ test('failed and unattempted deletion targets remain eligible while successful p
       return copyOriginal(...args)
     },
     {},
-    async (path) => {
-      if (++attempts === 1) throw new Error('Isolated Trash failed')
+    async () => {
+      if (++attempts === 1) throw new Error('Isolated membership failure')
       trashEntered.release()
       await finishTrash.promise
-      await rename(path, join(root, basename(path)))
     },
   )
-  root = t.root
   try {
     const initial = await scan(t.library, t.paths.slice(0, 3))
     t.library.importSelected(initial)
@@ -350,10 +349,10 @@ test('failed and unattempted deletion targets remain eligible while successful p
       progress: { completed: 2, total: 3 },
     })
     expect(attempts).toBe(2)
-    expect(
-      await readFile(join(root, 'library', 'originals', targets[0], 'original.jpg'), 'utf8'),
-    ).toBe('photo 0')
-    expect(await readdir(join(root, 'library', 'removed'))).toEqual([])
+    expect(await readFile(join(t.root, 'imported-photos', '0.jpg'), 'utf8')).toBe('photo 0')
+    await expect(readdir(join(t.root, 'library', 'removed'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
     resumeCopy.release()
     expect(await finished(t.library, id)).toMatchObject({
       status: 'completed',
@@ -369,7 +368,7 @@ test('failed and unattempted deletion targets remain eligible while successful p
   }
 })
 
-test('cached edits and lens settings remain readable during an in-flight Trash move without touching the staged original', async () => {
+test('cached edits and lens settings remain readable during an in-flight membership removal without touching the referenced original', async () => {
   const entered = gate(),
     finishTrash = gate()
   const processing: ProcessingMetadata = {
@@ -382,18 +381,15 @@ test('cached edits and lens settings remain readable during an in-flight Trash m
       unavailable: {},
     },
   }
-  let root = ''
   const t = await setup(
     { process: async () => ({ ...result, processing }), close: async () => {} },
     copyOriginal,
     {},
-    async (path) => {
+    async () => {
       entered.release()
       await finishTrash.promise
-      await rename(path, join(root, basename(path)))
     },
   )
-  root = t.root
   try {
     const id = await scan(t.library, t.paths.slice(0, 1))
     t.library.importSelected(id)
@@ -401,7 +397,7 @@ test('cached edits and lens settings remain readable during an in-flight Trash m
     const photo = t.library.list().photos[0]
     const deletion = t.library.deletePhotos([photo.id])!
     await entered.promise
-    expect(await readdir(join(root, 'library', 'originals'))).toEqual([])
+    expect(await readdir(join(t.root, 'library', 'originals'))).toEqual([])
     const reads: unknown[] = []
     const lens = t.library.getLensSettings(photo.id).then((value) => {
       reads.push(value)
@@ -439,13 +435,21 @@ test('replaced device stops source admission but allows validated staging to fin
     close: async () => {},
   })
   try {
-    const info = await stat(t.root)
+    const card = join(t.root, 'card')
+    await mkdir(card)
+    const inputs = []
+    for (const [index, path] of t.paths.entries()) {
+      const file = join(card, String(index) + '.jpg')
+      await cp(path, file)
+      inputs.push(file)
+    }
+    const info = await stat(card)
     const source: DeviceSource = {
       deviceId: 'test',
       displayName: 'card',
       roots: [
         {
-          path: t.root,
+          path: join(t.root, 'card'),
           identity: 'volume',
           filesystemDevice: String(info.dev),
           filesystemIdentity: `${info.dev}:${info.ino}`,
@@ -453,7 +457,7 @@ test('replaced device stops source admission but allows validated staging to fin
         },
       ],
     }
-    const id = await t.library.scan(t.paths, false, {
+    const id = await t.library.scan(inputs, false, {
       source,
       validate: async () => {
         if (t.library.listTasks().some((task) => task.transfer?.copied === 1))
@@ -531,27 +535,12 @@ test('merge inspection, computation and publication run during accepted import; 
     },
   )
   try {
-    const db = new DatabaseSync(join(t.root, 'library', 'catalog.sqlite'))
-    for (const source of f.sources) {
-      const directory = join(t.root, 'library', 'originals', source.photo.id)
-      await mkdir(directory, { recursive: true })
-      await writeFile(join(directory, 'original.arw'), 'isolated managed merge source')
-      db.prepare("INSERT INTO photos VALUES (?, ?, ?, 'hdr-v1')").run(
-        source.photo.id,
-        '2026',
-        JSON.stringify(source.photo),
-      )
-      db.prepare('INSERT INTO processing VALUES (?, ?)').run(
-        source.photo.id,
-        JSON.stringify({
-          metadata: { ...source.metadata, capture: source.capture },
-          settings: { distortion: false, vignetting: false, chromaticAberration: false },
-          revision: 0,
-        }),
-      )
-      seedFixtureEdits(db)
-    }
-    db.close()
+    const publish = await fixtureFolder(t.library.catalogCommands, join(t.root, 'raws'))
+    for (const [index, source] of f.sources.entries())
+      await publish(source.photo, Buffer.from('isolated source ' + index), {
+        ...source.metadata,
+        capture: source.capture,
+      })
     const id = await scan(t.library, t.paths.slice(0, 2))
     t.library.importSelected(id)
     await entered.promise

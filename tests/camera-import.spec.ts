@@ -1,11 +1,11 @@
+import { CATALOG_VERSION } from '../src/main/catalog/editing-migration'
 import { expect, test } from '@playwright/test'
-import { createHash, randomUUID } from 'node:crypto'
-import { basename } from 'node:path'
+import { createHash } from 'node:crypto'
 import {
+  readdir,
   copyFile,
   mkdir,
   readFile,
-  readdir,
   rename,
   stat,
   utimes,
@@ -102,17 +102,7 @@ test('Fast accepts the same-size preserved-timestamp tradeoff and Full detects u
     await cameraCommit(t.library, fast)
     expect(t.library.list().total).toBe(2)
     expect(t.reads.hashes).toBe(1)
-    expect(
-      await readFile(
-        join(
-          t.root,
-          'library',
-          'originals',
-          createHash('sha256').update(bytes).digest('hex'),
-          'original.jpg',
-        ),
-      ),
-    ).toEqual(bytes)
+    expect(await readFile(join(t.root, 'imported-photos', 'image (2).jpg'))).toEqual(bytes)
   } finally {
     await t.close()
   }
@@ -160,7 +150,9 @@ test('current unbound file imports bootstrap camera recognition within bounded b
       copies: [path],
     })
     const check = new DatabaseSync(join(t.root, 'library', 'catalog.sqlite'))
-    expect(check.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 17 })
+    expect(check.prepare('PRAGMA user_version').get()).toMatchObject({
+      user_version: CATALOG_VERSION,
+    })
     expect(check.prepare('SELECT proof FROM camera_imports').get()).toEqual({ proof: 'sample' })
     check.close()
     await t.restart()
@@ -198,9 +190,13 @@ for (const poolSize of [8, 9])
       const legacy = new DatabaseSync(join(t.root, 'library', 'catalog.sqlite'))
       legacy.prepare('INSERT INTO source_imports VALUES (?, ?, ?)').run(
         importSourceKey(source, cardPath)!,
-        createHash('sha256')
-          .update(Buffer.alloc(1024 * 1024))
-          .digest('hex'),
+        t.library.list().photos.find(
+          (p) =>
+            p.sourceSha256 ===
+            createHash('sha256')
+              .update(Buffer.alloc(1024 * 1024))
+              .digest('hex'),
+        )!.id,
         JSON.stringify((await inspectImportSource(cardPath)).witness),
       )
       legacy.close()
@@ -323,86 +319,38 @@ test('Full rehashes before acceptance; Fast revalidates metadata without reading
   }
 })
 
-test('failed Trash preserves Fast bindings and successful deletion clears bindings and cached samples', async () => {
-  let allowTrash = false
-  let root = ''
-  const t = await cameraSetup({
-    trash: async (path) => {
-      if (!allowTrash) throw new Error('Fixture Trash unavailable')
-      await rename(path, join(root, 'trash', basename(path)))
-    },
-  })
-  root = t.root
+test('removal drops local camera bindings, retains the destination copy, and repeat import restores membership', async () => {
+  const t = await cameraSetup()
   try {
     const path = join(t.card, 'image.jpg')
     await writeFile(path, 'original')
     const source = await cameraSource(t.card)
-    await cameraCommit(t.library, await cameraReview(t.library, [path]))
-    expect(t.library.review(await cameraReview(t.library, [path], source)).alreadyImported).toBe(1)
+    await cameraCommit(t.library, await cameraReview(t.library, [path], source))
     const photo = t.library.list().photos[0]
-    let deletion = t.library.deletePhotos([photo.id])!
-    await expect
-      .poll(() => t.library.listTasks().find((task) => task.id === deletion)?.status)
-      .toBe('failed')
     expect(t.library.review(await cameraReview(t.library, [path], source)).alreadyImported).toBe(1)
-    allowTrash = true
-    deletion = t.library.deletePhotos([photo.id])!
+    const task = t.library.deletePhotos([photo.id])
     await expect
-      .poll(() => t.library.listTasks().find((task) => task.id === deletion)?.status)
+      .poll(() => t.library.listTasks().find((t) => t.id === task)?.status)
       .toBe('completed')
-    const [restored] = await readdir(join(t.root, 'trash'))
-    await rename(join(t.root, 'trash', restored), join(t.root, 'library', 'removed', restored))
     await t.restart()
-    const next = await cameraReview(t.library, [path], source)
-    expect(t.library.review(next)).toMatchObject({ alreadyImported: 0, selected: 1 })
+    const review = await cameraReview(t.library, [path], source)
+    expect(t.library.review(review)).toMatchObject({ alreadyImported: 0, selected: 1 })
+    expect(await readFile(join(t.root, 'imported-photos', 'image.jpg'), 'utf8')).toBe('original')
     const db = new DatabaseSync(join(t.root, 'library', 'catalog.sqlite'))
-    expect(db.prepare('SELECT * FROM camera_imports').all()).toEqual([])
-    expect(db.prepare('SELECT * FROM camera_samples').all()).toEqual([])
-    db.close()
+    try {
+      expect(db.prepare('SELECT * FROM camera_imports').all()).toEqual([])
+      expect(db.prepare('SELECT * FROM camera_samples').all()).toEqual([])
+    } finally {
+      db.close()
+    }
+    await cameraCommit(t.library, review)
+    expect(t.library.review(review).duplicates).toBe(1)
+    expect(t.library.list().total).toBe(1)
     expect(await readFile(path, 'utf8')).toBe('original')
-    expect(
-      await readFile(join(t.root, 'library', 'removed', restored, 'original.jpg'), 'utf8'),
-    ).toBe('original')
   } finally {
     await t.close()
   }
 })
-
-for (const state of ['staged', 'restored', 'trashed'] as const)
-  test(`camera bindings follow ${state} removal-journal recovery`, async () => {
-    const t = await cameraSetup()
-    try {
-      const path = join(t.card, 'image.jpg')
-      await writeFile(path, 'original')
-      const source = await cameraSource(t.card)
-      await cameraCommit(t.library, await cameraReview(t.library, [path]))
-      await cameraReview(t.library, [path], source)
-      const photo = t.library.list().photos[0]
-      await t.library.close()
-      const db = new DatabaseSync(join(t.root, 'library', 'catalog.sqlite'))
-      const staged = `${photo.id}-${randomUUID()}`
-      db.prepare('INSERT INTO removals VALUES (?, ?)').run(photo.id, staged)
-      db.close()
-      if (state !== 'restored')
-        await rename(
-          join(t.root, 'library', 'originals', photo.id),
-          join(t.root, 'library', 'removed', staged),
-        )
-      if (state === 'trashed')
-        await rename(join(t.root, 'library', 'removed', staged), join(t.root, 'trash', staged))
-      await t.restart()
-      const id = await cameraReview(t.library, [path], source)
-      expect(t.library.review(id).alreadyImported).toBe(state === 'trashed' ? 0 : 1)
-      const check = new DatabaseSync(join(t.root, 'library', 'catalog.sqlite'))
-      expect(check.prepare('SELECT * FROM removals').all()).toEqual([])
-      expect(check.prepare('SELECT * FROM camera_imports').all()).toHaveLength(
-        state === 'trashed' ? 0 : 1,
-      )
-      check.close()
-    } finally {
-      await t.close()
-    }
-  })
 
 test('cancelling separate Full verification prevents late mutations and task creation', async () => {
   const entered = gate(),

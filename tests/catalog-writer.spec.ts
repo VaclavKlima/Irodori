@@ -1,8 +1,9 @@
+import { fixtureFolder } from './folder-storage.helpers'
 import { test, expect } from '@playwright/test'
 import assert from 'node:assert/strict'
 import { Worker } from 'node:worker_threads'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
@@ -13,6 +14,8 @@ import {
 } from '../src/main/catalog/writer'
 import { CatalogMutations } from '../src/main/catalog/domain'
 import type { CatalogCommand } from '../src/main/catalog/contracts'
+import { MaskContentStore } from '../src/main/mask-store'
+import { installPortableBindings } from '../src/main/catalog/portable-edits'
 import { PhotoLibrary } from '../src/main/library'
 import { initialSettings, type EditHistory } from '../src/shared/edits'
 import {
@@ -73,6 +76,8 @@ async function fixture(
       CREATE TABLE removals (id TEXT PRIMARY KEY, staged TEXT NOT NULL);
       CREATE TABLE derived_assets (id TEXT PRIMARY KEY, manifest TEXT NOT NULL);
       CREATE TABLE merge_publications (id TEXT PRIMARY KEY, manifest_sha256 TEXT NOT NULL);`)
+    installPortableBindings(db)
+    new MaskContentStore(db).initialize()
     const boot = new CatalogMutations(db)
     boot.stacks.initialize()
     boot.browse.initialize()
@@ -378,11 +383,11 @@ test('production worker keeps stale CAS rejection reusable and read-after-ACK vi
   }
 })
 
-test('metadata-less publication gets seeded history through the worker before pure library reads', async () => {
+test('missing profile processing metadata rebuilds through the worker while confirmed portable history remains intact', async () => {
   const root = await mkdtemp(join(tmpdir(), 'irodori-catalog-metadata-')),
     owners: CatalogWriter[] = []
   const args: ConstructorParameters<typeof PhotoLibrary> = [
-    root,
+    join(root, 'profile'),
     {
       process: async () => {
         throw new Error('Unexpected decode')
@@ -404,14 +409,15 @@ test('metadata-less publication gets seeded history through the worker before pu
     const mainRead = Reflect.get(library, 'db') as DatabaseSync
     expect(() => mainRead.prepare('DELETE FROM photos').run()).toThrow(/readonly|read-only/i)
     const original = photo('c'.repeat(64))
-    await mkdir(join(root, 'originals', original.id))
-    await writeFile(join(root, 'originals', original.id, 'original.png'), 'managed test bytes')
-    await owners[0].command({
-      operation: 'original.publish',
-      payload: { photo: original, processingIdentity: 'display-referred-v1', createdAt: timestamp },
-    })
-    observed = new DatabaseSync(join(root, 'catalog.sqlite'), { readOnly: true })
-    expect(observed.prepare('SELECT 1 FROM edits').get()).toBeUndefined()
+    const publish = await fixtureFolder(owners[0], join(root, 'photos'))
+    await publish(original, Buffer.from('fixture bytes'))
+    const index = new DatabaseSync(join(root, 'profile', 'catalog.sqlite'))
+    index.prepare('DELETE FROM processing WHERE id=?').run(original.id)
+    index.close()
+    observed = new DatabaseSync(join(root, 'profile', 'catalog.sqlite'), { readOnly: true })
+    expect(observed.prepare('SELECT 1 FROM processing').get()).toBeUndefined()
+    const saved = observed.prepare('SELECT data FROM edits').get()
+    expect(saved).toBeTruthy()
     expect(await library.getEdits(original.id)).toMatchObject({
       photoId: original.id,
       revision: 0,
@@ -419,7 +425,7 @@ test('metadata-less publication gets seeded history through the worker before pu
       canRedo: false,
     })
     const before = observed.prepare('SELECT data FROM edits').get()
-    expect(before).toBeTruthy()
+    expect(before).toEqual(saved)
     expect(await library.getEditHistory(original.id)).toMatchObject({ revision: 0, cursor: 0 })
     expect(observed.prepare('SELECT data FROM edits').get()).toEqual(before)
     await Promise.all([library.close(), library.close()])

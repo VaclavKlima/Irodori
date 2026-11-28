@@ -50,20 +50,17 @@ export function DeleteDialog({
       }}
     >
       <h2 id="delete-title">
-        {photos.length === 1 ? 'Move photo to Trash?' : `Move ${photos.length} photos to Trash?`}
+        {photos.length === 1
+          ? 'Remove photo from Library?'
+          : `Remove ${photos.length} photos from Library?`}
       </h2>
       <p id="delete-description">
-        Irodori’s internal copies will move to system Trash. Your source files and SD card will stay
-        untouched.
-      </p>
-      <p>
-        Merged results remain usable after source deletion, but reproducing their merge requires the
-        original source bytes.
+        Originals and saved folder edits stay on disk. Open the files again to add them back.
       </p>
       <ul
         className={styles.targets}
         tabIndex={0}
-        aria-label="Photos to move to Trash"
+        aria-label="Photos to remove from Library"
         data-selectable-text
       >
         {photos.map((photo) => (
@@ -85,7 +82,7 @@ export function DeleteDialog({
           disabled={pending}
           onClick={() => void confirm()}
         >
-          {pending ? 'Starting…' : 'Move to Trash'}
+          {pending ? 'Starting…' : 'Remove from Library'}
         </Button>
       </footer>
     </dialog>

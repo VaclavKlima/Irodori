@@ -102,7 +102,7 @@ export async function composeRetouch(
     const { x, y, size } = repair.bounds
     if (domain === 'scene-linear-rec2020') validateHdrRetouchMapping(repair.hdr)
     else if (repair.hdr) throw new Error('HDR Retouch pixels require the scene-linear source.')
-    if (repair.colorMatch !== undefined) validateRetouchColorMatch(repair.colorMatch)
+    if (repair.colorMatch !== undefined) validateRetouchColorMatch(repair.colorMatch, repair.hdr)
     if (
       ![x, y, size].every(Number.isSafeInteger) ||
       x < 0 ||

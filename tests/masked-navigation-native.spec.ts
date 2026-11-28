@@ -1,5 +1,6 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test, expect } from './electron.fixture'
 import { foregroundTest } from './foreground'
@@ -52,7 +53,7 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
         await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
         await importPhotos(app, page, [source], false, 'renderer')
         const photo = (await page.evaluate(() => window.irodori.listPhotos())).photos[0]
-        expect(photo.id).toBe(sourceSha256)
+        expect(photo.sourceSha256).toBe(sourceSha256)
         let model: unknown = null
         const root = randomUUID()
         if (configuration === 'raw-range') {
@@ -537,12 +538,11 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
           await observer.evaluate((control) => control.settle())
           expect(await historyRead()).toEqual(edited)
           expect(sha(await readFile(source))).toBe(sourceSha256)
-          const originalDir = join(irodori.userDataDir, 'library', 'originals', photo.id)
-          const originals = (await readdir(originalDir)).filter((name) =>
-            name.startsWith('original.'),
+          const original = registeredFixtureSource(
+            join(irodori.userDataDir, 'folder-library-v1'),
+            photo.id,
           )
-          expect(originals).toHaveLength(1)
-          expect(sha(await readFile(join(originalDir, originals[0])))).toBe(sourceSha256)
+          expect(sha(await readFile(original))).toBe(sourceSha256)
           output.modelManifestSha256 = sha(
             await readFile('assets/app/object-selection/manifest.json'),
           )

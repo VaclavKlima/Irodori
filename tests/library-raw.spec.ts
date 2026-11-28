@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { expect, test } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -47,7 +48,7 @@ test('existing RAW imports load processing metadata lazily and persist independe
     await expect(
       t.service.updateLensSettings(id, 'distortion', 'yes' as unknown as boolean),
     ).rejects.toThrow('Invalid')
-    expect(await readFile(join(t.root, 'library', 'originals', id, 'original.arw'))).toEqual(
+    expect(await readFile(registeredFixtureSource(join(t.root, 'library'), id))).toEqual(
       await readFile('tests/fixtures/sony-zv1.ARW'),
     )
   } finally {

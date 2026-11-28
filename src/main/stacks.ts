@@ -149,7 +149,12 @@ export class StackStore {
     return row ? JSON.parse(row.data) : undefined
   }
 
-  private galleryView(expected?: GalleryRevision) {
+  private galleryView(expected?: GalleryRevision, folderId = expected?.folderId) {
+    if (
+      folderId !== undefined &&
+      (typeof folderId !== 'string' || !folderId || folderId.length > 128)
+    )
+      throw new Error('Invalid photo folder.')
     const catalogRevision = (
       this.db
         .prepare('SELECT revision FROM collection_catalog_state WHERE singleton = 1')
@@ -165,14 +170,17 @@ export class StackStore {
       (expected.catalogRevision !== catalogRevision || expected.revision !== revision)
     )
       throw new CollectionChangedError()
-    const key = `${catalogRevision}:${revision}`
+    const key = `${catalogRevision}:${revision}:${folderId ?? ''}`
     if (this.index?.key === key) return this.index
     // A revision-keyed ID/order projection avoids parsing every full photo on every read.
+    const folderFilter = folderId
+      ? 'WHERE id IN (SELECT photo_id FROM folder_sources WHERE folder_id = ?)'
+      : ''
     const ordered = this.db
       .prepare(
-        "SELECT id, json_extract(photo, '$.filename') AS filename FROM photos ORDER BY imported_at DESC, rowid DESC",
+        `SELECT id, json_extract(photo, '$.filename') AS filename FROM photos ${folderFilter} ORDER BY imported_at DESC, rowid DESC`,
       )
-      .all() as unknown as PhotoReference[]
+      .all(...(folderId ? [folderId] : [])) as unknown as PhotoReference[]
     const references = new Map(ordered.map((p) => [p.id, p]))
     const overview = this.overview()
     const memberIds = new Map<string, string[]>()
@@ -186,11 +194,15 @@ export class StackStore {
       ids.push(row.photo_id)
       memberIds.set(row.stack_id, ids)
     }
-    for (const stack of overview.stacks)
-      for (const id of memberIds.get(stack.id) ?? []) {
+    for (const stack of overview.stacks) {
+      const ids = memberIds.get(stack.id) ?? []
+      // A partial group has no usable cover in this view. Show each matching photo.
+      if (folderId && ids.some((id) => !references.has(id))) continue
+      for (const id of ids) {
         covers.set(id, stack.coverId)
         memberships.set(id, stack)
       }
+    }
     const counts = new Map(
       (
         this.db
@@ -230,17 +242,21 @@ export class StackStore {
       entries,
       positions: new Map(entries.map((entry, index) => [entry.id, index])),
       groups,
-      revision: { catalogRevision, revision },
+      revision: { catalogRevision, revision, ...(folderId ? { folderId } : {}) },
     }
     return this.index
   }
-  gallerySummary(selectedIds: string[] = [], expected?: GalleryRevision): GallerySummary {
+  gallerySummary(
+    selectedIds: string[] = [],
+    expected?: GalleryRevision,
+    folderId = expected?.folderId,
+  ): GallerySummary {
     if (
       !Array.isArray(selectedIds) ||
       selectedIds.some((id) => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))
     )
       throw new Error('Invalid photo selection.')
-    const view = this.galleryView(expected)
+    const view = this.galleryView(expected, folderId)
     return {
       ...view.revision,
       total: view.entries.length,
@@ -261,6 +277,7 @@ export class StackStore {
         (k) =>
           ![
             'catalogRevision',
+            'folderId',
             'revision',
             'total',
             'storedTotal',
@@ -293,9 +310,10 @@ export class StackStore {
     photoId: string,
     direction: -1 | 0 | 1 = 0,
     expected?: GalleryRevision,
+    folderId = expected?.folderId,
   ): GalleryLocation | null {
     if (![-1, 0, 1].includes(direction)) throw new Error('Invalid photo navigation.')
-    const view = this.galleryView(expected)
+    const view = this.galleryView(expected, folderId)
     const position =
       view.positions.get(photoId) ?? view.positions.get(view.covers.get(photoId) ?? '')
     if (position === undefined) return null
@@ -309,10 +327,13 @@ export class StackStore {
       photo: direction === 0 ? this.photo(photoId) : chunk.entries[index - offset].photo,
     }
   }
-  range(fromId: string, toId: string): PhotoReference[] {
+  range(fromId: string, toId: string, folderId?: string): PhotoReference[] {
     if (![fromId, toId].every((id) => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)))
       throw new Error('Invalid photo selection.')
-    const { entries, references, memberIds, covers, positions } = this.galleryView()
+    const { entries, references, memberIds, covers, positions } = this.galleryView(
+      undefined,
+      folderId,
+    )
     if (!references.has(toId)) throw new Error('This photo is unavailable.')
     const to = positions.get(toId) ?? positions.get(covers.get(toId) ?? '')!
     const from = positions.get(fromId) ?? positions.get(covers.get(fromId) ?? '') ?? to

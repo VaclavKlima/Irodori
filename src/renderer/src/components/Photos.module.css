@@ -18,6 +18,15 @@
   padding: 6px 12px;
   border-bottom: 1px solid var(--line-subtle);
 }
+.heading select {
+  max-width: 56%;
+  padding: 3px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-size: 11px;
+}
 .heading h2 {
   margin: 0;
   font-size: 12px;

@@ -1,6 +1,6 @@
 import { seedFixtureEdits } from './catalog-fixture.helpers'
 import { test, expect } from '@playwright/test'
-import { copyFile, mkdtemp, rm, writeFile, readFile, access, rename } from 'node:fs/promises'
+import { copyFile, mkdtemp, rm, writeFile, readFile, access } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -144,7 +144,7 @@ test('existing-original scan uses metadata only, fixed totals and cancellation w
           ),
         )
       }
-      const index = t.photos.findIndex((p) => path.includes(p.id))
+      const index = t.photos.findIndex((p) => basename(path) === p.filename)
       return sequenceMetadata(index + 1)
     },
     close: async () => {},
@@ -167,7 +167,7 @@ test('existing-original scan uses metadata only, fixed totals and cancellation w
     expect(t.library.listStacks().stacks).toEqual([])
     processor.inspectCapture = async (path) => {
       calls++
-      return sequenceMetadata(t.photos.findIndex((p) => path.includes(p.id)) + 1)
+      return sequenceMetadata(t.photos.findIndex((p) => basename(path) === p.filename) + 1)
     }
     const retry = t.library.groupCaptureSequences()
     expect((await finishTask(t.library, retry)).status).toBe('completed')
@@ -175,9 +175,9 @@ test('existing-original scan uses metadata only, fixed totals and cancellation w
     expect(t.library.listStacks().stacks[0].count).toBe(4)
     expect(t.library.list().total).toBe(4)
     for (const p of t.photos)
-      expect(
-        await readFile(join(t.root, 'library', 'originals', p.id, 'original.jpg'), 'utf8'),
-      ).toBe(`original-${Number(basename(p.filename).match(/\d+/)![0])}`)
+      expect(await readFile(join(t.root, 'photos', p.filename), 'utf8')).toBe(
+        `original-${Number(basename(p.filename).match(/\d+/)![0])}`,
+      )
     await t.restart()
     expect(t.library.listStacks().stacks[0].count).toBe(4)
   } finally {
@@ -305,7 +305,7 @@ test('committed capture batches retain one owned worker, preserve fresh metadata
 })
 
 async function mergeCaptureFixture(processor: CaptureMetadataProcessor) {
-  const t = await stackFixture(2)
+  const t = await stackFixture(2, 2)
   try {
     // Admission-only synthetic catalog; no RAW decoding or image rendering occurs.
     const metadata = processingMetadata({ 'IFD0:Make': 'SONY', 'IFD0:Model': 'ZV-1' }, [])
@@ -323,12 +323,6 @@ async function mergeCaptureFixture(processor: CaptureMetadataProcessor) {
       estimate: { kelvin: 6500, tint: 0 },
     }
     for (const [index, photo] of t.photos.entries()) {
-      await rename(
-        join(t.root, 'library', 'originals', photo.id, 'original.jpg'),
-        join(t.root, 'library', 'originals', photo.id, 'original.arw'),
-      )
-      photo.filename = `capture-${index}.ARW`
-      photo.format = 'ARW'
       photo.bytes = Buffer.byteLength(`original-${index}`)
       t.db
         .prepare("UPDATE photos SET photo = ?, processing_identity = 'hdr-v1' WHERE id = ?")

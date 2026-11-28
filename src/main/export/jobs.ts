@@ -344,12 +344,12 @@ export class ExportJobs {
                 await rm(directory, { recursive: true, force: true })
                 await mkdir(directory, { recursive: true })
                 if (!sameSource(await lstat(source.path), source.identity))
-                  throw new Error('The managed export source changed.')
+                  throw new Error('The export source changed.')
                 if (
                   source.photo.assetKind !== 'derived' &&
-                  (await hashFile(source.path)) !== source.photo.id
+                  (await hashFile(source.path)) !== (source.photo.sourceSha256 ?? source.photo.id)
                 )
-                  throw new Error('The managed original is damaged.')
+                  throw new Error('The original photograph is damaged.')
                 if (!source.processing.metadata.mergeMaster) {
                   workingAsset ??= await this.acquireWorkingAsset?.(source, signal)
                   if (source.hdr && source.processing.metadata.hdrJpeg)
@@ -501,7 +501,8 @@ export class ExportJobs {
               await validateDirectory(grant)
               const path = join(grant.path, file.outputName)
               published =
-                sameFile(await lstat(path), file.identity) && (await hashFile(path)) === file.sha256
+                sameFile(await lstat(path), file.outputIdentity ?? file.identity) &&
+                (await hashFile(path)) === file.sha256
             } catch {
               /* Keep unverifiable outputs for explicit recovery review. */
             }
@@ -609,7 +610,26 @@ export class ExportJobs {
         )
           throw new Error('The owned export partial changed before publication.')
         try {
-          await link(partial, join(grant.path, file.outputName))
+          const output = join(grant.path, file.outputName)
+          try {
+            await link(partial, output)
+          } catch (linkError) {
+            const code = (linkError as NodeJS.ErrnoException).code ?? ''
+            if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV'].includes(code))
+              throw linkError
+            const reserved = await open(output, 'wx', 0o600)
+            try {
+              file.outputIdentity = identity(await reserved.stat())
+              await this.store.file(job.manifest.id, file)
+              for await (const bytes of createReadStream(partial)) await reserved.writeFile(bytes)
+              await reserved.sync()
+            } catch (error) {
+              await cleanPartial(output, file.outputIdentity)
+              throw error
+            } finally {
+              await reserved.close()
+            }
+          }
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST')
             throw new Error(`Cannot publish JPEG safely: ${message(error)}`, { cause: error })
@@ -623,7 +643,7 @@ export class ExportJobs {
         await this.boundary('published')
         const publishedPath = join(grant.path, file.outputName)
         if (
-          !sameFile(await lstat(publishedPath), file.identity!) ||
+          !sameFile(await lstat(publishedPath), file.outputIdentity ?? file.identity!) ||
           (await hashFile(publishedPath)) !== file.sha256
         )
           throw new Error('The published JPEG could not be verified.')
@@ -670,7 +690,7 @@ export class ExportJobs {
             if (
               info.isFile() &&
               !info.isSymbolicLink() &&
-              sameFile(info, file.identity) &&
+              sameFile(info, file.outputIdentity ?? file.identity) &&
               (await hashFile(path)) === file.sha256
             )
               file.status = 'exported'

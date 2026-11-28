@@ -272,9 +272,9 @@ for (const source of ['raster', 'raw', 'merged-hdr'] as const)
         photo.id,
       )
       expect(after).toEqual(before)
-      expect(await readdir(join(irodori.userDataDir, 'library', 'cache', 'mask-previews'))).toEqual(
-        [],
-      )
+      expect(
+        await readdir(join(irodori.userDataDir, 'folder-library-v1', 'cache', 'mask-previews')),
+      ).toEqual([])
       const updated = await page.evaluate(
         ({ photoId, revision }) =>
           window.irodori.updateEdits(photoId, { exposureEv: 0.1 }, revision),

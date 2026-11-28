@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { navigateInspector, openInspectorTool } from './inspector.helpers'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -169,7 +170,7 @@ test('hidden mixer and grading controls share MCP history and restore saved grou
     ).toHaveValue('30.0')
     expect(await page.evaluate((id) => window.irodori.getEditHistory(id), id)).toEqual(history)
     expect(
-      await readFile(join(irodori.userDataDir, 'library', 'originals', id, 'original.png')),
+      await readFile(registeredFixtureSource(join(irodori.userDataDir, 'folder-library-v1'), id)),
     ).toEqual(original)
   } finally {
     await client.close()

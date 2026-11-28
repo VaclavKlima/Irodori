@@ -253,7 +253,14 @@ export async function nativeSensorSource(profile: string, photoId: string, sourc
   expect(version).toBe(PREVIEW_ASSET_VERSION)
   expect(revision).toMatch(/^[a-f0-9-]{8,128}$/)
   expect(extra).toBeUndefined()
-  const directory = join(profile, 'library', 'cache', 'previews', version, `${photoId}-${revision}`)
+  const directory = join(
+    profile,
+    'folder-library-v1',
+    'cache',
+    'previews',
+    version,
+    `${photoId}-${revision}`,
+  )
   const metadata = JSON.parse(await readFile(join(directory, 'entry.json'), 'utf8')) as {
     width: number
     height: number

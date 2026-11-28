@@ -1,3 +1,4 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { expect, test } from '@playwright/test'
 import { mkdir, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -167,7 +168,7 @@ test('transfer JPEG quality is independent from the complete export JPEG quality
     const directory = join(f.root, 'transfer')
     await mkdir(directory)
     const input = join(directory, 'complete.jpg')
-    await sharp(join(f.root, 'library', 'originals', f.photos[0].id, 'original.png'))
+    await sharp(registeredFixtureSource(join(f.root, 'library'), f.photos[0].id))
       .jpeg({ quality: 97, chromaSubsampling: '4:4:4' })
       .toFile(input)
     const decoded = await decodeOutputProof(input, directory, {

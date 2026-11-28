@@ -1,5 +1,7 @@
-import { mkdtemp, mkdir, rm, writeFile, rename } from 'node:fs/promises'
-import { join, basename } from 'node:path'
+import { fixtureFolder } from './folder-storage.helpers'
+import { processingMetadata } from '../src/main/processing/metadata'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { PhotoLibrary } from './photo-library.helpers'
@@ -16,41 +18,36 @@ const processor: PreviewProcessor = {
   },
   close: async () => {},
 }
-export async function stackFixture(count = 5) {
+export async function stackFixture(count = 5, rawCount = 0) {
   const root = await mkdtemp(join(tmpdir(), 'irodori-stacks-'))
-  await mkdir(join(root, 'trash'))
-  const move = async (path: string) => {
-    await rename(path, join(root, 'trash', basename(path)))
-  }
-  const make = (trash = move) =>
-    new PhotoLibrary(join(root, 'library'), processor, () => {}, undefined, trash)
+  const make = () =>
+    new PhotoLibrary(join(root, 'library'), processor, () => {}, undefined, undefined)
   let library = make()
   await library.open()
   const db = new DatabaseSync(join(root, 'library', 'catalog.sqlite'))
   const store = new StackStore(db)
   const mutations = new CatalogMutations(db)
   const photos: Photo[] = []
+  const publish = await fixtureFolder(library.catalogCommands, join(root, 'photos'))
   for (let i = 0; i < count; i++) {
     const id = (i + 1).toString(16).padStart(64, '0')
     const photo: Photo = {
       id,
-      filename: `photo-${i}.jpg`,
+      filename: `photo-${i}.${i < rawCount ? 'ARW' : 'jpg'}`,
       width: 10,
       height: 10,
       bytes: 1,
-      format: 'JPG',
+      format: i < rawCount ? 'ARW' : 'JPG',
       importedAt: `2026-10-04T12:00:${String(i % 60).padStart(2, '0')}.${String(i).padStart(3, '0')}Z`,
       thumbnailUrl: `irodori-photo://library/${id}/thumb`,
       previewUrl: `irodori-photo://library/${id}/preview`,
       previewSource: 'image',
     }
-    photos.push(photo)
-    await mkdir(join(root, 'library', 'originals', id))
-    await writeFile(join(root, 'library', 'originals', id, 'original.jpg'), `original-${i}`)
-    mutations.execute({
-      operation: 'original.publish',
-      payload: { photo, processingIdentity: 'display-referred-v1', createdAt: photo.importedAt },
-    })
+    const metadata = processingMetadata({}, [])
+    if (i < rawCount) metadata.hdrEligible = true
+    photos.push(await publish(photo, Buffer.from(`original-${i}`), metadata))
+    // Capture/index suites exercise lazy processing metadata discovery independently of registration.
+    db.prepare('DELETE FROM processing WHERE id=?').run(id)
   }
   return {
     root,
@@ -65,9 +62,9 @@ export async function stackFixture(count = 5) {
         operation: 'capture.publish',
         payload: { photoId: photos[index].id, metadata },
       }),
-    restart: async (trash = move) => {
+    restart: async () => {
       await library.close()
-      library = make(trash)
+      library = make()
       await library.open()
       return library
     },

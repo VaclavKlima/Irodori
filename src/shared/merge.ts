@@ -549,6 +549,8 @@ export interface MergePreview {
   recipe: MergeRecipe
 }
 export interface MergeManifest {
+  /** Stable provenance across device-local catalog IDs and mount points. */
+  sourceLocations?: Record<string, { folderId: string; photoId: string; sha256: string }>
   version: MergeVersion
   asset: HdrWorkingAsset
   recipe: MergeRecipe

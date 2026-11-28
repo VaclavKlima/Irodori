@@ -369,8 +369,11 @@ export class AgentPhotoPreviews {
           throw new Error('The managed preview source changed.')
       }
       await validate()
-      if (source.photo.assetKind !== 'derived' && (await hashFile(source.path)) !== photoId)
-        throw new Error('The managed preview original changed or is damaged.')
+      if (
+        source.photo.assetKind !== 'derived' &&
+        (await hashFile(source.path)) !== (source.photo.sourceSha256 ?? source.photo.id)
+      )
+        throw new Error('The preview original changed or is damaged.')
       return this.scheduler.run(
         'interactive',
         async () => {
@@ -435,9 +438,10 @@ export class AgentPhotoPreviews {
         try {
           if (
             !sameSource(await lstat(source.path), source.identity) ||
-            (source.photo.assetKind !== 'derived' && (await hashFile(source.path)) !== photoId)
+            (source.photo.assetKind !== 'derived' &&
+              (await hashFile(source.path)) !== (source.photo.sourceSha256 ?? source.photo.id))
           )
-            throw new Error('The managed preview original changed or is damaged.')
+            throw new Error('The preview original changed or is damaged.')
           if (!source.processing.metadata.mergeMaster) {
             working = await this.acquire(source, signal)
             if (source.hdr && source.processing.metadata.hdrJpeg)

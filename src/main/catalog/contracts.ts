@@ -12,8 +12,14 @@ import type { ImportSourceWitness } from '../import-source-records'
 import type { ExportFile, ExportManifest } from '../export/types'
 import type { Grant } from '../export/store'
 
+export interface FolderRegistration {
+  folderSource: import('../folder-sources').FolderEntry
+  portable: import('../portable-folder').PortableBindRequest
+}
+
 /** Main-only domain operations. No renderer, SQL text, callback or file execution API. */
 export interface CatalogOperations {
+  'portable.bind': { input: import('../portable-folder').PortableBindRequest; output: void }
   'checkpoint.create': {
     input: import('../../shared/edit-checkpoints').CreateEditCheckpointRequest & {
       id: string
@@ -94,9 +100,33 @@ export interface CatalogOperations {
   }
   'capture.publish': { input: { photoId: string; metadata: CaptureMetadata }; output: void }
   'capture.reconcile': { input: Record<string, never>; output: number }
+  'folder.status': {
+    input: { photoId: string; status: NonNullable<Photo['sourceStatus']> }
+    output: void
+  }
+  'folder.register': {
+    input: Omit<import('../folder-sources').RegisteredFolder, 'readOnly'>
+    output: void
+  }
+  'folder.locate': {
+    input: {
+      folder: import('../folder-sources').RegisteredFolder
+      previousDirectory: string
+      rows: {
+        photoId: string
+        status: NonNullable<Photo['sourceStatus']>
+        registration?: FolderRegistration
+      }[]
+    }
+    output: void
+  }
+  'folder.bind': { input: FolderRegistration; output: void }
+  'folder.source': { input: import('../folder-sources').FolderEntry; output: void }
   'original.publish': {
     input: {
       photo: Photo
+      folderSource?: import('../folder-sources').FolderEntry
+      portable?: import('../portable-folder').PortableBindRequest
       processingIdentity: ProcessingIdentity
       metadata?: ProcessingMetadata
       capture?: CaptureMetadata
@@ -121,8 +151,15 @@ export interface CatalogOperations {
   'removal.journal': { input: { id: string; staged: string }; output: void }
   'removal.clear': { input: { id: string }; output: void }
   'removal.finish': { input: { id: string }; output: void }
-  'merge.journal': { input: { id: string; manifestSha256: string }; output: void }
-  'merge.publish': { input: { manifest: MergeManifest; createdAt: string }; output: void }
+  'merge.journal': {
+    input: { id: string; manifestSha256: string; destination: string; filename: string }
+    output: void
+  }
+  'merge.finish': { input: { id: string }; output: void }
+  'merge.publish': {
+    input: { manifest: MergeManifest; createdAt: string } & FolderRegistration
+    output: void
+  }
   'export.authorize': { input: Omit<Grant, 'id'>; output: ExportDestination }
   'export.accept': {
     input: { manifest: ExportManifest; task: BackgroundTask; custom: boolean }

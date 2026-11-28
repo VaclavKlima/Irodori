@@ -8,6 +8,10 @@ export const HDR_RETOUCH_RENDER_VERSION = 'scene-linear-rec2020-retouch-v1'
 export const HDR_RETOUCH_KNEE = 0.18
 export const HDR_RETOUCH_MAX_PEAK = 32
 export const RETOUCH_COLOR_MATCH_VERSION = 'retouch-color-match-v1'
+export const RETOUCH_SDR_SEAM_VERSION = 'retouch-sdr-seam-v1'
+export const RETOUCH_SEAM_GRID_LIMIT = 128
+/** Maximum offset in 8-bit sRGB code values. Byte 128 represents zero. */
+export const RETOUCH_SEAM_OFFSET_LIMIT = 48
 export const RETOUCH_COLOR_MATCH_MAX_ANCHORS = 9
 export const RETOUCH_EDGE_COLOR_MATCH_MAX_ANCHORS = 12
 export const RETOUCH_EDGE_COLOR_MATCH_GAIN_MIN = 0.67
@@ -39,11 +43,22 @@ export interface RetouchEdgeColorMatchAnchor extends RetouchColorMatchAnchor {
 }
 
 /** Local color support stays with the accepted patch and its original scene domain. */
-export interface RetouchColorMatch {
+export interface RetouchAnchorColorMatch {
   readonly version: typeof RETOUCH_COLOR_MATCH_VERSION
   readonly anchors: readonly RetouchColorMatchAnchor[]
   readonly edgeAnchors?: readonly RetouchEdgeColorMatchAnchor[]
 }
+
+export interface RetouchSdrSeamMatch {
+  readonly version: typeof RETOUCH_SDR_SEAM_VERSION
+  readonly contrast: number
+  /** Cell centers span the canonical crop. Only cells needed by coverage are stored. */
+  readonly side: number
+  readonly bounds: readonly [number, number, number, number]
+  readonly offsets: string
+}
+
+export type RetouchColorMatch = RetouchAnchorColorMatch | RetouchSdrSeamMatch
 
 function bounded(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
@@ -91,17 +106,46 @@ function validColorMatchAnchor(value: unknown, edge: boolean) {
   )
 }
 
-export function validateRetouchColorMatch(value: unknown): asserts value is RetouchColorMatch {
+export function validateRetouchColorMatch(
+  value: unknown,
+  hdr?: HdrRetouchMapping,
+): asserts value is RetouchColorMatch {
   const invalid = 'Invalid Retouch surrounding color match.'
   if (
     !value ||
     typeof value !== 'object' ||
     Array.isArray(value) ||
-    !Object.hasOwn(value, 'version') ||
-    !Object.hasOwn(value, 'anchors')
+    !Object.hasOwn(value, 'version')
   )
     throw new Error(invalid)
   const recipe = value as RetouchColorMatch
+  if (recipe.version === RETOUCH_SDR_SEAM_VERSION) {
+    if (
+      hdr ||
+      Object.keys(recipe).length !== 5 ||
+      !bounded(recipe.contrast, 0.5, 1) ||
+      !Number.isSafeInteger(recipe.side) ||
+      !bounded(recipe.side, 2, RETOUCH_SEAM_GRID_LIMIT) ||
+      !Array.isArray(recipe.bounds) ||
+      recipe.bounds.length !== 4 ||
+      !Array.from(recipe.bounds).every(Number.isSafeInteger)
+    )
+      throw new Error(invalid)
+    const [x, y, width, height] = recipe.bounds
+    if (
+      x < 0 ||
+      y < 0 ||
+      width < 1 ||
+      height < 1 ||
+      x + width > recipe.side ||
+      y + height > recipe.side ||
+      typeof recipe.offsets !== 'string' ||
+      recipe.offsets.length !== 4 * width * height ||
+      /[^A-Za-z0-9+/]/.test(recipe.offsets)
+    )
+      throw new Error(invalid)
+    return
+  }
   const hasEdgeAnchors = Object.hasOwn(recipe, 'edgeAnchors')
   if (
     Object.keys(recipe).length !== (hasEdgeAnchors ? 3 : 2) ||
@@ -223,6 +267,24 @@ export function retouchRenderVersion(repairs?: readonly RetouchRenderRepair[]) {
     : undefined
 }
 
+function colorMatchIdentity(match: RetouchColorMatch) {
+  if (match.version === RETOUCH_SDR_SEAM_VERSION)
+    return [match.version, Math.fround(match.contrast), match.side, ...match.bounds, match.offsets]
+  return [
+    match.version,
+    match.anchors.map(({ x, y, gain, color, radius }) =>
+      [x, y, ...gain, ...color, ...radius].map(Math.fround),
+    ),
+    ...(match.edgeAnchors
+      ? [
+          match.edgeAnchors.map(({ x, y, gain, color, radius, spatialRadius }) =>
+            [x, y, ...gain, ...color, ...radius, spatialRadius].map(Math.fround),
+          ),
+        ]
+      : []),
+  ]
+}
+
 /** Preserve existing identities when every repair is hidden or the photo has no repairs. */
 export function retouchPixelIdentity(repairs?: readonly RetouchRenderRepair[]) {
   if (!repairs?.length) return []
@@ -236,23 +298,7 @@ export function retouchPixelIdentity(repairs?: readonly RetouchRenderRepair[]) {
       coverage.sha256,
       ...(hdr ? [hdr.peak] : []),
       ...(providerSide === undefined ? [] : [providerSide]),
-      ...(colorMatch === undefined
-        ? []
-        : [
-            [
-              colorMatch.version,
-              colorMatch.anchors.map(({ x, y, gain, color, radius }) =>
-                [x, y, ...gain, ...color, ...radius].map(Math.fround),
-              ),
-              ...(colorMatch.edgeAnchors
-                ? [
-                    colorMatch.edgeAnchors.map(({ x, y, gain, color, radius, spatialRadius }) =>
-                      [x, y, ...gain, ...color, ...radius, spatialRadius].map(Math.fround),
-                    ),
-                  ]
-                : []),
-            ],
-          ]),
+      ...(colorMatch ? [colorMatchIdentity(colorMatch)] : []),
       ...(texture
         ? [
             [

@@ -1,8 +1,9 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { test, expect } from './electron.fixture'
 import { importPhotos } from './import.helpers'
 import { isolateTrash } from './photo-actions.helpers'
 import { cp } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
@@ -156,7 +157,7 @@ test('supplied Sony brackets review, publish, open and survive source deletion t
   await expect(resultCard).toHaveAttribute('aria-pressed', 'true')
   await expect(resultCard).toBeInViewport({ ratio: 1 })
   await cp(
-    join(irodori.userDataDir, 'library', 'originals', result.id),
+    dirname(registeredFixtureSource(join(irodori.userDataDir, 'folder-library-v1'), result.id)),
     info.outputPath('published-master'),
     { recursive: true },
   )

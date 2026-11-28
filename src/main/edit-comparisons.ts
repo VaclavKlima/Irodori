@@ -86,8 +86,11 @@ export class EditComparisons {
       const b = await this.dependencies.source(owner.snapshots[1])
       owner.sources = [structuredClone(a), structuredClone(b)]
       await this.validate(owner)
-      if (a.photo.assetKind !== 'derived' && (await hashFile(a.path)) !== a.photo.id)
-        throw new Error('The managed comparison original changed or is damaged.')
+      if (
+        a.photo.assetKind !== 'derived' &&
+        (await hashFile(a.path)) !== (a.photo.sourceSha256 ?? a.photo.id)
+      )
+        throw new Error('The comparison original changed or is damaged.')
       const contextA = await this.dependencies.inspection.contextFrozen(a, owner.abort.signal, () =>
         this.validate(owner),
       )

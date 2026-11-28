@@ -20,6 +20,7 @@ import {
   type PrepareRetouchRequest,
   type RetouchBounds,
   type RetouchCoverageDraft,
+  type RetouchColorMatchChoice,
   type RetouchGenerationResult,
   type RetouchProgress,
   type RetouchProposal,
@@ -105,6 +106,11 @@ interface Draft {
   matchInput?: MatchInput
   fittedColorMatch?: RetouchColorMatch
   nativeColorMatch?: boolean
+  beforeNative?: {
+    colorMatch?: RetouchColorMatch
+    baseTexture?: NativeRetouchTexture
+    refined?: NativeRetouchTexture
+  }
   colorMatch?: RetouchColorMatch
   textureMasks?: TextureMasks
   baseTexture?: NativeRetouchTexture
@@ -165,7 +171,7 @@ async function fitColorMatch(
     },
     signal,
   )
-  if (colorMatch) validateRetouchColorMatch(colorMatch)
+  if (colorMatch) validateRetouchColorMatch(colorMatch, input.hdr)
   return colorMatch ?? undefined
 }
 
@@ -554,10 +560,28 @@ export class RetouchService {
         : repair?.colorMatch
       : undefined
     let nativeColorMatch = false
+    let previousColorMatch = retainedDraft?.beforeNative?.colorMatch
+    let fittedColorMatch = retainedDraft?.fittedColorMatch
+    if (
+      matchInput &&
+      retainedDraft &&
+      retainedCandidate &&
+      (Buffer.compare(crop.coverage, retainedDraft.crop.coverage) !== 0 ||
+        Buffer.compare(crop.target, retainedDraft.crop.target) !== 0 ||
+        Buffer.compare(crop.protect, retainedDraft.crop.protect) !== 0)
+    ) {
+      const standardEnabled = retainedDraft.nativeColorMatch ? !!previousColorMatch : !!colorMatch
+      fittedColorMatch = standardEnabled
+        ? await fitColorMatch(crop, retainedCandidate, signal)
+        : undefined
+      if (retainedDraft.nativeColorMatch) previousColorMatch = fittedColorMatch
+      else colorMatch = fittedColorMatch
+      await this.check(photoId, snapshot, signal)
+    }
     if (retainedDraft?.nativeColorMatch && retainedCandidate) {
       const refreshed = await fitColorMatch(crop, retainedCandidate, signal, crop.probes)
       nativeColorMatch = !!refreshed
-      colorMatch = refreshed ?? retainedDraft.fittedColorMatch ?? repair?.colorMatch
+      colorMatch = refreshed ?? previousColorMatch
       await this.check(photoId, snapshot, signal)
     }
     signal.throwIfAborted()
@@ -589,8 +613,9 @@ export class RetouchService {
           : undefined,
       candidate: retainedCandidate,
       matchInput,
-      fittedColorMatch: retainedDraft?.fittedColorMatch,
+      fittedColorMatch,
       nativeColorMatch,
+      beforeNative: nativeColorMatch ? { colorMatch: previousColorMatch } : undefined,
       colorMatch,
       abort: new AbortController(),
       consoleScope,
@@ -715,6 +740,7 @@ export class RetouchService {
       draft.matchInput = matchInput
       draft.fittedColorMatch = colorMatch
       draft.nativeColorMatch = false
+      draft.beforeNative = undefined
       draft.colorMatch = colorMatch
       return { phase: 'ready', colorMatched: !!colorMatch, message }
     } catch (error) {
@@ -805,48 +831,55 @@ export class RetouchService {
     await this.dropPreview(draft)
   }
 
-  async setColorMatch(id: string, enabled: boolean | 'native') {
+  async setColorMatch(id: string, enabled: RetouchColorMatchChoice) {
     const draft = this.lookup(id)
-    if (typeof enabled !== 'boolean' && enabled !== 'native')
+    if (typeof enabled !== 'boolean' && enabled !== 'native' && enabled !== 'previous')
       throw new Error('Invalid Retouch color-match request.')
-    if (!draft.candidate || (!draft.matchInput && enabled !== 'native'))
+    if (!draft.candidate || (!draft.matchInput && typeof enabled === 'boolean'))
       throw new Error('Generate a new Retouch candidate to match its surroundings.')
     if (this.job || this.preparation || draft.work || draft.applying)
       throw new Error('Finish or cancel the current Retouch operation first.')
-    if (enabled === Boolean(draft.colorMatch) && !draft.nativeColorMatch) return
-    const work = this.updateColorMatch(draft, enabled)
-    draft.work = work
-    try {
-      await work
-    } finally {
-      if (draft.work === work) draft.work = undefined
+    const current = draft.nativeColorMatch ? 'native' : !!draft.colorMatch
+    if (enabled !== current && (enabled !== 'previous' || draft.nativeColorMatch)) {
+      const work = this.updateColorMatch(draft, enabled)
+      draft.work = work
+      try {
+        await work
+      } finally {
+        if (draft.work === work) draft.work = undefined
+      }
     }
+    return { colorMatched: !!draft.colorMatch, nativeColorMatched: !!draft.nativeColorMatch }
   }
 
-  private async updateColorMatch(draft: Draft, enabled: boolean | 'native') {
+  private async updateColorMatch(draft: Draft, enabled: RetouchColorMatchChoice) {
     const signal = draft.abort.signal
     const { photoId } = draft.request
     await this.check(photoId, draft.witness, signal)
-    const colorMatch =
-      enabled === 'native'
-        ? await fitColorMatch(draft.crop, draft.candidate!, signal, draft.crop.probes)
-        : enabled
-          ? (draft.fittedColorMatch ??
-            (await fitColorMatch(draft.matchInput!, draft.candidate!, signal)))
-          : undefined
+    const restore = enabled === 'previous' ? draft.beforeNative : undefined
+    let colorMatch = restore?.colorMatch
+    if (enabled === 'native')
+      colorMatch = await fitColorMatch(draft.crop, draft.candidate!, signal, draft.crop.probes)
+    if (enabled === true)
+      colorMatch =
+        draft.fittedColorMatch ?? (await fitColorMatch(draft.matchInput!, draft.candidate!, signal))
     if (enabled === 'native' && !colorMatch)
       throw new Error(
         'No reliable native seam correction was found. The previous preview is still active.',
       )
-    if (enabled && !colorMatch) throw new Error(noReliableColorMatch)
+    if (enabled === true && !colorMatch) throw new Error(noReliableColorMatch)
     await this.check(photoId, draft.witness, signal)
     await this.dropPreview(draft)
     signal.throwIfAborted()
     if (colorMatch && enabled === true) draft.fittedColorMatch = colorMatch
+    draft.beforeNative =
+      enabled === 'native'
+        ? { colorMatch: draft.colorMatch, baseTexture: draft.baseTexture, refined: draft.refined }
+        : undefined
     draft.nativeColorMatch = enabled === 'native'
     draft.colorMatch = colorMatch
-    draft.refined = undefined
-    draft.baseTexture = undefined
+    draft.refined = restore?.refined
+    draft.baseTexture = restore?.baseTexture
   }
 
   async preview(

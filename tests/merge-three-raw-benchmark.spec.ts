@@ -1,15 +1,15 @@
-import { seedFixtureEdits } from './catalog-fixture.helpers'
+import { fixtureFolder, registeredFixtureSource } from './folder-storage.helpers'
 import { expect, test } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, join, resolve, sep } from 'node:path'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { PhotoLibrary } from './photo-library.helpers'
 import { PreviewProcess } from '../src/main/preview-process'
 import { verifyMaster } from '../src/main/merge/store'
 import type { BackgroundTask } from '../src/shared/contracts'
-import { automaticLensSettings, type ProcessingMetadata } from '../src/shared/lens'
+import type { ProcessingMetadata } from '../src/shared/lens'
 import type { MergeMode, MergeRecipe } from '../src/shared/merge'
 import type { HdrWorkingAsset } from '../src/shared/hdr'
 import { provenance } from '../scripts/research/pipeline/provenance'
@@ -336,48 +336,27 @@ for (const mode of ['noise', 'hdr'] as const)
           await library.open()
           // Import copying, hashes and metadata inspection are setup. Every timed
           // operation still freshly verifies managed capture facts and decodes RAW.
-          const db = new DatabaseSync(join(root, 'catalog.sqlite'))
-          try {
-            for (const original of originals) {
-              const directory = join(root, 'originals', original.sha256),
-                path = join(directory, 'original.arw')
-              await mkdir(directory, { recursive: true })
-              await cp(original.path, path)
-              const identity = await fileIdentity(path)
-              attempt.managedOriginalsBefore.push({ filename: original.name, ...identity })
-              expect(identity).toEqual({
-                sha256: original.sha256,
+          const publish = await fixtureFolder(library.catalogCommands, root + '-photos')
+          for (const original of originals) {
+            await publish(
+              {
+                id: original.sha256,
+                filename: original.name,
+                format: 'ARW',
+                width: original.width,
+                height: original.height,
                 bytes: original.bytes,
-              })
-              db.prepare("INSERT INTO photos VALUES (?, ?, ?, 'hdr-v1')").run(
-                original.sha256,
-                '2026-10-16T00:00:00.000Z',
-                JSON.stringify({
-                  id: original.sha256,
-                  filename: original.name,
-                  format: 'ARW',
-                  width: original.width,
-                  height: original.height,
-                  bytes: original.bytes,
-                  importedAt: '2026-10-16T00:00:00.000Z',
-                  thumbnailUrl: '',
-                  previewUrl: '',
-                  previewSource: 'decoded',
-                }),
-              )
-              db.prepare('INSERT INTO processing VALUES (?, ?)').run(
-                original.sha256,
-                JSON.stringify({
-                  processing: 'hdr-v1',
-                  metadata: original.metadata,
-                  settings: automaticLensSettings,
-                  revision: 0,
-                }),
-              )
-              seedFixtureEdits(db)
-            }
-          } finally {
-            db.close()
+                importedAt: '2026-10-16T00:00:00.000Z',
+                thumbnailUrl: '',
+                previewUrl: '',
+                previewSource: 'decoded',
+              },
+              await readFile(original.path),
+              original.metadata,
+            )
+            const identity = await fileIdentity(registeredFixtureSource(root, original.sha256))
+            attempt.managedOriginalsBefore.push({ filename: original.name, ...identity })
+            expect(identity).toEqual({ sha256: original.sha256, bytes: original.bytes })
           }
           expect(await entries(join(root, 'merge-reviews'))).toEqual([])
           attempt.phase = 'create-review'
@@ -423,7 +402,7 @@ for (const mode of ['noise', 'hdr'] as const)
               resolve({ task: structuredClone(task), at: performance.now() })
             }
           })
-          taskId = library.startMerge(review.id, review.revision)
+          taskId = library.startMerge(review.id, review.revision, root + '-photos')
           attempt.taskId = taskId
           observe()
           const { task, at } = await completed
@@ -474,7 +453,7 @@ for (const mode of ['noise', 'hdr'] as const)
           expect(published.asset.byteLength).toBe(
             published.asset.width * published.asset.height * 16,
           )
-          await verifyMaster(join(root, 'originals', task.resultPhotoId!), published)
+          await verifyMaster(dirname(registeredFixtureSource(root, task.resultPhotoId!)), published)
           const catalog = new DatabaseSync(join(root, 'catalog.sqlite'))
           try {
             expect(
@@ -484,9 +463,7 @@ for (const mode of ['noise', 'hdr'] as const)
             catalog.close()
           }
           for (const original of originals) {
-            const identity = await fileIdentity(
-              join(root, 'originals', original.sha256, 'original.arw'),
-            )
+            const identity = await fileIdentity(registeredFixtureSource(root, original.sha256))
             attempt.managedOriginalsAfter.push({ filename: original.name, ...identity })
             expect(identity).toEqual({ sha256: original.sha256, bytes: original.bytes })
           }
@@ -522,6 +499,7 @@ for (const mode of ['noise', 'hdr'] as const)
           try {
             await library.close()
             await rm(root, { recursive: true, force: true })
+            await rm(root + '-photos', { recursive: true, force: true })
           } catch (error) {
             attempt.cleanupError = errorEvidence(error)
             cleanupFailure = { error }

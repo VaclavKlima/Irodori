@@ -1,8 +1,10 @@
+import { FolderSelect } from './FolderSelect'
+import { sourceStatusLabel } from './photo-source-status'
 import { galleryLayout } from '../collections/gallery-layout'
 import { ChevronRight, ChevronDown } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { GalleryEntry, GallerySummary, StackSummary } from '../../../shared/stacks'
-import type { Photo, PhotoReference } from '../../../shared/contracts'
+import type { FolderLocation, Photo, PhotoReference } from '../../../shared/contracts'
 import type { CollectionAnchor } from '../../../shared/collections'
 import { isCollectionChanged } from '../../../shared/collections'
 import type { SelectionModifiers } from '../hooks/useLibrary'
@@ -18,6 +20,9 @@ const PHOTOS_SCROLL_INSET = 4
 
 interface LibraryProps {
   active: boolean
+  folderId?: string
+  folders: FolderLocation[]
+  onFolderChange: (id?: string) => void
   summary: GallerySummary | null
   hiddenActiveCover: PhotoReference | null
   selectedIds: Map<string, PhotoReference>
@@ -31,6 +36,7 @@ interface LibraryProps {
   onToggle: (photo: Photo) => void
   onContextMenu: (photo: Photo, element: HTMLElement, x: number, y: number) => void
   onShowCurrent: () => void
+  onOpenFolder: () => void
   onImport: () => void
   onRefresh: () => Promise<void>
   onExpand: (stack: StackSummary) => void
@@ -38,6 +44,9 @@ interface LibraryProps {
 
 export function Library({
   active,
+  folderId,
+  folders,
+  onFolderChange,
   summary,
   hiddenActiveCover,
   selectedIds,
@@ -51,6 +60,7 @@ export function Library({
   onSelect,
   onToggle,
   onShowCurrent,
+  onOpenFolder,
   onImport,
   onRefresh,
   onExpand,
@@ -154,8 +164,12 @@ export function Library({
     const read = async (offset: number) => ({
       records: (await globalThis.window.irodori.getGalleryChunk(offset, summary)).entries,
     })
-    controller.configure(`${summary.catalogRevision}:${summary.revision}`, summary.total, read)
-    const layoutKey = `${summary.catalogRevision}:${summary.revision}:${rowHeight}:${size.width}:${size.height}`
+    controller.configure(
+      `${summary.folderId ?? ''}:${summary.catalogRevision}:${summary.revision}`,
+      summary.total,
+      read,
+    )
+    const layoutKey = `${summary.folderId ?? ''}:${summary.catalogRevision}:${summary.revision}:${rowHeight}:${size.width}:${size.height}`
     const unchanged = restoredLayout.current === layoutKey
     restoredLayout.current = layoutKey
     if (unchanged || (reveal && revealedRequest.current !== reveal.request)) {
@@ -254,7 +268,8 @@ export function Library({
         ticket === navigation.current &&
         current.active &&
         current.summary?.catalogRevision === summary.catalogRevision &&
-        current.summary.revision === summary.revision
+        current.summary.revision === summary.revision &&
+        current.summary.folderId === summary.folderId
       )
     }
     setRevealError('')
@@ -344,15 +359,17 @@ export function Library({
     const { photo, stack, memberIndex, mergeSourceCount } = entry
     const isCurrent = activeId === photo.id
     const isCover = !!stack && memberIndex === 0
-    const status = isCurrent
-      ? 'Current'
-      : stack
-        ? isCover
-          ? 'Group cover'
-          : 'Group member'
-        : photo.width && photo.height
-          ? photo.width + ' × ' + photo.height
-          : ''
+    const status =
+      sourceStatusLabel(photo.sourceStatus) ||
+      (isCurrent
+        ? 'Current'
+        : stack
+          ? isCover
+            ? 'Group cover'
+            : 'Group member'
+          : photo.width && photo.height
+            ? photo.width + ' × ' + photo.height
+            : '')
     return (
       <div
         key={photo.id}
@@ -436,6 +453,9 @@ export function Library({
     >
       <div className={styles.heading}>
         <h2>Photos</h2>
+        {folders.length > 0 && (
+          <FolderSelect folders={folders} selected={folderId} onChange={onFolderChange} />
+        )}
         <span className={styles.badge} aria-label={`${summary?.storedTotal ?? 0} photographs`}>
           {summary?.storedTotal ?? 0}
         </span>
@@ -462,7 +482,9 @@ export function Library({
         }
         data-row-height={rowHeight}
         data-gallery-revision={
-          summary ? `${summary.catalogRevision}:${summary.revision}` : undefined
+          summary
+            ? `${summary.folderId ?? ''}:${summary.catalogRevision}:${summary.revision}`
+            : undefined
         }
         data-columns={1}
         data-cache-photos={records.size}
@@ -531,6 +553,7 @@ export function Library({
           </p>
         ) : !summary.total ? (
           <div className={styles.empty}>
+            <button onClick={onOpenFolder}>Open Folder</button>
             <button onClick={onImport}>Import photographs</button>
           </div>
         ) : (

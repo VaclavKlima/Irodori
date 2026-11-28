@@ -1,8 +1,8 @@
-import { seedFixtureEdits } from './catalog-fixture.helpers'
+import { fixtureFolder } from './folder-storage.helpers'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, rm, writeFile, rename } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import sharp from 'sharp'
 import { PhotoLibrary } from './photo-library.helpers'
@@ -64,14 +64,13 @@ export async function exportFixture(
     },
     () => {},
     undefined,
-    async (path) => {
-      await rename(path, join(root, 'trash', basename(path)))
-    },
+    undefined,
     metadataProcessor,
   )
   await library.open()
   const db = new DatabaseSync(join(root, 'library', 'catalog.sqlite'))
   const photos: Photo[] = []
+  const publish = await fixtureFolder(library.catalogCommands, join(root, 'photos'))
   for (let i = 0; i < count; i++) {
     const bytes = await sharp({
       create: {
@@ -83,10 +82,7 @@ export async function exportFixture(
     })
       .png()
       .toBuffer()
-    const id = sha(bytes),
-      directory = join(root, 'library', 'originals', id)
-    await mkdir(directory)
-    await writeFile(join(directory, 'original.png'), bytes)
+    const id = sha(bytes)
     const photo: Photo = {
       id,
       filename: `Photo-${i}.png`,
@@ -99,21 +95,7 @@ export async function exportFixture(
       previewUrl: `irodori-photo://library/${id}/preview`,
       thumbnailUrl: `irodori-photo://library/${id}/thumb`,
     }
-    photos.push(photo)
-    db.prepare("INSERT INTO photos VALUES (?, ?, ?, 'display-referred-v1')").run(
-      id,
-      photo.importedAt,
-      JSON.stringify(photo),
-    )
-    db.prepare('INSERT INTO processing VALUES (?, ?)').run(
-      id,
-      JSON.stringify({
-        metadata: processingMetadata({}, []),
-        settings: automaticLensSettings,
-        revision: 0,
-      }),
-    )
-    seedFixtureEdits(db)
+    photos.push(await publish(photo, bytes))
   }
   await mkdir(join(root, 'destination'))
   return {

@@ -10,6 +10,7 @@ import {
 import { MERGE_LIMITS } from '../shared/merge'
 
 const facts = `p.id, json_extract(p.photo, '$.filename') AS filename,
+  COALESCE(json_extract(p.photo, '$.sourceStatus'), 'online') AS sourceStatus,
   json_extract(p.photo, '$.format') AS format,
   COALESCE(json_extract(p.photo, '$.assetKind'), 'original') AS assetKind,
   m.stack_id AS groupId, s.revision AS groupRevision`
@@ -110,6 +111,27 @@ export class PhotoActionsStore {
         photoActionIds.map((id) => [id, { kind: 'inapplicable' }]),
       ) as PhotoActionsContext['availability'],
     }
+  }
+}
+
+export function sourceBlocker(
+  photos: readonly ActionPhotoReference[],
+  write = false,
+): string | undefined {
+  const blocked = photos.find(
+    (photo) =>
+      photo.sourceStatus === 'offline' ||
+      photo.sourceStatus === 'changed' ||
+      (write && photo.sourceStatus === 'read-only'),
+  )
+  if (!blocked) return undefined
+  switch (blocked.sourceStatus) {
+    case 'offline':
+      return `${blocked.filename} is offline. Reconnect or locate its folder.`
+    case 'changed':
+      return `The original ${blocked.filename} has changed. Restore the expected file.`
+    case 'read-only':
+      return `The folder containing ${blocked.filename} is read-only. Import a copy into a writable folder to edit.`
   }
 }
 

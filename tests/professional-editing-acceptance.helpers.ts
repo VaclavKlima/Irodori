@@ -1,7 +1,8 @@
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { readFile, readdir } from 'node:fs/promises'
-import { extname, join } from 'node:path'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import sharp from 'sharp'
 import type { Page } from '@playwright/test'
@@ -24,13 +25,7 @@ export async function managedOriginalHashes(profile: string, photos: Photo[]) {
     photos.map(async (photo) => ({
       photoId: photo.id,
       sha256: await acceptanceHash(
-        join(
-          profile,
-          'library',
-          'originals',
-          photo.id,
-          `original${extname(photo.filename).toLowerCase()}`,
-        ),
+        registeredFixtureSource(join(profile, 'folder-library-v1'), photo.id),
       ),
     })),
   )
@@ -38,7 +33,9 @@ export async function managedOriginalHashes(profile: string, photos: Photo[]) {
 
 /** Observe accepted settings/results without entering the application's catalog writer. */
 export function acceptedExport(profile: string, id: string) {
-  const db = new DatabaseSync(join(profile, 'library', 'catalog.sqlite'), { readOnly: true })
+  const db = new DatabaseSync(join(profile, 'folder-library-v1', 'catalog.sqlite'), {
+    readOnly: true,
+  })
   try {
     const row = db.prepare('SELECT manifest FROM export_jobs WHERE id = ?').get(id) as {
       manifest: string

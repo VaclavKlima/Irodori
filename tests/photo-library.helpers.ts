@@ -1,6 +1,7 @@
 import { PhotoLibrary as ProductionPhotoLibrary } from '../src/main/library'
 import { CatalogWriter } from '../src/main/catalog/writer'
-import { resolve } from 'node:path'
+import { mkdir } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 
 /** Direct-TS service fixtures use the real worker built beside the application bundle. */
 export class PhotoLibrary extends ProductionPhotoLibrary {
@@ -14,6 +15,14 @@ export class PhotoLibrary extends ProductionPhotoLibrary {
         : new CatalogWriter(path, undefined, resolve('out/main/catalog-worker.js')))
     super(...args)
     this.catalogOwner = owner
+  }
+  /** Supply an isolated external destination for scenarios that exercise import through the service. */
+  override async scan(...args: Parameters<ProductionPhotoLibrary['scan']>) {
+    const destination = join(dirname(this.root), 'imported-photos')
+    await mkdir(destination, { recursive: true })
+    const session = await super.scan(...args)
+    await this.setImportDestination(session, destination)
+    return session
   }
   get catalogCommands(): CatalogWriter {
     if (!this.catalogOwner.value) throw new Error('The fixture catalog owner is not open.')

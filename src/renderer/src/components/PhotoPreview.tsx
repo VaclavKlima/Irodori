@@ -130,6 +130,7 @@ interface Props {
   total: number
   position: number
   onNavigate: (direction: -1 | 1) => Promise<void>
+  onOpenFolder: () => void
   onImport: () => void
   onContextMenu: (photo: Photo, element: HTMLElement, x: number, y: number) => void
   whiteBalancePicker?: WhiteBalancePickerController
@@ -245,6 +246,7 @@ function CurrentPhotoPreview({
   total,
   position,
   onNavigate,
+  onOpenFolder,
   onImport,
   onContextMenu,
   whiteBalancePicker,
@@ -535,6 +537,7 @@ function CurrentPhotoPreview({
       confirmedEdits?.photoId === photo.id &&
       confirmedEdits.settings.processing === 'display-referred-v1',
     cropping ? crop?.context?.revision : undefined,
+    photo?.sourceSha256,
   )
   const { parameters: adjustments, ready: textureParametersReady } = useMemo(
     () =>
@@ -2557,9 +2560,12 @@ function CurrentPhotoPreview({
           ) : (
             <div className={layout.emptyLibrary} data-testid="empty-library">
               <FileImage size={38} strokeWidth={1} />
-              <h1>Your photographs, at home.</h1>
-              <p>Choose photos or a folder to start your library.</p>
-              <button className={layout.primaryButton} onClick={onImport}>
+              <h1>Open your photographs</h1>
+              <p>Open a folder to edit in place, or import photos to another folder.</p>
+              <button className={layout.primaryButton} onClick={onOpenFolder}>
+                Open Folder
+              </button>
+              <button className={layout.secondaryButton} onClick={onImport}>
                 Import your first photos
               </button>
               <span>JPEG · PNG · TIFF · Sony ARW</span>

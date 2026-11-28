@@ -1,8 +1,8 @@
+import { beforeFixtureRemoval } from './folder-storage.helpers'
 import { seedFixtureEdits } from './catalog-fixture.helpers'
 import { test, expect } from '@playwright/test'
-import { basename, join } from 'node:path'
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { readFile, readdir } from 'node:fs/promises'
 import { stackFixture, finishTask } from './stack.helpers'
 import { sequenceMetadata } from './capture.helpers'
 import { syntheticMerge } from './merge.helpers'
@@ -45,7 +45,7 @@ test('revision-checked snapshots resolve more than two transport chunks in persi
 })
 
 test('capture and merge snapshots include unused originals and older results independently of recipe sources', async () => {
-  const t = await stackFixture(9)
+  const t = await stackFixture(9, 6)
   const f = await syntheticMerge([1, 1, 1, 1, 1, 1])
   ;(
     t.library as unknown as {
@@ -58,13 +58,6 @@ test('capture and merge snapshots include unused originals and older results ind
   try {
     const ids = t.photos.map((p) => p.id)
     for (let i = 0; i < 6; i++) {
-      t.db
-        .prepare('UPDATE photos SET photo = ? WHERE id = ?')
-        .run(JSON.stringify({ ...t.photos[i], format: 'ARW', filename: `source-${i}.ARW` }), ids[i])
-      await rename(
-        join(t.root, 'library', 'originals', ids[i], 'original.jpg'),
-        join(t.root, 'library', 'originals', ids[i], 'original.arw'),
-      )
       t.db.prepare('INSERT INTO processing VALUES (?, ?)').run(
         ids[i],
         JSON.stringify({
@@ -168,14 +161,11 @@ test('early source limits and format checks never omit unsupported originals; re
   }
 })
 
-test('frozen group deletion includes results and excludes later members, with exact Trash bundles and untouched sources', async () => {
+test('frozen group deletion includes results and excludes later members, and preserves every external file', async () => {
   const t = await stackFixture(8)
   try {
     const ids = t.photos.map((p) => p.id)
-    const sources = join(t.root, 'sources')
-    await mkdir(sources)
-    for (const [index, photo] of t.photos.entries())
-      await writeFile(join(sources, photo.filename), `original-${index}`)
+    const sources = join(t.root, 'photos')
     for (const index of [0, 1])
       t.db
         .prepare('UPDATE photos SET photo = ? WHERE id = ?')
@@ -193,12 +183,7 @@ test('frozen group deletion includes results and excludes later members, with ex
       status: 'completed',
       items: { completed: 5, total: 5 },
     })
-    const trashed = await readdir(join(t.root, 'trash'))
-    expect(trashed.map((name) => name.slice(0, 64)).sort()).toEqual([...frozen].sort())
-    for (const bundle of trashed)
-      expect(await readFile(join(t.root, 'trash', bundle, 'original.jpg'), 'utf8')).toBe(
-        `original-${ids.indexOf(bundle.slice(0, 64))}`,
-      )
+    expect(await readdir(join(t.root, 'trash'))).toEqual([])
     for (const [index, photo] of t.photos.entries())
       expect(await readFile(join(sources, photo.filename), 'utf8')).toBe(`original-${index}`)
     expect(t.library.getPhotoStack(ids[5])).toMatchObject({ count: 2, coverId: ids[5] })
@@ -211,7 +196,7 @@ test('frozen group deletion includes results and excludes later members, with ex
   }
 })
 
-test('group deletion cancellation waits for Trash, repairs survivors and recovers an interrupted frozen target on restart', async () => {
+test('group deletion cancellation drains the current registration and restores surviving membership on restart', async () => {
   const t = await stackFixture(5)
   let release!: () => void
   const gate = new Promise<void>((resolve) => {
@@ -222,10 +207,9 @@ test('group deletion cancellation waits for Trash, repairs survivors and recover
     const stack = await t.library.groupPhotos(ids, ids[0], t.library.listStacks().revision)
     const frozen = t.library.getStackSnapshot(stack.id, stack.revision).photos.map((p) => p.id)
     let attempts = 0
-    await t.restart(async (path) => {
-      if (++attempts === 1) throw new Error('Trash unavailable for the cover')
+    beforeFixtureRemoval(t.library.catalogCommands, async () => {
+      if (++attempts === 1) throw new Error('Injected catalog failure')
       await gate
-      await rename(path, join(t.root, 'trash', basename(path)))
     })
     const task = t.library.deletePhotos(frozen)!
     await expect.poll(() => attempts).toBe(2)
@@ -239,19 +223,14 @@ test('group deletion cancellation waits for Trash, repairs survivors and recover
       items: { completed: 1, total: 5 },
     })
     expect(t.library.getPhotoStack(ids[0])).toMatchObject({ coverId: ids[0], count: 4 })
-    expect((await readdir(join(t.root, 'trash'))).map((name) => name.slice(0, 64))).toEqual([
-      ids[1],
-    ])
-    await t.library.close()
-    const bundle = `${ids[0]}-${randomUUID()}`
-    t.db.prepare('INSERT INTO removals VALUES (?, ?)').run(ids[0], bundle)
-    await rename(join(t.root, 'library', 'originals', ids[0]), join(t.root, 'trash', bundle))
-    const restored = join(t.root, 'library', 'removed', `${ids[2]}-${randomUUID()}`)
-    await mkdir(restored)
-    await writeFile(join(restored, 'original.jpg'), 'OS restored')
+    expect(t.library.list().photos.map((photo) => photo.id)).not.toContain(ids[1])
+    expect(await readdir(join(t.root, 'trash'))).toEqual([])
     await t.restart()
-    expect(t.library.getPhotoStack(ids[2])).toMatchObject({ coverId: ids[2], count: 3 })
-    expect(await readFile(join(restored, 'original.jpg'), 'utf8')).toBe('OS restored')
+    expect(t.library.getPhotoStack(ids[0])).toMatchObject({ coverId: ids[0], count: 4 })
+    for (const [index, photo] of t.photos.entries())
+      expect(await readFile(join(t.root, 'photos', photo.filename), 'utf8')).toBe(
+        `original-${index}`,
+      )
     expect(t.db.prepare('SELECT * FROM removals').all()).toEqual([])
   } finally {
     release()

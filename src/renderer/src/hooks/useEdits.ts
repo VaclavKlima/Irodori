@@ -25,7 +25,7 @@ import {
 type AdjustmentPatch = Omit<Partial<AdjustmentParameters>, 'curves'> &
   Pick<EditPatch, 'curves' | 'noiseReduction' | 'detailSharpening'>
 
-export function useEdits(photoId: string | undefined, enabled = true) {
+export function useEdits(photoId: string | undefined, enabled = true, writable = true) {
   const { begin, pulse } = useForegroundActivity(photoId, undefined, enabled)
   const [state, setState] = useState<EditState | null>(null)
   const [draft, setDraft] = useState<AdjustmentPatch | null>(null)
@@ -420,6 +420,7 @@ export function useEdits(photoId: string | undefined, enabled = true) {
     const key = (event: KeyboardEvent) => {
       if (
         !enabled ||
+        !writable ||
         event.defaultPrevented ||
         historyGuards.current.size > 0 ||
         (!event.ctrlKey && !event.metaKey) ||
@@ -439,7 +440,7 @@ export function useEdits(photoId: string | undefined, enabled = true) {
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [history, enabled])
+  }, [history, enabled, writable])
   const visible = state?.photoId === photoId ? state : null
   const authored = useMemo(
     () => (visible && draft ? mergeEditPatch(visible.settings, draft) : visible?.settings),

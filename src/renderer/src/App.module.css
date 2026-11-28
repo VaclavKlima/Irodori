@@ -66,6 +66,27 @@
   display: flex;
   gap: 6px;
 }
+.openPhotoActions {
+  display: inline-flex;
+}
+.openPhotoActions button:first-child {
+  border-radius: 3px 0 0 3px;
+}
+.openPhotoActions button:last-of-type {
+  border-radius: 0 3px 3px 0;
+  padding-inline: 4px;
+  border-left: 0;
+}
+.sourceNotice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--text);
+  background: var(--surface-raised);
+  overflow-wrap: anywhere;
+}
 .headerButton,
 .exportButton {
   display: inline-flex;
@@ -695,6 +716,8 @@
   padding: 16px 24px;
 }
 .importFooter > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex: 1;
   color: var(--muted);
   font-size: 11px;

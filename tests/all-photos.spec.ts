@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
-import { copyFile, mkdtemp, readFile, rename, rm, writeFile, mkdir } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { BrowseMutations as BrowseStore } from '../src/main/catalog/browse-mutations'
 import { PhotoLibrary } from './photo-library.helpers'
 import { processingMetadata } from '../src/main/processing/metadata'
@@ -252,15 +252,7 @@ test('accepted imports publish dates and metadata atomically without changing ea
     close: async () => {},
   }
   await mkdir(join(root, 'trash'))
-  const library = new PhotoLibrary(
-    join(root, 'library'),
-    processor,
-    () => {},
-    undefined,
-    async (path) => {
-      await rename(path, join(root, 'trash', basename(path)))
-    },
-  )
+  const library = new PhotoLibrary(join(root, 'library'), processor, () => {}, undefined, undefined)
   try {
     await library.open()
     const paths = ['first', 'second'].map((name) => join(root, `${name}.ARW`))
@@ -338,9 +330,7 @@ test('metadata and capture refresh update search and grouping without reimportin
       'completed',
     )
     expect(t.library.getBrowseSummary(query).sections[0].key).toBe('2026-10-04')
-    expect(
-      await readFile(join(t.root, 'library', 'originals', t.photos[0].id, 'original.jpg'), 'utf8'),
-    ).toBe('original-0')
+    expect(await readFile(join(t.root, 'photos', t.photos[0].filename), 'utf8')).toBe('original-0')
     await t.restart()
     expect(t.library.getBrowseSummary(query).sections[0].key).toBe('2026-10-04')
   } finally {

@@ -1,3 +1,4 @@
+import { processingMetadata } from '../src/main/processing/metadata'
 import { expect, test } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import {
@@ -23,7 +24,6 @@ import { DeviceUnavailableError, type DeviceSource } from '../src/main/import-de
 import { hashImportSource, inspectImportSource } from '../src/main/import-source-records'
 import type { PreviewProcessor } from '../src/main/preview-types'
 import type { ReviewThumbnailInput } from '../src/main/review-thumbnails'
-import { RemovalStore } from '../src/main/removal-store'
 
 function gate() {
   let release!: () => void
@@ -79,7 +79,11 @@ async function setup(
       signal.throwIfAborted()
       await writeFile(join(output, 'thumb.jpg'), 'cached managed thumbnail')
       await writeFile(join(output, 'preview.jpg'), 'cached managed preview')
-      return { metadata: { width: 16, height: 12 }, source: 'image' }
+      return {
+        processing: processingMetadata({}),
+        metadata: { width: 16, height: 12 },
+        source: 'image',
+      }
     },
     close: async () => {},
   }
@@ -92,10 +96,7 @@ async function setup(
         copies.push(args[0])
         return (options.transfer ?? copyOriginal)(...args)
       },
-      options.trash ??
-        (async (path) => {
-          await rename(path, join(root, 'trash', basename(path)))
-        }),
+      undefined,
       undefined,
       undefined,
       undefined,
@@ -254,7 +255,7 @@ test('repeat device review and restart skip complete source collections and use 
       for (const candidate of candidates) {
         expect(candidate.thumbnailUrl).toBe(thumbs.get(candidate.filename))
         expect(t.service.imagePath(candidate.thumbnailUrl!)).toContain(
-          join(t.root, 'library', 'originals'),
+          join(t.root, 'library', 'cache', 'browsing'),
         )
       }
       expect(t.thumbnailRequests).toEqual([])
@@ -347,10 +348,16 @@ test('same-size edits with restored modification time and atomic replacement are
     expect(t.service.review(replacement)).toMatchObject({ alreadyImported: 0, selected: 1 })
     await commit(t.service, replacement)
     const hash = createHash('sha256').update(replaced).digest('hex')
-    expect(t.service.list().photos.some((photo) => photo.id === hash)).toBe(true)
-    expect(await readFile(join(t.root, 'library', 'originals', hash, 'original.jpg'))).toEqual(
-      replaced,
-    )
+    expect(t.service.list().photos.some((photo) => photo.sourceSha256 === hash)).toBe(true)
+    expect(
+      await readFile(
+        join(
+          t.root,
+          'imported-photos',
+          t.service.list().photos.find((p) => p.sourceSha256 === hash)!.filename,
+        ),
+      ),
+    ).toEqual(replaced)
     expect(t.copies).toHaveLength(3)
     expect(t.service.review(await review(t.service, [path], source)).alreadyImported).toBe(1)
   } finally {
@@ -402,7 +409,7 @@ test('changed device, volume or root requires a validated duplicate copy before 
   }
 })
 
-test('file imports and legacy catalogs without provenance retain content-hash duplicate validation', async () => {
+test('unbound camera originals verify existing destination contents before acquiring provenance', async () => {
   const t = await setup()
   try {
     const paths = await sources(t.card, 1)
@@ -420,7 +427,7 @@ test('file imports and legacy catalogs without provenance retain content-hash du
     expect(provenanceCount(t.root)).toBe(1)
     await t.service.close()
     const db = new DatabaseSync(join(t.root, 'library', 'catalog.sqlite'))
-    db.exec('DROP TRIGGER remove_source_imports; DROP TABLE source_imports;')
+    db.exec('DELETE FROM source_imports; DELETE FROM camera_imports;')
     db.close()
     await t.restart()
     const legacy = await review(t.service, paths, source)
@@ -451,7 +458,11 @@ test('failed preparation and cancelled staging never learn an unpublished origin
       }
       await writeFile(join(output, 'thumb.jpg'), 'cached managed thumbnail')
       await writeFile(join(output, 'preview.jpg'), 'cached managed preview')
-      return { metadata: { width: 16, height: 12 }, source: 'image' }
+      return {
+        processing: processingMetadata({}),
+        metadata: { width: 16, height: 12 },
+        source: 'image',
+      }
     },
   })
   try {
@@ -489,50 +500,6 @@ test('failed preparation and cancelled staging never learn an unpublished origin
   }
 })
 
-test('a failed Trash move keeps provenance; successful deletion and restart allow a fresh import', async () => {
-  let allowTrash = false
-  let root = ''
-  const t = await setup({
-    trash: async (path) => {
-      if (!allowTrash) throw new Error('Isolated Trash unavailable')
-      await rename(path, join(root, 'trash', basename(path)))
-    },
-  })
-  root = t.root
-  try {
-    const paths = await sources(t.card, 1)
-    const source = await mounted(t.card)
-    await commit(t.service, await review(t.service, paths, source))
-    const photo = t.service.list().photos[0]
-    const failed = t.service.deletePhotos([photo.id])!
-    expect(await finished(t.service, failed)).toMatchObject({
-      status: 'failed',
-      items: { completed: 0 },
-    })
-    expect(provenanceCount(t.root)).toBe(1)
-    expect(t.service.review(await review(t.service, paths, source))).toMatchObject({
-      alreadyImported: 1,
-      selected: 0,
-    })
-    allowTrash = true
-    expect(await finished(t.service, t.service.deletePhotos([photo.id])!)).toMatchObject({
-      status: 'completed',
-    })
-    expect(provenanceCount(t.root)).toBe(0)
-    await t.restart()
-    const retry = await review(t.service, paths, source)
-    expect(t.service.review(retry)).toMatchObject({ alreadyImported: 0, selected: 1 })
-    expect(await commit(t.service, retry)).toMatchObject({
-      outcomes: { imported: 1, duplicates: 0 },
-      transfer: { copied: 1 },
-    })
-    expect(await readFile(paths[0], 'utf8')).toBe('photo original 0')
-    expect(t.copies).toHaveLength(2)
-  } finally {
-    await t.close()
-  }
-})
-
 test('deletion during review re-admits the formerly known source before freezing accepted totals', async () => {
   const t = await setup()
   try {
@@ -549,9 +516,9 @@ test('deletion during review re-admits the formerly known source before freezing
     expect(t.service.review(restarted)).toMatchObject({ alreadyImported: 0, selected: 2 })
     expect(await commit(t.service, restarted)).toMatchObject({
       status: 'completed',
-      items: { total: 2, completed: 2 },
+      items: { total: 2, completed: 1 },
       progress: { total: 2 },
-      outcomes: { imported: 2, duplicates: 0 },
+      outcomes: { imported: 1, duplicates: 1 },
       transfer: { copied: 2 },
     })
     expect(t.service.list().total).toBe(2)
@@ -570,34 +537,25 @@ test('a completed removal between review and acceptance re-admits the missing li
     const photo = t.service.list().photos[0]
     const id = await review(t.service, paths, source)
     expect(t.service.review(id)).toMatchObject({ alreadyImported: 1, selected: 1 })
-    // Exercise a completed catalog writer through the real removal journal while
-    // preserving this displayed review, unlike the UI's intentional disposal.
-    const db = new DatabaseSync(join(t.root, 'library', 'catalog.sqlite'))
-    try {
-      const removal = new RemovalStore(
-        join(t.root, 'library'),
-        db,
-        async (path) => {
-          await rename(path, join(t.root, 'trash', basename(path)))
-        },
-        t.service.catalogCommands,
-      )
-      await removal.remove(photo.id)
-    } finally {
-      db.close()
-    }
+    // Simulate a completed local membership removal while preserving the displayed review.
+    await t.service.catalogCommands.command({
+      operation: 'removal.finish',
+      payload: { id: photo.id },
+    })
     expect(provenanceCount(t.root)).toBe(0)
     expect(await commit(t.service, id)).toMatchObject({
       status: 'completed',
-      items: { total: 2, completed: 2 },
+      items: { total: 2, completed: 1 },
       progress: { total: 2 },
-      outcomes: { imported: 2, duplicates: 0 },
+      outcomes: { imported: 1, duplicates: 1 },
       transfer: { copied: 2 },
     })
     expect(t.service.list().total).toBe(2)
     expect(t.copies).toHaveLength(3)
-    expect(await readdir(join(t.root, 'library', 'removed'))).toEqual([])
-    expect(await readdir(join(t.root, 'trash'))).toHaveLength(1)
+    await expect(readdir(join(t.root, 'library', 'removed'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    expect(await readdir(join(t.root, 'trash'))).toHaveLength(0)
     expect(await readFile(paths[0], 'utf8')).toBe('photo original 0')
   } finally {
     await t.close()
@@ -825,7 +783,9 @@ test('weak filesystem repeats verify full source hashes without copying or stagi
     const known = t.service.review(id).candidates.find((candidate) => candidate.alreadyImported)!
     t.service.requestReviewThumbnails(id, [known.id])
     expect(t.thumbnailRequests).toEqual([])
-    expect(t.service.imagePath(known.thumbnailUrl!)).toContain(join(t.root, 'library', 'originals'))
+    expect(t.service.imagePath(known.thumbnailUrl!)).toContain(
+      join(t.root, 'library', 'cache', 'browsing'),
+    )
     expect(hashes).toEqual([paths[0]])
     expect(await commit(t.service, id)).toMatchObject({
       status: 'completed',
@@ -872,9 +832,15 @@ test('a weak unchanged witness still detects middle-byte edits and rejects chang
       outcomes: { imported: 1, duplicates: 0 },
     })
     const changedId = createHash('sha256').update(bytes).digest('hex')
-    expect(await readFile(join(t.root, 'library', 'originals', changedId, 'original.jpg'))).toEqual(
-      bytes,
-    )
+    expect(
+      await readFile(
+        join(
+          t.root,
+          'imported-photos',
+          t.service.list().photos.find((p) => p.sourceSha256 === changedId)!.filename,
+        ),
+      ),
+    ).toEqual(bytes)
     const [newPath] = await sources(t.card, 1, 'new')
     const id = await review(t.service, [path, newPath], source)
     expect(t.service.review(id)).toMatchObject({ alreadyImported: 1, selected: 1 })

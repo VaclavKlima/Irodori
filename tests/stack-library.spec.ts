@@ -1,7 +1,9 @@
+import { inspectPortableFolder } from '../src/main/portable-folder'
 import { test, expect } from '@playwright/test'
-import { readFile, rename, mkdir, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { beforeFixtureRemoval } from './folder-storage.helpers'
+import { CATALOG_VERSION } from '../src/main/catalog/editing-migration'
 import type { MergeManifest } from '../src/shared/merge'
 import { stackFixture, finishTask } from './stack.helpers'
 import { sequenceMetadata } from './capture.helpers'
@@ -47,9 +49,7 @@ test('manual grouping, cover, order and expansion persist independently of flat 
     await t.restart()
     expect(t.library.getPhotoStack(ids[1])).toEqual(changed)
     expect(t.library.listGallery().total).toBe(5)
-    expect(
-      await readFile(join(t.root, 'library', 'originals', ids[0], 'original.jpg'), 'utf8'),
-    ).toBe('original-0')
+    expect(await readFile(join(t.root, 'photos', t.photos[0].filename), 'utf8')).toBe('original-0')
     const removed = (await t.library.removeFromStack(ids[1], changed.revision))!
     expect(removed.count).toBe(2)
     expect(t.library.getPhotoStack(ids[1])).toBeNull()
@@ -125,7 +125,9 @@ test('current merge relationships union complete stacks and persist, with newest
     await t.library.ungroupStack(stack.id, changed.revision)
     await t.restart()
     expect(t.library.listStacks().stacks).toEqual([])
-    expect(t.db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 17 })
+    expect(t.db.prepare('PRAGMA user_version').get()).toMatchObject({
+      user_version: CATALOG_VERSION,
+    })
   } finally {
     await t.close()
   }
@@ -157,7 +159,7 @@ test('deleting a cover promotes the newest surviving result, then an ordered ori
   }
 })
 
-test('failed Trash leaves membership unchanged; cancelling waits for the current move and repairs only committed photos', async () => {
+test('a rejected removal retains stack membership and cancellation drains the current registration change', async () => {
   const t = await stackFixture(4)
   let release!: () => void
   const gate = new Promise<void>((resolve) => {
@@ -166,19 +168,19 @@ test('failed Trash leaves membership unchanged; cancelling waits for the current
   try {
     const ids = t.photos.map((p) => p.id)
     const stack = await t.library.groupPhotos(ids, ids[0], t.library.listStacks().revision)
-    await t.restart(async () => {
-      throw new Error('Trash unavailable')
+    beforeFixtureRemoval(t.library.catalogCommands, async () => {
+      throw new Error('Registration unavailable')
     })
     expect((await finishTask(t.library, t.library.deletePhotos([ids[0]])!)).status).toBe('failed')
     expect(t.library.getPhotoStack(ids[0])).toEqual(stack)
-    await t.restart(async (path) => {
+    await t.restart()
+    let pending = false
+    beforeFixtureRemoval(t.library.catalogCommands, async () => {
+      pending = true
       await gate
-      await rename(path, join(t.root, 'trash', path.split('/').at(-1)!))
     })
     const task = t.library.deletePhotos(ids)!
-    await expect
-      .poll(() => t.db.prepare('SELECT COUNT(*) AS count FROM removals').get())
-      .toMatchObject({ count: 1 })
+    await expect.poll(() => pending).toBe(true)
     const cancelled = t.library.cancelTask(task)
     expect(t.library.listTasks().find((t) => t.id === task)?.status).toBe('cancelling')
     release()
@@ -191,22 +193,18 @@ test('failed Trash leaves membership unchanged; cancelling waits for the current
   }
 })
 
-test('removal recovery repairs membership atomically and preserves OS-restored bundles', async () => {
+test('removed registration stays removed after restart while its external file and saved edits remain', async () => {
   const t = await stackFixture(3)
   try {
-    const ids = t.photos.map((p) => p.id)
+    const ids = t.photos.map((photo) => photo.id)
     await t.library.groupPhotos(ids, ids[0], t.library.listStacks().revision)
-    await t.library.close()
-    const bundle = `${ids[0]}-${randomUUID()}`
-    t.db.prepare('INSERT INTO removals VALUES (?, ?)').run(ids[0], bundle)
-    await rename(join(t.root, 'library', 'originals', ids[0]), join(t.root, 'trash', bundle))
-    const restored = join(t.root, 'library', 'removed', `${ids[1]}-${randomUUID()}`)
-    await mkdir(restored)
-    await writeFile(join(restored, 'original.jpg'), 'OS restored')
+    await finishTask(t.library, t.library.deletePhotos([ids[0]])!)
     await t.restart()
-    expect(t.library.getPhotoStack(ids[1])).toMatchObject({ count: 2, coverId: ids[1] })
-    expect(await readFile(join(restored, 'original.jpg'), 'utf8')).toBe('OS restored')
-    expect(t.db.prepare('SELECT COUNT(*) AS count FROM removals').get()).toMatchObject({ count: 0 })
+    expect(t.library.list().photos.map((photo) => photo.id)).not.toContain(ids[0])
+    expect(t.library.getPhotoStack(ids[1])).toMatchObject({ count: 2 })
+    expect(await readFile(join(t.root, 'photos', t.photos[0].filename), 'utf8')).toBe('original-0')
+    const settings = inspectPortableFolder(join(t.root, 'photos'), false, t.photos[0].filename)
+    expect(settings?.photos).toHaveLength(1)
   } finally {
     await t.close()
   }
