@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test, expect } from './electron.fixture'
 import { foregroundTest } from './foreground'
 import { focusPreviewWindow } from './preview-pan.helpers'
+import { startSpatialDiagnostics } from './editor-spatial-responsiveness.helpers'
 import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
 import {
@@ -286,6 +287,26 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
           revision,
           coverage,
         }
+        const pressZoom = async (key: '0' | '1') => {
+          await focusPreviewWindow(app, page)
+          await canvas.focus()
+          await expect(canvas).toBeFocused()
+          const count = await observer.evaluate((control) => control.shortcuts().length)
+          await page.keyboard.press(key)
+          const delivered = await observer.evaluate(
+            (control, from) => control.shortcuts().slice(from),
+            count,
+          )
+          output.lastShortcut = { key, delivered }
+          expect(delivered).toEqual([
+            { key, trusted: true, target: 'main-preview', focusedCanvas: true },
+          ])
+          return observer.evaluate(
+            (control, shortcut) => control.settle(shortcut === '1' ? '100%' : 'fit'),
+            key,
+          )
+        }
+        let dragDiagnostics: Awaited<ReturnType<typeof startSpatialDiagnostics>> | undefined
         const receipt = async () =>
           writeFile(
             info.outputPath('masked-navigation-native.json'),
@@ -305,8 +326,13 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
           output.geometry = await page.evaluate(() => {
             const c = document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]')!,
               v = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
+            const gl = c.dataset.backend === 'webgl2' ? c.getContext('webgl2') : null
+            const debug = gl?.getExtension('WEBGL_debug_renderer_info')
             return {
+              webglRenderer:
+                gl && debug ? String(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)) : null,
               dpr: devicePixelRatio,
+              screen: [screen.width, screen.height],
               content: [innerWidth, innerHeight],
               backing: [c.width, c.height],
               viewport: { width: v.clientWidth, height: v.clientHeight },
@@ -320,10 +346,9 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
               },
             }
           })
-          await canvas.focus()
-          await canvas.press('1')
-          await observer.evaluate((control) => control.settle())
-          expect((await observer.evaluate((control) => control.snapshot())).pose.scale).toBe(1)
+          const oneToOne = await pressZoom('1')
+          expect(oneToOne.pose.scale).toBe(1)
+          output.oneToOne = oneToOne
           // Five round trips for both routes, including all intended warmed poses.
           await observer.evaluate((control) => control.warm())
           const profiler =
@@ -413,8 +438,7 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
             requestSerialGap: reversal.after.requestedSerial - reversal.before.requestedSerial,
           }
           expect(burst.probe.serializations + burst.probe.clones + burst.payloads).toBe(0)
-          await canvas.press('1')
-          await observer.evaluate((control) => control.settle())
+          await pressZoom('1')
           await observer.evaluate((control) => control.start())
           const large = await observer.evaluate((control) => control.batch('large', 4))
           output.newTiles = {
@@ -429,10 +453,27 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
           if (configuration === 'raw-range')
             expect(large.some((s) => s.after.tiles > s.before.tiles)).toBe(true)
           else expect(large.every((s) => s.after.prepared === before.prepared)).toBe(true)
-          const box = (await viewport.boundingBox())!,
-            center = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+          dragDiagnostics = await startSpatialDiagnostics(app, page)
           await focusPreviewWindow(app, page)
-          await page.mouse.move(center.x, center.y)
+          await canvas.focus()
+          await observer.evaluate((control) => control.settle('100%'))
+          await canvas.hover()
+          const target = await canvas.evaluate((element) => {
+            const box = element.getBoundingClientRect()
+            const center = {
+              x: Math.floor(box.x + box.width / 2),
+              y: Math.floor(box.y + box.height / 2),
+            }
+            return {
+              center,
+              focused: document.hasFocus() && document.activeElement === element,
+              hit: document.elementFromPoint(center.x, center.y) === element,
+              hovered: element.matches(':hover'),
+            }
+          })
+          output.dragTarget = target
+          expect(target).toMatchObject({ focused: true, hit: true, hovered: true })
+          const { center } = target
           const nativeBefore = await observer.evaluate((control) => control.start())
           await page.mouse.down({ button: 'middle' })
           await expect
@@ -440,9 +481,11 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
             .toBe(true)
           await page.mouse.move(center.x - 20, center.y - 10)
           const nativeFrame = await observer.evaluate(
-            (control, before) => control.nativeFinish(before),
+            (control, before) => control.nativeFinish(before, 'mousemove'),
             nativeBefore,
           )
+          expect(nativeFrame.after.pose.x).not.toBe(nativeBefore.pose.x)
+          expect(nativeFrame.after.pose.y).not.toBe(nativeBefore.pose.y)
           await page.mouse.up({ button: 'middle' })
           await expect
             .poll(() => viewport.evaluate((el) => document.pointerLockElement === el))
@@ -459,19 +502,19 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
             frame: nativeFrame,
             ...(await observer.evaluate((control) => control.stop())),
           }
+          output.dragDiagnostics = await dragDiagnostics.finish()
+          dragDiagnostics = undefined
           // Real Chromium wheel delivery also reaches the same production handler.
           const wheelBefore = await observer.evaluate((control) => control.start())
           await page.mouse.wheel(6, 0)
           output.nativeWheel = await observer.evaluate(
-            (control, before) => control.nativeFinish(before),
+            (control, before) => control.nativeFinish(before, 'wheel'),
             wheelBefore,
           )
           await observer.evaluate((control) => control.stop())
-          await canvas.press('0')
-          await observer.evaluate((control) => control.settle())
-          expect((await observer.evaluate((control) => control.snapshot())).pose).toEqual(
-            initial.pose,
-          )
+          const restored = await pressZoom('0')
+          expect(restored.pose).toEqual(initial.pose)
+          output.restored = restored
           expect(await historyRead()).toEqual(history)
           await navigationReady(page, photo.id, revision)
           await canvas.screenshot({ path: info.outputPath('restored-fit.png') })
@@ -511,8 +554,7 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
           if (configuration === 'raw-range') expect(editedFrame.analysis).not.toBe(initial.analysis)
           if (configuration === 'bird-texture-25')
             expect(editedFrame.prepared).not.toBe(initial.prepared)
-          await canvas.press('1')
-          await observer.evaluate((control) => control.settle())
+          await pressZoom('1')
           await observer.evaluate((control) => control.warm())
           await observer.evaluate((control) => control.start())
           const editedSamples = await observer.evaluate((control) => control.batch('pan', 16))
@@ -534,8 +576,7 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
                 s.after.analysis === editedFrame.analysis,
             ),
           ).toBe(true)
-          await canvas.press('0')
-          await observer.evaluate((control) => control.settle())
+          await pressZoom('0')
           expect(await historyRead()).toEqual(edited)
           expect(sha(await readFile(source))).toBe(sourceSha256)
           const original = registeredFixtureSource(
@@ -564,6 +605,10 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
             )
             .toBeLessThanOrEqual(200)
         } finally {
+          if (dragDiagnostics) {
+            output.dragDiagnostics = await dragDiagnostics.finish()
+            output.nativeAttempt = await observer.evaluate((control) => control.stop())
+          }
           await receipt()
           await page.mouse.up({ button: 'middle' })
           await observer.evaluate((control) => control.close())

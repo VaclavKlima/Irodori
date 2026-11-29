@@ -103,7 +103,7 @@ export async function navigationObserver(page: Page) {
       backing: { width: c.width, height: c.height },
     })
     type Snapshot = ReturnType<typeof snapshot>
-    const matches = () => {
+    const matches = (expected?: 'fit' | '100%') => {
       const d = c.dataset
       const v = pose()
       const shown = JSON.parse(d.presentedView ?? 'null') as typeof v | null
@@ -115,6 +115,8 @@ export async function navigationObserver(page: Page) {
         shown.x === v.x &&
         shown.y === v.y &&
         shown.fit === v.fit &&
+        (expected !== 'fit' || v.fit) &&
+        (expected !== '100%' || (!v.fit && v.scale === 1)) &&
         (!hdr ||
           (!!d.requestedSerial &&
             d.completedEditSerial === d.requestedSerial &&
@@ -177,9 +179,33 @@ export async function navigationObserver(page: Page) {
     }
     const observation = () =>
       new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))
+    const shortcuts: { key: string; trusted: boolean; target: string; focusedCanvas: boolean }[] =
+      []
+    const keyDown = (event: KeyboardEvent) => {
+      if (event.key !== '0' && event.key !== '1') return
+      const target = event.target as HTMLElement | null
+      shortcuts.push({
+        key: event.key,
+        trusted: event.isTrusted,
+        target: target?.dataset?.testid ?? target?.tagName ?? '',
+        focusedCanvas: document.hasFocus() && document.activeElement === c,
+      })
+    }
+    document.addEventListener('keydown', keyDown, true)
     let capturedAt = 0
     let capturedPoint = { x: 0, y: 0 }
-    const inputs: { at: number; type: string; deltaX: number; deltaY: number; ctrl: boolean }[] = []
+    const inputs: {
+      at: number
+      type: string
+      point: typeof capturedPoint
+      trusted: boolean
+      buttons: number
+      movementX: number
+      movementY: number
+      deltaX: number
+      deltaY: number
+      ctrl: boolean
+    }[] = []
     const capture = (event: Event) => {
       capturedAt = performance.now()
       const e = event as WheelEvent
@@ -192,6 +218,11 @@ export async function navigationObserver(page: Page) {
         inputs.push({
           at: capturedAt,
           type: e.type,
+          point: capturedPoint,
+          trusted: e.isTrusted,
+          buttons: e.buttons,
+          movementX: e.movementX,
+          movementY: e.movementY,
           deltaX: e.deltaX ?? 0,
           deltaY: e.deltaY ?? 0,
           ctrl: e.ctrlKey,
@@ -254,7 +285,8 @@ export async function navigationObserver(page: Page) {
         }),
       )
     }
-    const finish = async (before: Snapshot, started: number) => {
+    // Bind the initiating event's coordinates before waiting for a GPU frame.
+    const finish = async (before: Snapshot, started: number, point = capturedPoint) => {
       let completedAt: number, requestedAt: number, gpuAt: number, observedAt: number
       let supersededObservations = 0
       let frameTimings: Record<string, number> | null
@@ -285,7 +317,7 @@ export async function navigationObserver(page: Page) {
         completionMs: completedAt - started,
         gpuMs: gpuAt - started,
         observedMs: observedAt - started,
-        point: { ...capturedPoint },
+        point,
         requestDelayMs: requestedAt - started,
         frameTimings,
         supersededObservations,
@@ -298,10 +330,13 @@ export async function navigationObserver(page: Page) {
     }
     return {
       snapshot,
-      settle: async () => {
-        await waitFor(matches)
+      shortcuts: () => [...shortcuts],
+      settle: async (expected?: 'fit' | '100%') => {
+        const ready = () => matches(expected)
+        await waitFor(ready)
         await fence()
         await observation()
+        await waitFor(ready)
         return snapshot()
       },
       warm: async () => {
@@ -330,7 +365,20 @@ export async function navigationObserver(page: Page) {
         for (let n = 0; n < 17; n++) wheel(n % 3 ? 'pan' : 'zoom', n % 2 ? -1 : 1)
         return finish(before, started)
       },
-      nativeFinish: (before: Snapshot) => finish(before, capturedAt),
+      nativeFinish: async (before: Snapshot, type: 'mousemove' | 'wheel') => {
+        const input = () =>
+          inputs.find(
+            (e) =>
+              e.trusted &&
+              e.type === type &&
+              (type === 'wheel'
+                ? e.deltaX !== 0 || e.deltaY !== 0
+                : (e.buttons & 4) !== 0 && (e.movementX !== 0 || e.movementY !== 0)),
+          )
+        await waitFor(() => !!input())
+        const event = input()!
+        return finish(before, event.at, event.point)
+      },
       stop: () => {
         recording = false
         const payloads = performance
@@ -349,6 +397,7 @@ export async function navigationObserver(page: Page) {
       },
       close: () => {
         recording = false
+        document.removeEventListener('keydown', keyDown, true)
         observer.disconnect()
         JSON.stringify = originalJson
         window.structuredClone = originalClone
