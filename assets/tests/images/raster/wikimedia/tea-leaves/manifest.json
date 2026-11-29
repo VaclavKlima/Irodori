@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "title": "TeaLeaves.JPG",
+  "author": "Arne Hückelheim",
+  "page": "https://commons.wikimedia.org/wiki/File:TeaLeaves.JPG",
+  "permission": "https://commons.wikimedia.org/w/index.php?title=File:TeaLeaves.JPG&oldid=1133965323",
+  "license": "CC BY-SA 3.0",
+  "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0/",
+  "accessedOn": "2026-11-29",
+  "download": "https://upload.wikimedia.org/wikipedia/commons/d/d4/TeaLeaves.JPG",
+  "variant": "Original Wikimedia Commons upload, retained byte for byte",
+  "captureFromUploadExif": {
+    "camera": "Canon EOS 1000D",
+    "exposure": "1/6 s",
+    "aperture": "f/4",
+    "iso": 800,
+    "focalLengthMm": 28,
+    "whiteBalance": "Auto"
+  },
+  "photo": {
+    "path": "originals/TeaLeaves.JPG",
+    "bytes": 5408049,
+    "width": 3888,
+    "height": 2592,
+    "sha256": "14be8c3f0c47a1bf8c957ddfac8fc59b6dc2842d28ec24f7c416a85d17731271"
+  },
+  "masks": {
+    "skin": {
+      "path": "masks/skin.png",
+      "sha256": "45108e948173159c8f2f1ff0411da9a359b8baefaa756bcc8ea41bd042f2cfdc"
+    },
+    "foliage": {
+      "path": "masks/foliage.png",
+      "sha256": "d44aad423a75fd7a61e588e638ab1b8638789989a1647c6e639e55d7ea299088"
+    }
+  }
+}

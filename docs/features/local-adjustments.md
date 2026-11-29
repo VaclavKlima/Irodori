@@ -159,11 +159,10 @@ assertions or numeric gates. Existing ACES and global color algorithms are
 unchanged. Diagnostic text identifies Local adjustment failures so Color errors
 are not incorrectly attributed only to Light.
 
-The recorded checks qualify the bounded current-device implementation. Remaining
-combined-scene photographic acceptance is owned by
-[follow-up #96](https://github.com/VaclavKlima/Irodori/issues/96); other-device
-verification is owned by #95. GitHub records publication and completion separately
-from these retained acceptance limits.
+The recorded checks qualify the bounded current-device implementation. The
+November 29 Bazzite results below cover the two combined-scene photographs for
+[#96](https://github.com/VaclavKlima/Irodori/issues/96). Other-device
+verification is tracked on [#95](https://github.com/VaclavKlima/Irodori/issues/95).
 
 Camera captures and downloaded fixtures undergo full image/embedded-preview/metadata
 review and retain original bytes, hashes and permission/credit notices. Fixture
@@ -252,8 +251,35 @@ size the leaf's existing highlight and its shadow on the rim retain their shape.
 The unscaled 512 × 512 crop at (240, 1055) showed no new color spill or halo.
 Run `npm run verify -- --target mask-color-photographic` to regenerate the Fit
 views, crops and measurements. All three photographic cases and 1,136 fast
-checks passed in 129.69 s. The anonymous skin-and-foliage case remains open
-on [#96](https://github.com/VaclavKlima/Irodori/issues/96).
+checks passed in 129.69 s on the initial pot run.
+
+### Anonymous skin and tea leaves on Bazzite — November 29, 2026
+
+Three green tea leaves and a stalk rest directly on an open hand in Arne
+Hückelheim's 3888 × 2592 authored SDR JPEG. The regression warms the skin
+(Temperature +20, Tint +3) and desaturates the held foliage (Saturation −25).
+Both masks use 3 px Feather and zero Expand. Global white balance stays As Shot.
+[Source, license and fixed masks](../../assets/tests/images/raster/wikimedia/tea-leaves/README.md).
+
+On the RX 7900 XTX (RADV Navi31, Mesa 26.3.1), the mean red-minus-blue value
+increased by **5.14** levels in the palm and **6.80** in the finger beside the
+leaf. The mean RGB channel spread fell by **19.59** levels in the leaf interior
+and **14.49** near its edge. Each patch is 7 × 7 native pixels. Editing either
+subject changed the other subject's protected patches by **0** per channel. The
+combined edit matched each single edit in its subject's patches, and two
+background patches retained their baseline pixels.
+
+At Fit the hand looked slightly warmer and the held leaves less saturated. In
+the native 512 × 512 crop starting at (1370, 1090), the original grain, soft
+leaf edges and shadow in the finger crease remained visible. No new halo or
+color spill was visible. Across the full frame, proof and decoded quality-100
+SDR JPEG matched exactly for baseline, skin only, foliage only, both and reset.
+Reset also reproduced baseline pixels exactly in each output.
+
+The `mask-color-photographic` target passed all four photographic cases and
+1,136 fast checks in 146.83 s, including 14.92 s for the hand. Both combined-scene
+regressions passed in that run. This completes the Bazzite photographic scope
+of [#96](https://github.com/VaclavKlima/Irodori/issues/96).
 
 ## Goal
 
