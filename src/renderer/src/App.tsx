@@ -1483,8 +1483,6 @@ export function App() {
               })
               .catch((error) => setError(String(error)))
           }}
-          onOpenFolder={() => void openSources('folder')}
-          onImport={() => void openImport()}
         />
 
         <main className={styles.workspace} aria-label="Photo workspace">

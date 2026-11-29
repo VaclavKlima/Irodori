@@ -43,9 +43,12 @@ test('opens in place, scopes both workspaces, reconnects a folder and removes on
   })
   await activateButton(page.getByTestId('console-toggle'))
   await expect(page.getByTestId('console-panel')).toBeVisible()
+  const editor = page.getByTestId('photo-library')
+  await expect(editor.getByText('Loading photographs…')).toHaveCount(0)
+  await expect(editor.getByRole('button', { name: /open folder|import/i })).toHaveCount(0)
   await pick(app, [first])
   await activateButton(
-    page.locator('header').getByRole('button', { name: 'Open Folder', exact: true }),
+    page.getByTestId('empty-library').getByRole('button', { name: 'Open Folder' }),
   )
   await expect
     .poll(() => page.evaluate(async () => (await window.irodori.listPhotos()).total))
@@ -79,7 +82,6 @@ test('opens in place, scopes both workspaces, reconnects a folder and removes on
   await expect(page.getByTestId('browse-selection-count')).toContainText('2 matching')
   await browser.getByRole('combobox', { name: 'Photo folder' }).selectOption(folderId)
   await expect(page.getByTestId('browse-selection-count')).toContainText('1 matching')
-  const editor = page.getByTestId('photo-library')
   await activateButton(page.getByRole('button', { name: 'Editor', exact: true }))
   await expect(editor.getByRole('combobox', { name: 'Photo folder' })).toHaveValue(folderId)
   expect(
@@ -138,7 +140,9 @@ test('imports a card photo into a chosen folder while keeping the card file', as
   await mkdir(destination)
   const filename = 'DSC0001.jpg'
   await copyFile('tests/fixtures/photos/alpine-lake.jpg', join(card, filename))
-  await activateButton(page.getByRole('button', { name: 'Import photos', exact: true }))
+  await activateButton(
+    page.getByTestId('empty-library').getByRole('button', { name: 'Import your first photos' }),
+  )
   await pick(app, [card])
   await activateButton(page.getByRole('button', { name: 'Choose folder', exact: true }))
   const commit = page.getByRole('button', { name: 'Import 1 photos', exact: true })

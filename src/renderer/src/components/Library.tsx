@@ -36,8 +36,6 @@ interface LibraryProps {
   onToggle: (photo: Photo) => void
   onContextMenu: (photo: Photo, element: HTMLElement, x: number, y: number) => void
   onShowCurrent: () => void
-  onOpenFolder: () => void
-  onImport: () => void
   onRefresh: () => Promise<void>
   onExpand: (stack: StackSummary) => void
 }
@@ -60,8 +58,6 @@ export function Library({
   onSelect,
   onToggle,
   onShowCurrent,
-  onOpenFolder,
-  onImport,
   onRefresh,
   onExpand,
 }: LibraryProps) {
@@ -547,16 +543,12 @@ export function Library({
             </button>
           </p>
         )}
-        {!summary ? (
+        {!summary && (
           <p role="status" className={styles.empty}>
             Loading photographs…
           </p>
-        ) : !summary.total ? (
-          <div className={styles.empty}>
-            <button onClick={onOpenFolder}>Open Folder</button>
-            <button onClick={onImport}>Import photographs</button>
-          </div>
-        ) : (
+        )}
+        {summary && summary.total > 0 && (
           <div className={styles.list} style={{ height: layout.height }}>
             {window.overscan.map((index) => {
               const group = layout.group(index)
