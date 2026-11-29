@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import sharp from 'sharp'
+import pelargonium from '../assets/tests/images/raster/wikimedia/pelargonium/manifest.json' with { type: 'json' }
 import { neutralAdjustments } from '../src/shared/adjustments'
 import {
   neutralMaskColor,
@@ -19,6 +20,7 @@ type Frame = Awaited<ReturnType<typeof compare>>
 const birdPath =
   'assets/tests/images/raster/wikimedia/flamingo-reflection/originals/Flamant_rose_Salines_de_Thyna.jpg'
 const skinPath = 'assets/tests/images/raster/wikimedia/forearm-hair/originals/ArmHair.jpg'
+const pelargoniumDir = 'assets/tests/images/raster/wikimedia/pelargonium'
 
 function localMask(
   name: string,
@@ -271,4 +273,111 @@ test('anonymous real skin photograph retains unmasked texture under bounded loca
         'Anonymous authored-SDR skin and body hair only; no face, foliage pairing or true HDR appearance claim.',
     }),
   })
+})
+
+test('terracotta warmth and foliage saturation stay independent where the leaf crosses the pot rim', async ({}, info) => {
+  test.setTimeout(120000)
+  const { photo } = pelargonium
+  const source = await verifiedPhoto(resolve(pelargoniumDir, photo.path), photo.sha256)
+  expect(source.processing.processing).toBe('display-referred-v1')
+  expect(source.hdr).toBe(false)
+  const { width, height } = photo
+  const credit = `${pelargonium.author}, ${pelargonium.title}, Wikimedia Commons, ${pelargonium.license}. ${pelargonium.page} ${pelargonium.licenseUrl}`
+  const crops = [{ name: 'leaf-rim', x: (240 + 256) / width, y: (1055 + 256) / height }]
+
+  async function mask(region: keyof typeof pelargonium.masks, color: MaskColor) {
+    const input = pelargonium.masks[region]
+    const png = await readFile(resolve(pelargoniumDir, input.path))
+    expect(createHash('sha256').update(png).digest('hex')).toBe(input.sha256)
+    const metadata = await sharp(png).metadata()
+    expect([metadata.width, metadata.height, metadata.channels]).toEqual([width, height, 1])
+    return {
+      ...localMask(region, color),
+      base: {
+        version: 1 as const,
+        hash: input.sha256,
+        width,
+        height,
+        pngBase64: png.toString('base64'),
+      },
+      edge: { featherPx: 3, shiftPx: 0 },
+    }
+  }
+
+  const pot = await mask('pot', { temperature: 20, tint: 3, saturation: 0 })
+  const foliage = await mask('foliage', { temperature: 0, tint: 0, saturation: -25 })
+  const globals = source.processing.adjustments ?? neutralAdjustments
+  async function render(state: string, localMasks: ResolvedMask[]) {
+    source.processing.adjustments = { ...globals, localMasks }
+    const frame = await compare(source, info.outputPath(state))
+    expect([frame.info.width, frame.info.height]).toEqual([width, height])
+    expect(source.processing.adjustments.whiteBalance).toEqual({ mode: 'as-shot' })
+    if (state !== 'reset') await photographicEvidence(info, state, frame, credit, crops)
+    return frame
+  }
+
+  const baseline = await render('baseline', [])
+  const potOnly = await render('pot-only', [pot])
+  const foliageOnly = await render('foliage-only', [foliage])
+  const combined = await render('combined', [pot, foliage])
+  const reset = await render(
+    'reset',
+    [pot, foliage].map((m) => ({ ...m, color: { ...neutralMaskColor } })),
+  )
+  expect(reset.data.equals(baseline.data), 'reset decoded export equals baseline').toBe(true)
+  expect(reset.proofExport.primarySha256, 'reset proof equals baseline').toBe(
+    baseline.proofExport.primarySha256,
+  )
+
+  // Each coordinate centers a 7 × 7 native patch. The second pair straddles the
+  // same leaf tip inside the 512 × 512 review crop.
+  function subjectPatch(x: number, y: number, subject: 'pot' | 'foliage') {
+    const u = (x + 0.5) / width,
+      v = (y + 0.5) / height
+    const [active, other] = subject === 'pot' ? [potOnly, foliageOnly] : [foliageOnly, potOnly]
+    const before = meanPatch(baseline, u, v),
+      after = meanPatch(active, u, v)
+    const change =
+      subject === 'pot'
+        ? after[0] - after[2] - (before[0] - before[2])
+        : Math.max(...before) - Math.min(...before) - (Math.max(...after) - Math.min(...after))
+    const otherVsBaseline = patchMaximumDifference(other, baseline, u, v)
+    const combinedVsActive = patchMaximumDifference(combined, active, u, v)
+    const label = `${subject} patch at (${x}, ${y})`
+    expect(change, label).toBeGreaterThan(2)
+    expect(otherVsBaseline, label).toBeLessThanOrEqual(2)
+    expect(combinedVsActive, label).toBeLessThanOrEqual(2)
+    return { x, y, before, after, change, otherVsBaseline, combinedVsActive }
+  }
+
+  const potPatches = [subjectPatch(307, 1664, 'pot'), subjectPatch(563, 1363, 'pot')]
+  const foliagePatches = [subjectPatch(499, 1254, 'foliage'), subjectPatch(563, 1325, 'foliage')]
+  const flowerPatches = [
+    [922, 1434],
+    [1344, 1331],
+  ].map(([x, y]) => {
+    const differences = [potOnly, foliageOnly, combined].map((frame) =>
+      patchMaximumDifference(baseline, frame, (x + 0.5) / width, (y + 0.5) / height),
+    )
+    expect(Math.max(...differences), `protected red petals at (${x}, ${y})`).toBeLessThanOrEqual(2)
+    return { x, y, differences }
+  })
+  const measurements = {
+    input: photo,
+    whiteBalance: globals.whiteBalance,
+    masks: [pot, foliage].map(({ name, color, edge }) => ({ name, color, edge })),
+    potRedMinusBlueGain: potPatches,
+    foliageChromaDrop: foliagePatches,
+    flowerPatches,
+    proofExport: Object.fromEntries(
+      Object.entries({ baseline, potOnly, foliageOnly, combined, reset }).map(([state, frame]) => [
+        state,
+        frame.proofExport,
+      ]),
+    ),
+    resetExportExact: reset.data.equals(baseline.data),
+  }
+  const path = info.outputPath('pelargonium-measurements.json')
+  await writeFile(path, JSON.stringify(measurements, null, 2))
+  await info.attach('pelargonium-measurements', { path, contentType: 'application/json' })
 })

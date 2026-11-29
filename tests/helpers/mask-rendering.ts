@@ -95,6 +95,7 @@ export async function compare(source: ExportSource, root: string, hdrSamples = f
       .ensureAlpha()
       .raw()
       .toBuffer({ resolveWithObject: true })
+    expect([decoded.info.width, decoded.info.height]).toEqual([proof.width, proof.height])
     expect(primary.length).toBe(decoded.data.length)
     let maximum = 0
     for (let i = 0; i < primary.length; i++)
@@ -133,19 +134,21 @@ export async function compare(source: ExportSource, root: string, hdrSamples = f
       // The established independent ISO gain-map reconstruction gate, unchanged.
       expect(maximumHdr).toBeLessThan(0.02)
     }
+    const proofExport = {
+      width: proof.width,
+      height: proof.height,
+      output: proof.output,
+      maximumCodeDifference: maximum,
+      maximumHdrLinearDifference: maximumHdr,
+      adapter: result.diagnostics?.adapter,
+      primarySha256: sha(primary),
+    }
     await test.info().attach('mask-proof-export', {
       contentType: 'application/json',
-      body: JSON.stringify({
-        width: proof.width,
-        height: proof.height,
-        output: proof.output,
-        maximumCodeDifference: maximum,
-        maximumHdrLinearDifference: maximumHdr,
-        adapter: result.diagnostics?.adapter,
-      }),
+      body: JSON.stringify(proofExport),
     })
     await fixture.proofs.release('dialog', proof.id)
-    return decoded
+    return { ...decoded, proofExport }
   } finally {
     await fixture.close()
   }

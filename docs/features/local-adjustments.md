@@ -122,8 +122,7 @@ operation. Existing anonymous skin and the bird/water/reflected-leg fixtures
 qualify their own photographic cases separately. The attempted new pot capture
 returned no original and remains uncertain; no automatic shutter retry was made,
 and camera settings were restored. The first plant-only private-room frame stays
-outside Git and acceptance. Same-frame skin/foliage and new pot/foliage evidence
-therefore remain unverified and are owned by
+outside Git and acceptance. Both combined-scene cases were carried forward to
 [combined-scene photographic follow-up #96](https://github.com/VaclavKlima/Irodori/issues/96).
 
 Focused Bazzite acceptance reconciles **1059 distinct passing cases** (991 Node,
@@ -231,6 +230,30 @@ Verified default-branch delivery of the qualification test and this brief is
 recorded in [#95](https://github.com/VaclavKlima/Irodori/issues/95), which stays open
 for Windows x64 and actual integrated Radeon browser qualification. No new
 photograph, benchmark or comprehensive checkpoint was needed.
+
+### Stationary pot and foliage on Bazzite — November 29, 2026
+
+The authored SDR fixture shows a green leaf hanging over a terracotta rim beside
+red petals. Two independently fixed masks use 3 px Feather and zero Expand.
+The pot receives Temperature +20 and Tint +3. The foliage receives Saturation
+−25. Global white balance stays As Shot in all five states. The input and mask
+hashes, privacy review and attribution are in the [photographic fixture](../../assets/tests/images/raster/wikimedia/pelargonium/README.md).
+
+On the RX 7900 XTX (RADV Navi31, Mesa 26.3.1), the pot's mean red-minus-blue
+value rose by 6.35 levels in its interior and 4.61 near the rim. The foliage's
+mean RGB channel spread fell by 13.63 and 18.63 levels at the corresponding leaf
+patches. Each 7 × 7 protected patch, including both red petal samples, had a
+maximum per-channel difference of 0. Full-frame proof and decoded JPEG export
+also differed by 0 for baseline, each single mask, both masks and reset. Reset
+reproduced the baseline proof and export pixels exactly.
+
+At Fit the pot is subtly warmer and the leaves are less saturated. At native
+size the leaf's existing highlight and its shadow on the rim retain their shape.
+The unscaled 512 × 512 crop at (240, 1055) showed no new color spill or halo.
+Run `npm run verify -- --target mask-color-photographic` to regenerate the Fit
+views, crops and measurements. All three photographic cases and 1,136 fast
+checks passed in 129.69 s. The anonymous skin-and-foliage case remains open
+on [#96](https://github.com/VaclavKlima/Irodori/issues/96).
 
 ## Goal
 

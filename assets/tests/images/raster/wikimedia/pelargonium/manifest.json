@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "title": "Pelargonium in a Pot",
+  "author": "Zeta Puppis (Naos)",
+  "page": "https://commons.wikimedia.org/wiki/File:Pelargonium_in_a_Pot.jpg",
+  "permission": "https://commons.wikimedia.org/w/index.php?title=File:Pelargonium_in_a_Pot.jpg&oldid=1301700431",
+  "license": "CC BY 4.0",
+  "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+  "accessedOn": "2026-11-29",
+  "download": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d1/Pelargonium_in_a_Pot.jpg/1920px-Pelargonium_in_a_Pot.jpg",
+  "variant": "Wikimedia's published 1920-pixel-wide JPEG, retained byte for byte",
+  "captureFromUploadExif": {
+    "camera": "Samsung Galaxy A17 5G",
+    "exposure": "1/120 s",
+    "aperture": "f/1.8",
+    "iso": 25,
+    "focalLengthMm": 4,
+    "whiteBalance": "Auto"
+  },
+  "photo": {
+    "path": "originals/1920px-Pelargonium_in_a_Pot.jpg",
+    "bytes": 967459,
+    "width": 1920,
+    "height": 2560,
+    "sha256": "46aaca5e30d7b4550b68845b275a9a84480a2486cbad0855336e2be2f3c7043b"
+  },
+  "masks": {
+    "pot": {
+      "path": "masks/pot.png",
+      "sha256": "8d2df41f09b4af31578c75b656b454d8bdb5e14a7e56a832a102e46dfc92a968"
+    },
+    "foliage": {
+      "path": "masks/foliage.png",
+      "sha256": "5d7dcdba937d8b79b2d9415582a1d84cbbc1449efa5aedda282882262867317a"
+    }
+  }
+}
