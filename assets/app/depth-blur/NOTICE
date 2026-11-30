@@ -1,0 +1,8 @@
+Depth Anything V2 Small by Lihe Yang, Bingyi Kang, Zilong Huang, Xiaogang Xu, Jiashi Feng and Hengshuang Zhao.
+Apache License 2.0. ONNX export by ONNX Community. Irodori fixed the input shape and folded constant operations with ONNXSlim 0.1.99.
+Source export https://huggingface.co/onnx-community/depth-anything-v2-small/tree/4472b7362082ad9968fee890ca0f1e5aca36b93d
+Upstream https://github.com/DepthAnything/Depth-Anything-V2
+Original FP32 SHA-256 afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c
+
+Viridis by Nathaniel Smith and Stefan van der Walt. The original 256 RGB colors are dedicated to the public domain under CC0. The bundled table stores their 8-bit sRGB values.
+https://bids.github.io/colormap/

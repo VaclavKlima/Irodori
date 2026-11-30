@@ -1,3 +1,6 @@
+import { DepthBlurService } from './depth-blur/service'
+import { activeDepth, type DepthEdit } from '../shared/depth-blur'
+import { readDepthBase } from './depth-blur/store'
 import { installPortableBindings } from './catalog/portable-edits'
 import { installRetouchSchema, RetouchAssets, type RetouchAsset } from './retouch/store'
 import { RetouchService } from './retouch/service'
@@ -323,6 +326,7 @@ export class PhotoLibrary {
   private presets!: Presets
   private checkpointStore!: EditCheckpointReadStore
   private checkpointRemovals = new Set<string>()
+  depthBlur!: DepthBlurService
   agentPreviews!: AgentPhotoPreviews
   editComparisons!: EditComparisons
   maskPreviews!: MaskPreviews
@@ -790,6 +794,22 @@ export class PhotoLibrary {
       this.scheduler,
       this.exportRenderer,
     )
+    const depthRoot = join(this.root, 'cache', 'depth-drafts')
+    await rm(depthRoot, { recursive: true, force: true })
+    this.depthBlur = new DepthBlurService(depthRoot, {
+      source: (id) => this.exportSource(id),
+      state: (id) => this.getEdits(id),
+      saved: (id, base) => readDepthBase(this.db, id, base).toString('base64'),
+      commit: (id, revision, edit, words, signal) =>
+        this.commitDepth(id, revision, edit, words, signal),
+      admission: (signal) => {
+        if (!this.cropAdmission) throw new Error('Depth Blur resource admission is unavailable.')
+        return this.cropAdmission(signal)
+      },
+      frames: this.fullPreviews,
+      previews: this.agentPreviews,
+      show: (photoId, draft) => this.emit({ depthDraft: { photoId, draft } }),
+    })
     await rm(join(this.root, 'cache', 'agent-previews'), { recursive: true, force: true })
     await rm(join(this.root, 'cache', 'object-selection'), { recursive: true, force: true })
     this.editComparisons = new EditComparisons({
@@ -1467,16 +1487,22 @@ export class PhotoLibrary {
     return row ? (JSON.parse(row.photo) as Photo) : undefined
   }
 
-  private readProcessing(
-    id: string,
-    frozenSettings?: EditSettings,
-    frozenRevision?: number,
-  ): ProcessingOptions | undefined {
+  private processingRecord(id: string): ProcessingOptions | undefined {
     const row = this.db.prepare('SELECT data FROM processing WHERE id = ?').get(id) as
       { data: string } | undefined
     if (!row) return undefined
     const data = JSON.parse(row.data) as ProcessingOptions
     if (data.metadata.mergeMaster) validateMergeVersion(data.metadata.mergeMaster.recipe?.version)
+    return data
+  }
+
+  private readProcessing(
+    id: string,
+    frozenSettings?: EditSettings,
+    frozenRevision?: number,
+  ): ProcessingOptions | undefined {
+    const data = this.processingRecord(id)
+    if (!data) return undefined
     const edits = frozenSettings
       ? { settings: frozenSettings, revision: frozenRevision! }
       : this.readEdits(id)
@@ -1494,6 +1520,14 @@ export class PhotoLibrary {
             hdr: data.metadata.mergeMaster.asset,
           }
         : undefined,
+      ...(activeDepth(edits.settings.depthBlur)
+        ? {
+            depthBlur: {
+              edit: edits.settings.depthBlur!,
+              words: readDepthBase(this.db, id, edits.settings.depthBlur!.base).toString('base64'),
+            },
+          }
+        : {}),
       ...(edits.settings.retouch?.some((repair) => repair.enabled)
         ? {
             retouch: this.retouchAssets.references(id, edits.settings.retouch),
@@ -2044,6 +2078,7 @@ export class PhotoLibrary {
 
   private editState(history: EditHistory): EditState {
     const { photoId, revision, settings, canUndo, canRedo } = history
+    const metadata = this.processingRecord(photoId)?.metadata
     return {
       photoId,
       revision,
@@ -2052,10 +2087,10 @@ export class PhotoLibrary {
       canRedo,
       maskContent: this.maskContent(photoId, settings.maskStack),
       maskBases: this.maskBases(photoId, settings.maskStack),
-      hdrEligible: this.readProcessing(photoId)?.metadata.hdrEligible,
-      hdrJpeg: this.readProcessing(photoId)?.metadata.hdrJpeg,
-      whiteBalanceProfile: this.readProcessing(photoId)?.metadata.whiteBalance,
-      referenceWhiteBalance: !!this.readProcessing(photoId)?.metadata.mergeMaster,
+      hdrEligible: metadata?.hdrEligible,
+      hdrJpeg: metadata?.hdrJpeg,
+      whiteBalanceProfile: metadata?.whiteBalance,
+      referenceWhiteBalance: !!metadata?.mergeMaster,
     }
   }
 
@@ -2067,6 +2102,7 @@ export class PhotoLibrary {
     maskBases?: MaskBaseContent[],
     checkpointRestore?: EditCheckpointRevisionRequest,
     retouchAsset?: RetouchAsset,
+    depthBase?: Uint8Array,
   ): Promise<EditState> {
     this.assertRecovered()
     const confirmed = await this.write({
@@ -2079,6 +2115,7 @@ export class PhotoLibrary {
         maskBases,
         checkpointRestore,
         retouchAsset,
+        depthBase,
       },
     })
     this.retouch?.invalidate(confirmed.history.photoId)
@@ -2166,6 +2203,47 @@ export class PhotoLibrary {
       region,
       signal,
       validate,
+    )
+  }
+
+  private commitDepth(
+    id: string,
+    revision: number,
+    edit: DepthEdit,
+    pixels: Uint8Array,
+    signal: AbortSignal,
+  ) {
+    return this.admission.run(() =>
+      this.scheduler.run(
+        'interactive',
+        () =>
+          this.scheduler.mutate(async () => {
+            signal.throwIfAborted()
+            const history = this.readEdits(id)
+            if (history.revision !== revision)
+              throw new Error('Depth Blur revision changed. Reopen the map.')
+            if (JSON.stringify(history.settings.depthBlur) === JSON.stringify(edit))
+              return this.editState(history)
+            history.settings = { ...history.settings, depthBlur: edit }
+            history.snapshots = history.snapshots.slice(0, history.cursor + 1)
+            history.snapshots.push({
+              settings: history.settings,
+              createdAt: new Date().toISOString(),
+            })
+            history.cursor++
+            return this.publishEdit(
+              history,
+              revision,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              pixels,
+            )
+          }, signal),
+        signal,
+      ),
     )
   }
 
@@ -2888,6 +2966,7 @@ export class PhotoLibrary {
       photos.flatMap((photo) => [
         this.editComparisons.remove(photo.id),
         this.retouch?.beginRemoval(photo.id),
+        this.depthBlur.remove(photo.id),
         this.objectSelections.beginRemoval(photo.id),
         this.maskPreviews.beginRemoval(photo.id),
         this.photoDiagnostics.beginRemoval(photo.id),
@@ -4765,6 +4844,7 @@ export class PhotoLibrary {
         () => this.photoDiagnostics?.close(),
         () => this.diagnosticCoverage?.close(),
         () => this.maskEdges?.close(),
+        () => this.depthBlur?.close(),
         () => this.objectSelections?.close(),
         () => this.outputProofs?.close(),
         () => this.admission.drain(),

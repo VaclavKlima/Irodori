@@ -89,6 +89,7 @@ export function workingSourceIdentity(
         options.metadata.whiteBalance?.identity,
         options.settings,
         ...retouchPixelIdentity(options.retouch),
+        ...(options.depthBlur ? [options.depthBlur.edit] : []),
       ]),
     )
     .digest('hex')

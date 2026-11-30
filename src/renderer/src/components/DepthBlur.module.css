@@ -1,0 +1,108 @@
+.panel {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  color: var(--text);
+  min-width: 0;
+}
+.panel h2,
+.panel h3 {
+  margin: 0;
+  font-size: 13px;
+}
+.panel h3 {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.panel label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.panel select,
+.panel button {
+  min-height: 26px;
+  min-width: 0;
+}
+.choices,
+.labels {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+}
+.choices button {
+  flex: 1;
+}
+.panel button[aria-pressed='true'],
+.apply {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.legend {
+  height: 10px;
+  position: relative;
+  margin: 6px 2px 0;
+  background: linear-gradient(
+    90deg,
+    #440154,
+    #472d7b,
+    #3b528b,
+    #2c728e,
+    #21918c,
+    #28ae80,
+    #5ec962,
+    #addc30,
+    #fde725
+  );
+}
+.legend i {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  border-left: 2px solid white;
+  box-shadow: -1px 0 0 #222;
+}
+.labels {
+  font-size: 10px;
+  color: var(--muted);
+}
+.surface {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  touch-action: none;
+  cursor: crosshair;
+}
+.surface[data-depth-view='map'],
+.surface[data-depth-view='overlay'] {
+  background: var(--canvas);
+}
+.surface canvas,
+.surface svg {
+  position: absolute;
+  pointer-events: none;
+  max-width: none;
+  max-height: none;
+}
+.surface svg {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.surface [role='status'],
+.surface [role='alert'] {
+  position: absolute;
+  bottom: 6px;
+  left: 8px;
+  background: var(--canvas);
+  color: var(--text);
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.cursor {
+  filter: drop-shadow(0 0 1px black);
+}

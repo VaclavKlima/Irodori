@@ -198,6 +198,7 @@ export class ObjectSelectionService {
       try {
         const frame = await this.decoder.renderFull(source.path, directory, signal, {
           ...source.processing,
+          depthBlur: undefined,
           retouchAdmission: repairs?.length ? admission : undefined,
           settings: { ...noLensSettings },
           adjustments: structuredClone(neutralAdjustments),

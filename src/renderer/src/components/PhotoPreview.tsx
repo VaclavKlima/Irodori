@@ -1,3 +1,5 @@
+import { DepthBlurPreview } from './DepthBlurPreview'
+import type { DepthController } from '../hooks/useDepthBlur'
 import { ChevronLeft, ChevronRight, FileImage, Layers, Scan } from 'lucide-react'
 import {
   useCallback,
@@ -138,6 +140,7 @@ interface Props {
   crop?: CropController
   masks?: MasksController
   retouch?: RetouchController
+  depth?: DepthController
   inspection?: InspectionRegionController
   diagnostics?: Pick<EditorDiagnosticsController, 'scope' | 'result' | 'overlay'>
   objectSelection?: ObjectSelectionController
@@ -254,6 +257,7 @@ function CurrentPhotoPreview({
   crop,
   masks,
   retouch,
+  depth,
   inspection,
   diagnostics,
   objectSelection,
@@ -528,6 +532,7 @@ function CurrentPhotoPreview({
     cropping,
   ])
   const firstSurfaceKey = firstSurfaceRequest ? hdrFirstSurfaceRequestKey(firstSurfaceRequest) : ''
+  const depthPhoto = depth?.draft?.view === 'photo' ? depth.draft : undefined
   const full = useFullPreview(
     photo?.id,
     !suspended,
@@ -538,6 +543,7 @@ function CurrentPhotoPreview({
       confirmedEdits.settings.processing === 'display-referred-v1',
     cropping ? crop?.context?.revision : undefined,
     photo?.sourceSha256,
+    depthPhoto,
   )
   const { parameters: adjustments, ready: textureParametersReady } = useMemo(
     () =>
@@ -726,7 +732,7 @@ function CurrentPhotoPreview({
   const sourceReady = Boolean(
     full.preview && (displayedUrl === full.preview.url || full.preview.linear?.hdr),
   )
-  const live = useWorkingPreview(full.preview, sourceReady && !suspended)
+  const live = useWorkingPreview(full.preview, sourceReady && !suspended, !!depthPhoto)
   const { generation } = live
   const working = live.working
   const { mode, split, hdrRanges, analyze, update } = tools
@@ -1271,21 +1277,26 @@ function CurrentPhotoPreview({
         current.current.viewport.width === width &&
         current.current.viewport.height === height &&
         !recoveryView.current
-      )
+      ) {
+        if (depth?.draft?.draftId) setModel(current.current)
         return
+      }
       stopDrag()
-      change((model) => ({
-        ...model,
-        viewport: { width, height },
-        ...(model.loaded && recoveryView.current
-          ? {
-              view: restoreView(recoveryView.current, model.image, {
-                width,
-                height,
-              }),
-            }
-          : {}),
-      }))
+      change(
+        (model) => ({
+          ...model,
+          viewport: { width, height },
+          ...(model.loaded && recoveryView.current
+            ? {
+                view: restoreView(recoveryView.current, model.image, {
+                  width,
+                  height,
+                }),
+              }
+            : {}),
+        }),
+        !!depth?.draft?.draftId,
+      )
       if (current.current.loaded && recoveryView.current) {
         recoveryView.current = null
         if (!cropping && photo?.id)
@@ -1304,7 +1315,7 @@ function CurrentPhotoPreview({
       observer.disconnect()
       window.removeEventListener('blur', stopDrag)
     }
-  }, [change, stopDrag, suspended, photo, onViewChange, cropping])
+  }, [change, stopDrag, suspended, photo, onViewChange, cropping, depth?.draft?.draftId])
 
   const { preview: renderedFrame, pixels, displayFailed } = full
   useEffect(() => {
@@ -1864,6 +1875,19 @@ function CurrentPhotoPreview({
       )
     )
       return
+    if (
+      depth?.draft?.owner === 'editor' &&
+      !event.altKey &&
+      (event.ctrlKey || event.metaKey) &&
+      ['z', 'y'].includes(event.key.toLowerCase())
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      const redo = event.shiftKey || event.key.toLowerCase() === 'y'
+      if (redo ? depth.draft.canRedo : depth.draft.canUndo)
+        void depth.act({ kind: redo ? 'redo' : 'undo' })
+      return
+    }
     if (photo && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
       event.preventDefault()
       stopDrag()
@@ -2340,6 +2364,17 @@ function CurrentPhotoPreview({
                       strokeLinecap="round"
                     />
                   </svg>
+                )}
+              {depth?.draft &&
+                ready &&
+                depth.draft.width === model.image.width &&
+                depth.draft.height === model.image.height && (
+                  <DepthBlurPreview
+                    key={depth.draft.draftId}
+                    depth={depth}
+                    viewport={model.viewport}
+                    view={view}
+                  />
                 )}
               {retouch?.active && ready && !gpuError && maskPresentation && (
                 <RetouchPreview

@@ -51,6 +51,7 @@ export default defineConfig(({ command }) => {
                 },
               )
             }
+            await cp('assets/app/depth-blur', 'out/main/depth-model', { recursive: true })
             await cp('assets/app/object-selection', 'out/main/object-selection-model', {
               recursive: true,
             })
@@ -71,6 +72,7 @@ export default defineConfig(({ command }) => {
             'retouch-crop-worker': 'src/main/retouch/crop-worker.ts',
             'agent-worker': 'src/main/agent/worker.ts',
             'retouch-candidate-worker': 'src/main/retouch/candidate-worker.ts',
+            'depth-worker': 'src/main/depth-blur/worker.ts',
             'object-selection-worker': 'src/main/object-selection/worker.ts',
             'mask-edge-worker': 'src/main/mask-edges/worker.ts',
             'clipping-coverage-worker': 'src/main/clipping-coverage/worker.ts',

@@ -1,3 +1,6 @@
+import { Aperture } from 'lucide-react'
+import { DepthBlur } from './DepthBlur'
+import type { DepthController } from '../hooks/useDepthBlur'
 import type { ObjectSelectionController } from '../hooks/useObjectSelection'
 import { useRef, useState } from 'react'
 import { Tabs, TabPanel, IconButton } from './ui/Controls'
@@ -80,6 +83,7 @@ export function Inspector({
   onApplyPreset,
   masks,
   retouch,
+  depth,
   objectSelection,
   checkpoints,
   diagnostics,
@@ -90,6 +94,7 @@ export function Inspector({
   onDiagnosticsScope: (scope: DiagnosticScope) => void
   masks: MasksController
   retouch: RetouchController
+  depth: DepthController
   objectSelection?: ObjectSelectionController
   group: InspectorGroup
   colorTab: ColorTab
@@ -145,7 +150,7 @@ export function Inspector({
     onSectionsChange(next)
   }
   const title = (
-    id: Exclude<InspectorGroup, 'info' | 'presets' | 'masks' | 'retouch' | 'versions'>,
+    id: Exclude<InspectorGroup, 'info' | 'presets' | 'masks' | 'retouch' | 'blur' | 'versions'>,
   ) => (
     <div className={`${inspectorStyles.title} ${id === 'color' ? inspectorStyles.colorTitle : ''}`}>
       <h2>{id[0].toUpperCase() + id.slice(1)}</h2>
@@ -189,6 +194,7 @@ export function Inspector({
             { id: 'color', label: 'Color', icon: Palette },
             { id: 'masks', label: 'Masks', icon: Layers },
             { id: 'retouch', label: 'Retouch', icon: WandSparkles },
+            { id: 'blur', label: 'Blur', icon: Aperture },
             { id: 'detail', label: 'Detail', icon: ScanLine },
             { id: 'geometry', label: 'Geometry', icon: Crop },
             { id: 'presets', label: 'Presets', icon: PanelsTopLeft },
@@ -311,6 +317,13 @@ export function Inspector({
                   ? (id) => retouch.start({ kind: 'mask', id })
                   : undefined
               }
+            />
+          </TabPanel>
+          <TabPanel id="blur" active={group === 'blur'}>
+            <DepthBlur
+              depth={depth}
+              available={previewReady && !suspended && !!photo}
+              saved={!!edits.state?.settings.depthBlur}
             />
           </TabPanel>
           <TabPanel id="retouch" active={group === 'retouch'}>

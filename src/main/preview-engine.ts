@@ -1,3 +1,4 @@
+import { composeDepth } from './depth-blur/gpu'
 import { LibRaw } from '@colorhythm/libraw-wasm'
 import { ExifTool, type Tags } from 'exiftool-vendored'
 import { createHash } from 'node:crypto'
@@ -433,6 +434,7 @@ export class PreviewEngine {
       options?.metadata.whiteBalance?.identity,
       options?.settings,
       ...retouchIdentity,
+      ...(options?.depthBlur ? [options.depthBlur.edit] : []),
     ])
     const adjustments = options?.adjustments ?? neutralAdjustments
     const retained = this.working?.key === workingKey ? this.working : undefined,
@@ -557,6 +559,7 @@ export class PreviewEngine {
           new AbortController().signal,
         )
       }
+      await composeDepth(working, options?.depthBlur, options?.depthAdmission)
       original = true
       frame = {
         data: await renderRaster(working),
@@ -631,6 +634,9 @@ export class PreviewEngine {
           Boolean,
         )
           ? `-${LENS_RENDER_VERSION}`
+          : '') +
+        (options?.depthBlur
+          ? '-' + createHash('sha256').update(JSON.stringify(options.depthBlur.edit)).digest('hex')
           : '') +
         (retouchIdentity.length
           ? '-' + createHash('sha256').update(JSON.stringify(retouchIdentity)).digest('hex')

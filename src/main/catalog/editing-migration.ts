@@ -1,3 +1,4 @@
+import { validateDepthEdit, type DepthEdit } from '../../shared/depth-blur'
 import {
   neutralMaskColor,
   neutralMaskEdge,
@@ -77,6 +78,10 @@ export function supportsEditingSettings(
   )
     return false
   try {
+    if ('depthBlur' in settings) {
+      if (settings.version !== SETTINGS_VERSION) return false
+      validateDepthEdit(settings.depthBlur as DepthEdit)
+    }
     if ('retouch' in settings) {
       if (
         settings.version !== SETTINGS_VERSION ||

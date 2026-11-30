@@ -28,6 +28,7 @@ export function useWorkingPreview(
   const prepared = useRef(false)
   const preparedIdentity = useRef('')
   const preparedFormat = useRef<DisplayPreview['format'] | undefined>(undefined)
+  const preparedFrozen = useRef(frozen)
   const preparedGeometry = useRef('')
   const geometryIdentity = JSON.stringify(preview?.crop ?? null)
   useLayoutEffect(() => {
@@ -64,6 +65,10 @@ export function useWorkingPreview(
     [preview?.photoId, frozen],
   )
   useEffect(() => {
+    if (preparedFrozen.current !== frozen) {
+      prepared.current = false
+      preparedFrozen.current = frozen
+    }
     if (preview && preparedFormat.current !== preview.format) prepared.current = false
     if (
       !preview ||

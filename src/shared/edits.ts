@@ -77,6 +77,7 @@ export type EditFlushScope = { kind: 'all' } | { kind: 'photos'; photoIds: strin
 export interface EditSettings extends Omit<AdjustmentParameters, 'localMasks' | 'maskGeometry'> {
   version: typeof SETTINGS_VERSION
   maskStack: MaskDescriptor[]
+  depthBlur?: import('./depth-blur').DepthEdit
   retouch?: RetouchRepair[]
   curves: ToneCurves
   noiseReduction: NoiseReductionSettings

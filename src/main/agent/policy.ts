@@ -1,3 +1,9 @@
+export const agentDepthTools = [
+  'irodori_open_depth_blur',
+  'irodori_draw_depth_stroke',
+  'irodori_edit_depth_blur',
+  'irodori_inspect_depth_blur',
+] as const
 /** Retouch lifecycle handles belong to one managed prompt. */
 export const agentRetouchTools = [
   'irodori_prepare_retouch',
@@ -21,6 +27,7 @@ export const agentTools = [
   'irodori_get_crop_context',
   'irodori_propose_retouch',
   ...agentRetouchTools,
+  ...agentDepthTools,
   'irodori_get_mask_context',
   'irodori_get_mask_preview',
   'irodori_sample_mask_range',

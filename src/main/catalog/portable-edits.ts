@@ -1,3 +1,4 @@
+import { readDepthBase, saveDepthBase } from '../depth-blur/store'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import {
@@ -139,6 +140,7 @@ function copyState(from: Endpoint, to: Endpoint, validate: boolean) {
   const masks = new MaskContentStore(from.db)
   const repairs = new RetouchAssets(from.db, '')
   const validatedStacks = new Set<string>()
+  const copiedDepth = new Set<string>()
   const validatedRepairs = new Set<string>()
   const settings = (s: EditSettings) => {
     if (validate) {
@@ -148,6 +150,10 @@ function copyState(from: Endpoint, to: Endpoint, validate: boolean) {
         masks.content(from.id, s.maskStack)
         validatedStacks.add(stack)
       }
+    }
+    if (s.depthBlur && !copiedDepth.has(s.depthBlur.base.hash)) {
+      saveDepthBase(to.db, to.id, s.depthBlur, readDepthBase(from.db, from.id, s.depthBlur.base))
+      copiedDepth.add(s.depthBlur.base.hash)
     }
     for (const repair of s.retouch ?? []) {
       if (validate && !validatedRepairs.has(repair.assetId)) {

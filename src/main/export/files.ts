@@ -14,9 +14,9 @@ export const identity = (s: FileIdentity): FileIdentity => ({
 export const sameFile = (a: FileIdentity, b: FileIdentity) => a.dev === b.dev && a.ino === b.ino
 export const sameSource = (a: FileIdentity, b: FileIdentity) =>
   sameFile(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs
-export async function hashFile(path: string) {
+export async function hashFile(path: string, signal?: AbortSignal) {
   const hash = createHash('sha256')
-  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  for await (const chunk of createReadStream(path, { signal })) hash.update(chunk)
   return hash.digest('hex')
 }
 export function ownedPartialName(jobId: string, index: number, name: string) {

@@ -832,6 +832,24 @@ app
         return { error: error instanceof Error ? error.message : String(error) }
       }
     }
+    handleLibraryRequest('depth:open', (event, id, revision, draftId) =>
+      retouchReply(event, () => library!.depthBlur.open(id, revision, 'editor', draftId)),
+    )
+    handleLibraryRequest('depth:edit', (event, target, action) =>
+      retouchReply(event, () => library!.depthBlur.act(target, action, 'editor')),
+    )
+    handleLibraryRequest('depth:surface', (event, target, knownBase) =>
+      retouchReply(event, () => library!.depthBlur.surface(target, knownBase)),
+    )
+    handleLibraryRequest('depth:overlay-photo', (event, target, token, reservation) =>
+      retouchReply(event, () => library!.depthBlur.overlayPhoto(target, token, reservation)),
+    )
+    handleLibraryRequest('depth:frame', (event, target, token, rendition, reservation) =>
+      retouchReply(event, () => library!.depthBlur.frame(target, token, rendition, reservation)),
+    )
+    handleLibraryRequest('depth:release', (event, id, draftId) =>
+      retouchReply(event, () => library!.depthBlur.releaseEditor(id, draftId)),
+    )
     handleLibraryRequest('retouch:status', (event, photoId, revision) =>
       retouchReply(event, () => library!.retouch!.status(photoId, revision)),
     )

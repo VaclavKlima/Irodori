@@ -1,3 +1,4 @@
+import { validateDepthEdit, type DepthEdit } from './depth-blur'
 import { validateRetouchStack } from './retouch-validation'
 import { initialSettings, SETTINGS_VERSION, validatePatch, type EditSettings } from './edits'
 import { correctionKinds } from './lens'
@@ -108,18 +109,19 @@ export const editCheckpointNameKey = (name: string) => name.normalize('NFKC').to
 /** Checkpoints preserve complete authored settings, including immutable mask references. */
 export function validateCheckpointSettings(value: unknown): asserts value is EditSettings {
   if (
-    !exactCheckpointFields(value, Object.keys(initialSettings()), ['retouch']) ||
+    !exactCheckpointFields(value, Object.keys(initialSettings()), ['retouch', 'depthBlur']) ||
     value.version !== SETTINGS_VERSION ||
     !['hdr-v1', 'display-referred-v1'].includes(String(value.processing))
   )
     throw new Error('This checkpoint settings format is unsupported.')
   const patch = Object.fromEntries(
     Object.entries(value).filter(
-      ([key]) => !['version', 'processing', 'maskStack', 'retouch'].includes(key),
+      ([key]) => !['version', 'processing', 'maskStack', 'retouch', 'depthBlur'].includes(key),
     ),
   )
   validatePatch(patch)
   validateMaskStack(value.maskStack)
+  if ('depthBlur' in value) validateDepthEdit(value.depthBlur as DepthEdit)
   if ('retouch' in value) validateRetouchStack(value.retouch)
   validateToneCurves(value.curves)
   validateColorMixer(value.colorMixer)

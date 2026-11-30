@@ -14,6 +14,7 @@ import type { ExportSource } from '../export/types'
 
 export function neutralInspectionSource(source: ExportSource): ExportSource {
   const neutral = structuredClone(source)
+  delete neutral.processing.depthBlur
   delete neutral.processing.retouch
   neutral.processing.adjustments = structuredClone(neutralAdjustments)
   neutral.processing.noiseReduction = { ...neutralNoiseReduction }
@@ -78,7 +79,7 @@ export async function prepareInspectionContext(
 ) {
   if (working) return { context: inspectionContext(source, working.asset), working }
   const existing = source.processing.workingAsset
-  if (existing)
+  if (existing && !source.processing.depthBlur)
     return {
       context: inspectionContext(source, existing),
       working: {

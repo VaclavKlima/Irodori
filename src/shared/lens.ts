@@ -60,6 +60,8 @@ export interface LensState {
 export interface ProcessingOptions {
   /** Fingerprint of the verified original or published merge master. */
   sourceSha256?: string
+  depthBlur?: import('./depth-blur').DepthRender
+  depthAdmission?: import('./crop-resources').CropAdmission
   /** Creation-ordered enabled repairs, resolved only by the main process. */
   retouch?: import('./retouch-render').RetouchRenderRepair[]
   /** Current render admission, independent of the saved edit state. */

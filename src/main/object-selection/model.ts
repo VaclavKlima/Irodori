@@ -38,9 +38,11 @@ export async function loadBundledSelectionGraph(
   directory: string,
   name: string,
   identity: string,
-  expected: { bytes: number; sha256: string },
+  expected: { bytes: number; sha256: string; label?: string; recovery?: string },
   maxParts = 8,
 ) {
+  const label = expected.label ?? 'Object selection'
+  const recovery = expected.recovery ?? 'Run npm run setup:object-selection.'
   const manifest = JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8')) as {
     version: number
     identity: string
@@ -69,9 +71,7 @@ export async function loadBundledSelectionGraph(
     component.parts.length > maxParts ||
     component.compressedBytes > expected.bytes + 1024 * 1024
   )
-    throw new Error(
-      'Object selection model manifest is missing or unsupported. Run npm run setup:object-selection.',
-    )
+    throw new Error(`${label} model manifest is missing or unsupported. ${recovery}`)
   const parts: Buffer[] = []
   for (const part of component.parts) {
     if (
@@ -80,12 +80,10 @@ export async function loadBundledSelectionGraph(
       part.bytes < 1 ||
       part.bytes > 50 * 1024 * 1024
     )
-      throw new Error('Object selection model chunk is invalid.')
+      throw new Error(`${label} model chunk is invalid.`)
     const data = await readFile(join(directory, part.file))
     if (data.byteLength !== part.bytes || sha256(data) !== part.sha256)
-      throw new Error(
-        'Object selection model chunk is damaged. Run npm run setup:object-selection.',
-      )
+      throw new Error(`${label} model chunk is damaged. ${recovery}`)
     parts.push(data)
   }
   const packed = Buffer.concat(parts)
@@ -93,9 +91,9 @@ export async function loadBundledSelectionGraph(
     packed.byteLength !== component.compressedBytes ||
     sha256(packed) !== component.compressedSha256
   )
-    throw new Error('Object selection model archive is damaged.')
+    throw new Error(`${label} model archive is damaged.`)
   const graph = gunzipSync(packed, { maxOutputLength: expected.bytes })
   if (graph.byteLength !== expected.bytes || sha256(graph) !== expected.sha256)
-    throw new Error('Object selection model graph does not match its pinned identity.')
+    throw new Error(`${label} model graph does not match its pinned identity.`)
   return graph
 }

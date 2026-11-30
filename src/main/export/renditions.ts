@@ -1,3 +1,4 @@
+import { composeDepth } from '../depth-blur/gpu'
 import { open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
@@ -316,6 +317,12 @@ export async function exportRenditions(
       repairs,
       admission,
       new AbortController().signal,
+    )
+  if (job.source.processing.depthBlur && base && !cachedPrimary)
+    await composeDepth(
+      { width: sourceWidth, height: sourceHeight, data: base },
+      job.source.processing.depthBlur,
+      admission,
     )
   if (detailControls.active) {
     const admission = job.detailAdmission!,

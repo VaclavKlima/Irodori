@@ -1,4 +1,4 @@
-import { agentRetouchTools, agentTools } from '../src/main/agent/policy.ts'
+import { agentDepthTools, agentRetouchTools, agentTools } from '../src/main/agent/policy.ts'
 import { maskBrushIdSchema, maskStrokeSchema } from '../src/shared/mask-brush.ts'
 import { presetGroupKeys } from '../src/shared/preset-controls.ts'
 import { presetIcons, presetColors } from '../src/shared/preset-appearance.ts'
@@ -274,6 +274,7 @@ let tools = [
           'mask-range',
           'mask-compound',
           'detail',
+          'depth-blur',
           'inspection',
           'export',
           'presets',
@@ -1620,6 +1621,87 @@ tools.push(
     inputSchema: schema({ photoId, comparisonId }),
   },
 )
+const depthTarget = {
+  photoId,
+  expectedRevision,
+  draftId: retouchId,
+  gridIdentity: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+  generation: { type: 'integer', minimum: 0 },
+}
+const depthNumber = { type: 'number', minimum: 0, maximum: 100 }
+const depthPoint = schema({ x: { type: 'number', minimum: 0 }, y: { type: 'number', minimum: 0 } })
+const depthView = { enum: ['photo', 'map', 'overlay'] }
+const depthBrush = schema(
+  {
+    id: retouchId,
+    mode: { enum: ['add', 'subtract', 'sampled', 'restore'] },
+    size: { type: 'number', minimum: 0.5, maximum: 2048 },
+    feather: depthNumber,
+    strength: depthNumber,
+    sampled: depthNumber,
+    points: { type: 'array', minItems: 1, maxItems: 4096, items: depthPoint },
+  },
+  ['id', 'mode', 'size', 'feather', 'strength', 'points'],
+)
+tools.push(
+  {
+    name: 'irodori_open_depth_blur',
+    description:
+      'Generate or reopen a Depth Blur pass for the frozen active Editor photo. Returns draftId, generation, gridIdentity, native cropped photo dimensions and Far–Near controls.',
+    inputSchema: schema({ photoId, expectedRevision }),
+  },
+  {
+    name: 'irodori_draw_depth_stroke',
+    description:
+      'Draw one dab or ordered freehand path in native photo pixel-edge coordinates. Size is a canonical photo pixel diameter. Add/Subtract move depth by strength on the 0–100 Far–Near scale. Use the same stroke UUID and payload to retry exactly once. Paint sampled depth requires sampled.',
+    inputSchema: schema({ ...depthTarget, stroke: depthBrush }),
+  },
+  {
+    name: 'irodori_edit_depth_blur',
+    description:
+      'Sample or click to focus on the corrected map, set the protected interval and independent foreground/background blur, show a view in the editor, undo/redo strokes, or apply/cancel your pass.',
+    inputSchema: schema({
+      ...depthTarget,
+      action: {
+        oneOf: [
+          schema({ kind: { enum: ['undo', 'redo', 'apply', 'cancel'] } }),
+          schema({ kind: { enum: ['sample', 'focus'] }, point: depthPoint }),
+          schema({ kind: { const: 'show' }, view: depthView }),
+          schema({
+            kind: { const: 'controls' },
+            controls: schema({
+              far: depthNumber,
+              near: depthNumber,
+              foreground: depthNumber,
+              background: depthNumber,
+              style: { enum: ['soft', 'round', 'six-blade', 'motion'] },
+              angle: { type: 'number', minimum: -180, maximum: 180 },
+            }),
+          }),
+        ],
+      },
+    }),
+  },
+  {
+    name: 'irodori_inspect_depth_blur',
+    description:
+      'Inspect an SDR PNG of the draft Photo, corrected Viridis Map or 50% pre-blur Overlay. Bounds address the returned native photo grid. Set maxEdge to the longest crop side for 100% inspection (up to 2048).',
+    inputSchema: schema(
+      {
+        ...depthTarget,
+        view: depthView,
+        bounds: schema({
+          x: { type: 'integer', minimum: 0 },
+          y: { type: 'integer', minimum: 0 },
+          width: { type: 'integer', minimum: 1 },
+          height: { type: 'integer', minimum: 1 },
+        }),
+        maxEdge: { type: 'integer', minimum: 1, maximum: 2048 },
+      },
+      [...Object.keys(depthTarget), 'view'],
+    ),
+  },
+)
 const managed = process.env.IRODORI_AGENT_CONNECTION !== undefined
 if (managed) {
   const allowed = new Set(agentTools)
@@ -1637,10 +1719,12 @@ if (managed) {
       },
     }))
 } else {
-  const restricted = new Set(agentRetouchTools)
+  const restricted = new Set([...agentRetouchTools, ...agentDepthTools])
   tools = tools.filter((tool) => !restricted.has(tool.name))
 }
 const toolTimeouts = new Map([
+  ['irodori_open_depth_blur', 240000],
+  ['irodori_inspect_depth_blur', 180000],
   ['irodori_request_merge_preview', 1800000],
   ['irodori_prepare_retouch', 170000],
   ['irodori_generate_retouch', 170000],
@@ -1688,6 +1772,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         structuredContent: result.failure,
       }
     if (!response.ok || result.error) throw new Error(result.error ?? 'Editor request failed.')
+    if (toolName === 'irodori_inspect_depth_blur') {
+      const { data, ...image } = result.result.image
+      if (typeof data !== 'string' || data.length > Math.ceil((8 * 1024 ** 2) / 3) * 4)
+        throw new Error('Invalid depth preview payload.')
+      const metadata = { draft: result.result.draft, image }
+      return {
+        structuredContent: metadata,
+        content: [
+          { type: 'text', text: JSON.stringify(metadata) },
+          { type: 'image', mimeType: 'image/png', data },
+        ],
+      }
+    }
     if (toolName === 'irodori_create_object_selection') {
       const { data, ...metadata } = result.result
       if (

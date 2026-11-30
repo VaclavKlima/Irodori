@@ -786,6 +786,19 @@ export class FullPreviews {
     return this.prepareFrozen(id, token, options, rendition, rendererReservation, signal)
   }
 
+  async requestFrozenSdrPixels(
+    id: string,
+    token: string,
+    options: ProcessingOptions,
+    signal: AbortSignal,
+    reservation?: ManagedImageBytes,
+  ): Promise<FullPreview> {
+    const preview = await this.prepareFrozen(id, token, options, 'sdr', reservation, signal, true)
+    if (preview.format === 'rgba8-srgb') return preview
+    await this.release(token)
+    throw new Error('The registered SDR photograph is unavailable.')
+  }
+
   private async prepareFrozen(
     id: string,
     token: string,
@@ -1420,6 +1433,7 @@ export class FullPreviews {
                 ? {
                     ...resolved,
                     crop: undefined,
+                    depthBlur: comparison ? undefined : resolved.depthBlur,
                     retouch: comparison ? undefined : resolved.retouch,
                     noiseReduction: unfiltered ? undefined : resolved.noiseReduction,
                     detailSharpening: unfiltered ? undefined : resolved.detailSharpening,
@@ -1498,6 +1512,7 @@ export class FullPreviews {
                 firstSurface.hdrRanges
               )
                 request.firstDecline = 'unsupported-first-surface-view'
+              else if (options.depthBlur) request.firstDecline = 'unsupported-first-surface-view'
               else if (options.retouch?.length)
                 request.firstDecline = 'retouch-requires-complete-working-source'
               else if (options.metadata.mergeMaster || options.metadata.hdrJpeg)
@@ -1552,6 +1567,7 @@ export class FullPreviews {
                         options.metadata.whiteBalance?.identity,
                         options.settings,
                         ...retouchPixelIdentity(options.retouch),
+                        ...(options.depthBlur ? [options.depthBlur.edit] : []),
                         adjustmentPixelKey(options.adjustments ?? neutralAdjustments),
                         options.processing === 'hdr-v1'
                           ? [HDR_ADJUSTMENT_VERSION, HDR_OUTPUT_VERSION]
@@ -1625,6 +1641,12 @@ export class FullPreviews {
                     rendererReservation,
                   }
                 }
+                if (options?.depthBlur)
+                  options.depthAdmission = await this.spatialAdmission(
+                    'depth',
+                    { rendererReservation },
+                    request.abort.signal,
+                  )
                 if (options?.retouch?.length)
                   options.retouchAdmission = await this.spatialAdmission(
                     'detail',
@@ -1730,6 +1752,12 @@ export class FullPreviews {
               try {
                 await this.prune(entry.byteLength * 5 + entry.placeholderBytes)
                 await mkdir(temporary)
+                if (options?.depthBlur && !options.depthAdmission)
+                  options.depthAdmission = await this.spatialAdmission(
+                    'depth',
+                    { rendererReservation },
+                    request.abort.signal,
+                  )
                 if (options?.retouch?.length && !options.retouchAdmission)
                   options.retouchAdmission = await this.spatialAdmission(
                     'detail',
@@ -1834,7 +1862,7 @@ export class FullPreviews {
                 identityMaskGeometry(entry.width, entry.height),
               adjustments: options?.adjustments ?? entry.adjustments,
               workingSource: linearEntry ? this.workingRef(linearEntry) : undefined,
-              ...(linearEntry?.detailSource || options?.retouch?.length
+              ...(linearEntry?.detailSource || options?.depthBlur || options?.retouch?.length
                 ? { requiresUnfilteredComparison: true as const }
                 : {}),
               sourceRef: linearEntry?.linear?.hdr
@@ -1903,7 +1931,7 @@ export class FullPreviews {
   }
 
   private async spatialAdmission(
-    stage: 'crop' | 'detail',
+    stage: 'crop' | 'detail' | 'depth',
     flags: Pick<CropRequestOptions, 'rendererReservation'>,
     signal: AbortSignal,
   ): Promise<DetailAdmission> {
@@ -1920,7 +1948,7 @@ export class FullPreviews {
     signal.throwIfAborted()
     if (!admission)
       throw new Error(
-        `${stage === 'crop' ? 'Crop' : 'Detail'} preview requires a current resource admission.`,
+        `${stage === 'crop' ? 'Crop' : stage === 'depth' ? 'Depth Blur' : 'Detail'} preview requires a current resource admission.`,
       )
     return structuredClone(admission)
   }
@@ -2022,6 +2050,8 @@ export class FullPreviews {
           prepareLinear: true,
           workingOnly: hdrSource,
         }
+        if (baseOptions.depthBlur)
+          baseOptions.depthAdmission = await this.spatialAdmission('depth', flags, signal)
         if (baseOptions.retouch?.length)
           baseOptions.retouchAdmission = await this.spatialAdmission('detail', flags, signal)
         let preparation: import('./preview-types').HdrRawPreparation | undefined
@@ -2407,7 +2437,7 @@ export class FullPreviews {
       firstSurfaceDecline: request.firstDecline,
       adjustments: parameters,
       workingSource: this.workingRef(sourceEntry),
-      ...(sourceEntry.detailSource || textureActive || options.retouch?.length
+      ...(sourceEntry.detailSource || textureActive || options.depthBlur || options.retouch?.length
         ? { requiresUnfilteredComparison: true as const }
         : {}),
       preparedMaskStack: entry.preparedMaskStack,

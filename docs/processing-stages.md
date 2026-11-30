@@ -373,3 +373,7 @@ repairs can carry a bounded sRGB offset grid and contrast factor. Its bytes
 enter the repair identity and its GPU storage enters resource admission.
 The existing anchor recipes also support scene-linear Sony RAW repairs.
 [Retouch evidence](features/retouch.md#dark-textured-sdr-repairs-on-bazzite)
+
+## Depth Blur — November 29, 2026
+
+An on-demand ONNX Runtime WebGPU model estimates a 16-bit depth base. The shared Dawn stage maps ordered native-resolution corrections through lens and crop geometry and composites the selected blur in linear color. Preview, saved versions, frozen export and managed inspections use that stage. Accepted RAW and merge pixels retain HDR range, and gain-map JPEG uses its independent primary when rendering SDR. [Depth Blur contract and device evidence](features/depth-blur.md)

@@ -168,6 +168,25 @@ const definitions: Suite[] = [
     scopes: ['adjustments', 'ui'],
     exclusive: true,
   },
+  {
+    file: 'depth-blur-sources',
+    group: 'electron',
+    scopes: ['adjustments', 'preview'],
+    exclusive: true,
+  },
+  {
+    file: 'depth-blur-photographs',
+    group: 'raw-gpu',
+    scopes: ['adjustments', 'preview'],
+    exclusive: true,
+  },
+  { file: 'depth-blur-gpu', group: 'raw-gpu', scopes: ['adjustments', 'preview'], exclusive: true },
+  {
+    file: 'depth-blur-editor',
+    group: 'electron',
+    scopes: ['adjustments', 'ui', 'mcp'],
+    exclusive: true,
+  },
   { file: 'automatic-selection-gpu', group: 'raw-gpu', scopes: ['adjustments'], exclusive: true },
   {
     file: 'object-selection-worker-gpu',

@@ -125,6 +125,18 @@ const api: IrodoriApi = {
     browseResult(ipcRenderer.invoke('browse:locate', query, id, revision)),
   getBrowseRange: (query, from, to) => ipcRenderer.invoke('browse:range', query, from, to),
   getBrowseSection: (query, key) => ipcRenderer.invoke('browse:section', query, key),
+  openDepthBlur: (photoId, revision, draftId) =>
+    editTransferResult(ipcRenderer.invoke('depth:open', photoId, revision, draftId)),
+  editDepthBlur: (target, action) =>
+    editTransferResult(ipcRenderer.invoke('depth:edit', target, action)),
+  getDepthBlurSurface: (target, knownBase) =>
+    editTransferResult(ipcRenderer.invoke('depth:surface', target, knownBase)),
+  requestDepthBlurOverlayPhoto: (target, token, reservation) =>
+    editTransferResult(ipcRenderer.invoke('depth:overlay-photo', target, token, reservation)),
+  requestDepthBlurFrame: (target, token, rendition, reservation) =>
+    editTransferResult(ipcRenderer.invoke('depth:frame', target, token, rendition, reservation)),
+  releaseDepthBlur: (photoId, draftId) =>
+    editTransferResult(ipcRenderer.invoke('depth:release', photoId, draftId)),
   getRetouchStatus: (photoId, revision) =>
     editTransferResult(ipcRenderer.invoke('retouch:status', photoId, revision)),
   setRetouchEnabled: (enabled) => editTransferResult(ipcRenderer.invoke('retouch:enable', enabled)),

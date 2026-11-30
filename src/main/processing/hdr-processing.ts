@@ -1,3 +1,5 @@
+import { composeDepth } from '../depth-blur/gpu'
+import { depthHdrFile } from '../depth-blur/hdr'
 import { createHash } from 'node:crypto'
 import { copyFile, open, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -298,7 +300,12 @@ async function prepare(
           gpuPlan.width * gpuPlan.height * 16 +
           Math.ceil((gpuPlan.width * 16) / 256) * 256 * 64
         let firstConsumer: FirstSurfaceConsumer | undefined
-        if (options.firstSurface && onFirstSurface && !options.retouch?.length) {
+        if (
+          options.firstSurface &&
+          onFirstSurface &&
+          !options.retouch?.length &&
+          !options.depthBlur
+        ) {
           const preparation = options.firstSurface
           const signal = new AbortController().signal
           firstConsumer = {
@@ -456,6 +463,11 @@ async function prepare(
       new AbortController().signal,
       'scene-linear-rec2020',
     )
+  await composeDepth(
+    { data: frame.data, width, height, maskGeometry },
+    options.depthBlur,
+    options.depthAdmission,
+  )
   const asset: HdrWorkingAsset = {
     maskGeometry,
     kind: 'hdr-working-v1',
@@ -539,16 +551,24 @@ export async function renderHdr(
   const prepared = cached
     ? undefined
     : await prepare(path, output, options, gpu, backend, onFirstSurface, rawSource, rawPreparation)
-  const asset = prepared?.asset ?? cached!
+  let asset = prepared?.asset ?? cached!
+  const blurMaster = !!(
+    cached &&
+    options.depthBlur &&
+    options.metadata.mergeMaster &&
+    options.workingAsset!.path === path
+  )
+  if (blurMaster) asset = await depthHdrFile(path, join(output, 'linear.f32'), asset, options)
   validateHdrSource(asset.source)
   const sourceVersion = asset.source.highlightBlend ? HDR_RAW_SOURCE_VERSION : HDR_SOURCE_VERSION
-  const sourcePath = prepared ? join(output, 'linear.f32') : options.workingAsset!.path
+  const sourcePath =
+    prepared || blurMaster ? join(output, 'linear.f32') : options.workingAsset!.path
   const permanentCopy = !!(
     cached &&
     options.metadata.mergeMaster &&
     (options.workingOnly || options.prepareLinear)
   )
-  if (permanentCopy) await copyFile(sourcePath, join(output, 'linear.f32'))
+  if (permanentCopy && !blurMaster) await copyFile(sourcePath, join(output, 'linear.f32'))
   const adjustments = options.adjustments ?? neutralAdjustments
   if (options.workingOnly)
     return {
@@ -654,7 +674,7 @@ export async function renderHdr(
     adjustments,
     settingsRevision: options.revision,
     appliedCorrections: prepared?.applied,
-    renderId: `${sourceVersion}-${HDR_ADJUSTMENT_VERSION}-${HDR_OUTPUT_VERSION}-${adjustmentPixelKey(adjustments)}${options.retouch?.length ? `-${asset.sha256}` : ''}`,
+    renderId: `${sourceVersion}-${HDR_ADJUSTMENT_VERSION}-${HDR_OUTPUT_VERSION}-${adjustmentPixelKey(adjustments)}${options.depthBlur || options.retouch?.length ? `-${asset.sha256}` : ''}`,
     diagnostics: {
       clock: 'worker-performance',
       backend: prepared?.backend ?? 'cpu',

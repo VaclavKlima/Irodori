@@ -206,6 +206,7 @@ export async function startEditorEndpoint(
           'irodori_prepare_paste_edits',
           'irodori_prepare_preset_application',
           'irodori_mutate_masks',
+          'irodori_draw_depth_stroke',
         ].includes(operation)
       )
         throw new Error('Editor request is too large.')
@@ -846,6 +847,79 @@ export async function startEditorEndpoint(
             await library.cancelObjectSelection(photoId)
             result = { cancelled: true }
             break
+          case 'irodori_open_depth_blur':
+          case 'irodori_draw_depth_stroke':
+          case 'irodori_edit_depth_blur':
+          case 'irodori_inspect_depth_blur': {
+            const context = gate?.context()
+            if (
+              !gate ||
+              !context ||
+              context.requestId !== args.requestId ||
+              context.active?.photoId !== photoId ||
+              context.workspace !== 'editor'
+            )
+              throw new Error('Depth Blur requires the frozen active Editor photograph.')
+            const owner = context.requestId
+            const signal = gate.signal
+            if (operation === 'irodori_open_depth_blur') {
+              result = await library.depthBlur.open(
+                photoId,
+                expectedRevision,
+                owner,
+                undefined,
+                signal,
+              )
+            } else {
+              const request = args as unknown as import('../shared/depth-blur').DepthTarget & {
+                stroke: import('../shared/depth-blur').DepthStroke
+                action: import('../shared/depth-blur').DepthAction
+                view: import('../shared/depth-blur').DepthView
+                bounds?: InspectionBounds
+                maxEdge?: number
+              }
+              const action: import('../shared/depth-blur').DepthAction =
+                operation === 'irodori_draw_depth_stroke'
+                  ? { kind: 'draw', stroke: request.stroke }
+                  : operation === 'irodori_inspect_depth_blur'
+                    ? {
+                        kind: 'inspect',
+                        view: request.view,
+                        bounds: request.bounds,
+                        maxEdge: request.maxEdge,
+                      }
+                    : request.action
+              if (
+                operation === 'irodori_edit_depth_blur' &&
+                ![
+                  'undo',
+                  'redo',
+                  'apply',
+                  'cancel',
+                  'controls',
+                  'sample',
+                  'focus',
+                  'show',
+                ].includes(action?.kind)
+              )
+                throw new Error('Invalid Depth Blur edit action.')
+              if (action.kind === 'show') {
+                const live = await options.capture?.()
+                if (
+                  live?.workspace !== 'editor' ||
+                  live.activePhotoId !== photoId ||
+                  live.transient.crop ||
+                  live.transient.retouch
+                )
+                  throw new Error(
+                    'Return to the frozen photograph in the Editor to display this depth map.',
+                  )
+              }
+              signal.throwIfAborted()
+              result = await library.depthBlur.act(request, action, owner)
+            }
+            break
+          }
           case 'irodori_propose_retouch': {
             if (!gate || !library.retouch)
               throw new Error('Retouch proposals require the managed Irodori Console.')

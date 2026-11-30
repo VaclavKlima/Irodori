@@ -138,6 +138,9 @@ None guarantees recovery of detail that the original photograph did not capture.
 | Panorama stitching.                                                                  | [Classic panoramas](https://helpx.adobe.com/lightroom-classic/desktop/process-and-develop-photos/panorama.html)                                                                                                                                        | Missing. Existing HDR/noise merges do not establish panorama support.             | **Later / XL.** Different geometry and blending.                                                                                        |
 | Mobile/web synchronization and online publishing.                                    | [Adobe comparison](https://www.adobe.com/products/photoshop-lightroom-classic/lightroom-cc-vs-lightroom-classic.html), [Classic publishing](https://helpx.adobe.com/lightroom-classic/desktop/export-photos/prepare-send-or-post-photos.html)          | Missing. Local editing is the present product focus.                              | **Separate product decision / XL.** No need to reproduce Adobe's service model.                                                         |
 
+The [background blur study](depth-blur-research.md) compares generated depth maps
+with two real photographs and records the Bazzite results and edge-quality limits.
+
 Adobe's Super Resolution doubles width and height, giving four times as many pixels;
 it is a learned enhancement feature. Standard Lanczos3 and a possible spatial FSR 1
 port are different methods. Their presence would not establish Lightroom Enhance

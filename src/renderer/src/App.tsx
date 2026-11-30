@@ -1,3 +1,4 @@
+import { useDepthBlur } from './hooks/useDepthBlur'
 import { useObjectSelection } from './hooks/useObjectSelection'
 import { configureCollections } from './collections/controller'
 import { APP_NAME, APP_TAGLINE } from '../../shared/app-identity'
@@ -372,6 +373,15 @@ export function App() {
     !importOpen &&
     !settingsOpen &&
     !exportProofActive
+  const depth = useDepthBlur(workspace === 'editor' ? photo?.id : undefined, edits, () => {
+    inspection.close()
+    masks.cancel()
+    whiteBalancePicker.cancel()
+    toneCurves.cancelTarget()
+    previewTools.update({ mode: 'after' })
+    setInspectorGroup('blur')
+    saveWorkspace({ inspectorGroup: 'blur' })
+  })
   const retouch = useRetouch({
     photoId: photo?.id,
     edits,
@@ -609,7 +619,10 @@ export function App() {
   )
   const cropTool = { ...crop, start: startCrop }
   const presentationTools =
-    crop.active || checkpoints.active || retouch.active
+    crop.active ||
+    checkpoints.active ||
+    retouch.active ||
+    (inspectorGroup === 'blur' && depth.draft)
       ? {
           ...previewTools,
           mode: 'after' as const,
@@ -1690,6 +1703,14 @@ export function App() {
             )}
             <PhotoPreview
               retouch={retouch}
+              depth={
+                inspectorGroup === 'blur' &&
+                workspace === 'editor' &&
+                !checkpoints.active &&
+                !crop.active
+                  ? depth
+                  : undefined
+              }
               comparison={checkpoints.comparison}
               onEndComparison={checkpoints.close}
               maskEdgeCoverage={maskEdgeCoverage}
@@ -1749,6 +1770,7 @@ export function App() {
           objectSelection={objectSelection}
           masks={masks}
           retouch={retouch}
+          depth={depth}
           presets={presetWorkspace}
           onPresetsChange={changePresetWorkspace}
           selectionCount={selected.size}
@@ -1759,7 +1781,7 @@ export function App() {
           onGroupChange={(nextGroup) => {
             if (nextGroup === inspectorGroup) return
             objectSelection.close()
-            if (nextGroup === 'masks' || nextGroup === 'retouch') {
+            if (nextGroup === 'masks' || nextGroup === 'retouch' || nextGroup === 'blur') {
               whiteBalancePicker.cancel()
               toneCurves.cancelTarget()
               previewTools.update({ mode: 'after' })

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "identity": "depth-anything-v2-small-700-f32-v1",
+  "runtime": "onnxruntime-node@1.31.1",
+  "components": [
+    {
+      "name": "depth",
+      "bytes": 100741351,
+      "sha256": "b03c7da1e1a554b9513cd96e1fe1256afadb0bd069f976f9b200152208d1aae6",
+      "compression": "gzip",
+      "compressedBytes": 93492102,
+      "compressedSha256": "de25e88392500cd046ff886d60e5bf0c5e4142860072dd84eaf6eed30caab7fc",
+      "parts": [
+        {
+          "file": "depth.onnx.gz.00",
+          "bytes": 50331648,
+          "sha256": "e5ff9d7892e97946ff5671d201237a294ef63fba8036bd8be4598a19f72160c5"
+        },
+        {
+          "file": "depth.onnx.gz.01",
+          "bytes": 43160454,
+          "sha256": "1ef10b6abd184d26381e9ef5ec9b7c5764221b1a2c74effa86747ed869b7921a"
+        }
+      ]
+    }
+  ]
+}

@@ -1,3 +1,5 @@
+import { saveDepthBase } from '../depth-blur/store'
+import { activeDepth } from '../../shared/depth-blur'
 import { bindPortableEdits, portableEditTransaction } from './portable-edits'
 import { FolderSources } from '../folder-sources'
 import { publishRetouchAsset } from '../retouch/store'
@@ -225,6 +227,13 @@ export class CatalogMutations {
           ])
             if (!supportsEditingSettings(settings as unknown as Record<string, unknown>))
               throw new Error('Invalid confirmed edit settings.')
+          if (history.settings.depthBlur)
+            saveDepthBase(
+              this.db,
+              history.photoId,
+              history.settings.depthBlur,
+              command.payload.depthBase,
+            )
           if (retouchAsset || history.settings.retouch?.length)
             publishRetouchAsset(
               this.db,
@@ -234,6 +243,12 @@ export class CatalogMutations {
             )
           const geometryChanged = !sameCropFraming(previous.settings.crop, history.settings.crop)
           const sourceChanged =
+            JSON.stringify(
+              activeDepth(previous.settings.depthBlur) && previous.settings.depthBlur,
+            ) !==
+              JSON.stringify(
+                activeDepth(history.settings.depthBlur) && history.settings.depthBlur,
+              ) ||
             spatialControlsKey(previous.settings) !== spatialControlsKey(history.settings) ||
             JSON.stringify(
               previous.settings.retouch

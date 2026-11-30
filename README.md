@@ -22,6 +22,9 @@ The **Versions** inspector saves [named per-photo checkpoints](docs/features/edi
 such as Natural and Stronger. Compare saved versions or frozen Current edits at
 the same 100% region with A/B switching or split, then restore either as one
 undoable edit. Checkpoints retain complete settings and local masks through restart.
+
+The Editor’s **Blur** panel generates a local depth map. Correct fine edges with the depth brush, choose a protected focus range, and adjust foreground and background blur independently. The managed Console shares the brush, inspections and undoable Apply. [Depth Blur](docs/features/depth-blur.md)
+
 Custom JPEG export includes [Output preview](docs/features/output-proof.md): an explicit,
 cancellable proof of the encoded JPEG at export dimensions, shared with Console.
 Console also supports [detail inspection](docs/features/detail-inspection.md): whole-photo
@@ -181,7 +184,7 @@ Device review offers mounted sources, photo selection and background progress. C
 
 ### Take edits to another device
 
-Each writable photo folder contains **Irodori.settings.sqlite**. This file holds that folder’s edit history, Undo/Redo position, named Versions, masks and Retouch assets. Close Irodori, take or copy the whole folder to the other device, then use **Open Folder** there. The drive can mount under a different path. Include any **.irodori** merge-result directories. The receiving device builds its own thumbnails and library index.
+Each writable photo folder contains **Irodori.settings.sqlite**. This file holds that folder’s edit history, Undo/Redo position, named Versions, masks, saved depth maps and Retouch assets. Close Irodori, take or copy the whole folder to the other device, then use **Open Folder** there. The drive can mount under a different path. Include any **.irodori** merge-result directories. The receiving device builds its own thumbnails and library index.
 
 Disconnected photos remain listed. Use **Locate Folder** after a mount-path change. Read-only folders support browsing and export. Import into a writable folder to continue editing. When saving fails, the last committed edit remains available. If another instance has saved a newer revision, reopen the folder to read its edits before continuing.
 

@@ -369,6 +369,7 @@ export class ExportJobs {
                   admission =
                     cropActive ||
                     detailActive ||
+                    source.processing.depthBlur ||
                     retouchActive ||
                     textureActive ||
                     resizeActive ||
@@ -385,7 +386,9 @@ export class ExportJobs {
                                   ? 'Retouch'
                                   : outputSharpeningActive
                                     ? 'Output sharpening'
-                                    : 'Resize',
+                                    : source.processing.depthBlur
+                                      ? 'Depth Blur'
+                                      : 'Resize',
                         )
                       : undefined
                 signal.throwIfAborted()
@@ -409,7 +412,9 @@ export class ExportJobs {
                   cropPolicy: manifest.pipeline.crop ? { ...manifest.pipeline.crop } : undefined,
                   cropAdmission: cropActive ? admission : undefined,
                   detailAdmission:
-                    detailActive || textureActive || retouchActive ? admission : undefined,
+                    detailActive || textureActive || retouchActive || source.processing.depthBlur
+                      ? admission
+                      : undefined,
                   resizeAdmission: resizeActive ? admission : undefined,
                   outputSharpeningAdmission: outputSharpeningActive ? admission : undefined,
                   outputSharpeningPolicy: manifest.pipeline.outputSharpening
@@ -562,7 +567,8 @@ export class ExportJobs {
   }
   private async requireImageAdmission(
     signal: AbortSignal,
-    stage: 'Crop' | 'Detail' | 'Resize' | 'Output sharpening' | 'Texture' | 'Retouch',
+    stage:
+      'Crop' | 'Detail' | 'Depth Blur' | 'Resize' | 'Output sharpening' | 'Texture' | 'Retouch',
   ) {
     if (!this.cropAdmission) throw new Error(`${stage} export resource admission is unavailable.`)
     return structuredClone(await this.cropAdmission(signal))

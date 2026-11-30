@@ -53,6 +53,7 @@ export interface CatalogOperations {
   'edits.commit': {
     input: {
       history: EditHistory
+      depthBase?: Uint8Array
       retouchAsset?: import('../retouch/store').RetouchAsset
       maskChunks?: import('../../shared/masks').MaskStrokeChunk[]
       maskBases?: import('../../shared/masks').MaskBaseContent[]

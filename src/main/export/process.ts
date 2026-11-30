@@ -36,7 +36,7 @@ export class ExportProcess {
       sourcePreparation: import('./types').ExportDiagnostics['sourcePreparation'] = 'managed'
     signal.throwIfAborted()
     const source = structuredClone(job.source)
-    if (source.hdr && !source.processing.metadata.mergeMaster) {
+    if (source.hdr && (!source.processing.metadata.mergeMaster || source.processing.depthBlur)) {
       const prepared = await prepareExportWorkingSource(job, signal, async (directory) => {
         const decoder = new PreviewProcess(this.previewWorkerPath)
         try {
@@ -51,6 +51,7 @@ export class ExportProcess {
                 job.outputSharpeningAdmission ??
                 job.resizeAdmission)
               : undefined,
+            depthAdmission: job.detailAdmission ?? job.cropAdmission ?? job.resizeAdmission,
             workingOnly: true,
           })
         } finally {

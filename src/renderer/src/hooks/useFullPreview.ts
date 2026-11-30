@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FullPreview, DisplayPreview } from '../../../shared/contracts'
+import type { DepthDraft } from '../../../shared/depth-blur'
 import type { DisplayTarget } from '../../../shared/hdr'
 import { cachedFrame, loadFrame, type FrameLease } from '../preview/frame-cache'
 import { useForegroundActivity } from './useForegroundActivity'
@@ -17,6 +18,7 @@ import {
 
 interface State {
   cropRevision?: number
+  depthKey?: string
   preview: DisplayPreview | null
   pixels: ImageBitmap | null
   placeholder: FullPreview | null
@@ -39,7 +41,11 @@ export function useFullPreview(
   ordinaryRaster = false,
   cropRevision?: number,
   originalSha256 = photoId,
+  depthDraft?: DepthDraft,
 ) {
+  const depthKey = depthDraft && `${depthDraft.draftId}/${depthDraft.generation}`
+  const latestDepth = useRef(depthDraft)
+  latestDepth.current = depthDraft
   const { begin } = useForegroundActivity(photoId, undefined, enabled)
   const latestRevision = useRef(0)
   const displayedLease = useRef<FrameLease | null>(null)
@@ -107,8 +113,8 @@ export function useFullPreview(
   }>({ id: '' })
   // Optional display authorization can change without restarting an admitted source job.
   const sourceCycle = useMemo(
-    () => ({ photoId, enabled, attempt, revision, mode, cropRevision }),
-    [photoId, enabled, attempt, revision, mode, cropRevision],
+    () => ({ photoId, enabled, attempt, revision, mode, cropRevision, depthKey }),
+    [photoId, enabled, attempt, revision, mode, cropRevision, depthKey],
   )
   const [admission, setAdmission] = useState<{
     cycle: typeof sourceCycle
@@ -188,8 +194,10 @@ export function useFullPreview(
           rendererReservation = hdrFirstSurfaceExistingOwners(
             admission.ordinaryRaster ? undefined : photoId,
           )
+        const depth = latestDepth.current
         let surfaceRequest: HdrFirstSurfaceRequest | undefined
         if (
+          !depth &&
           cropRevision === undefined &&
           !admission.ordinaryRaster &&
           !completedSource &&
@@ -210,8 +218,9 @@ export function useFullPreview(
         activeRequest.current = { photoId, requestId, firstSurface: surfaceRequest }
         // The existing state publication and bridge invocation follow in this same turn.
         setActiveRequestIdentity({ id: requestId, startedAt: performance.now() })
-        let preview: DisplayPreview | null =
-          cropRevision !== undefined
+        let preview: DisplayPreview | null = depth
+          ? await window.irodori.requestDepthBlurFrame(depth, requestId, mode, rendererReservation)
+          : cropRevision !== undefined
             ? await window.irodori.requestCropPreview(photoId, requestId, cropRevision)
             : await window.irodori.requestHdrPreview(
                 photoId,
@@ -222,14 +231,15 @@ export function useFullPreview(
                 rendererReservation,
               )
         if (cancelled) return
-        if (cropRevision === undefined && !preview && !regenerate)
+        if (!depth && cropRevision === undefined && !preview && !regenerate)
           preview = await window.irodori.requestCachedFullPreview(photoId, requestId)
         if (cancelled) return
-        if (cropRevision === undefined && !preview)
+        if (!depth && cropRevision === undefined && !preview)
           preview = await window.irodori.requestFullPreview(photoId, requestId, regenerate)
         if (cancelled) return
         if (
           !preview ||
+          (depth && preview.settingsRevision !== depth.expectedRevision) ||
           (preview.sourceSpace === 'uncropped') !== (cropRevision !== undefined) ||
           (cropRevision !== undefined && preview.settingsRevision !== cropRevision)
         )
@@ -242,6 +252,7 @@ export function useFullPreview(
           displayedLease.current = null
           setState((previous) => ({
             cropRevision,
+            depthKey,
             preview,
             pixels: null,
             placeholder: null,
@@ -257,9 +268,11 @@ export function useFullPreview(
         if (!frame) {
           // The placeholder and frame share the exact rendering revision.
           setState((previous) =>
-            previous.pixels && previous.cropRevision === cropRevision
+            previous.pixels &&
+            previous.cropRevision === cropRevision &&
+            previous.depthKey === depthKey
               ? previous
-              : { ...empty, cropRevision, placeholder: preview },
+              : { ...empty, cropRevision, depthKey, placeholder: preview },
           )
           frame = await loadFrame(preview, abort.signal)
         }
@@ -272,6 +285,7 @@ export function useFullPreview(
         const displayedBitmap = frame.bitmap
         setState((previous) => ({
           cropRevision,
+          depthKey,
           preview,
           pixels: displayedBitmap,
           placeholder: previous.placeholder === preview ? preview : null,
@@ -289,6 +303,7 @@ export function useFullPreview(
           setState((state) => ({
             ...state,
             cropRevision,
+            depthKey,
             preview: null,
             pixels: null,
             firstSurface: null,
@@ -324,6 +339,7 @@ export function useFullPreview(
     sourceCycle,
     isFirstSurfaceCurrent,
     cropRevision,
+    depthKey,
   ])
 
   const retry = useCallback(() => {
@@ -343,7 +359,7 @@ export function useFullPreview(
     [],
   )
   return {
-    ...(state.cropRevision === cropRevision ? state : empty),
+    ...(state.cropRevision === cropRevision && state.depthKey === depthKey ? state : empty),
     requestId: activeRequestIdentity.id,
     requestStartedAt: activeRequestIdentity.startedAt,
     admissionTimings: admission?.cycle === sourceCycle ? admission.timings : undefined,

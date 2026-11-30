@@ -71,6 +71,31 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi {
     toId: string,
   ): Promise<PhotoReference[]>
   getBrowseSection(query: import('./browse').BrowseQuery, key: string): Promise<PhotoReference[]>
+  openDepthBlur(
+    photoId: string,
+    revision: number,
+    draftId: string,
+  ): Promise<import('./depth-blur').DepthDraft>
+  editDepthBlur(
+    target: import('./depth-blur').DepthTarget,
+    action: import('./depth-blur').DepthAction,
+  ): Promise<import('./depth-blur').DepthReply>
+  getDepthBlurSurface(
+    target: import('./depth-blur').DepthTarget,
+    knownBase?: string,
+  ): Promise<import('./depth-blur').DepthSurfaceSnapshot>
+  requestDepthBlurOverlayPhoto(
+    target: import('./depth-blur').DepthTarget,
+    token: string,
+    reservation: import('./resource-policy').ManagedImageBytes,
+  ): Promise<FullPreview>
+  requestDepthBlurFrame(
+    target: import('./depth-blur').DepthTarget,
+    token: string,
+    rendition: 'sdr' | 'hdr',
+    reservation?: import('./resource-policy').ManagedImageBytes,
+  ): Promise<DisplayPreview>
+  releaseDepthBlur(photoId: string, draftId: string): Promise<void>
   getRetouchStatus(photoId: string, revision: number): Promise<import('./retouch').RetouchStatus>
   setRetouchEnabled(enabled: boolean): Promise<void>
   prepareRetouch(
@@ -611,6 +636,7 @@ export interface ReviewThumbnailRequest {
 }
 
 export interface LibraryEvent {
+  depthDraft?: { photoId: string; draft: import('./depth-blur').DepthDraft | null }
   editCheckpointsChanged?: { photoId: string }
   presetsChanged?: boolean
   editsChanged?: { photoId: string; revision: number }

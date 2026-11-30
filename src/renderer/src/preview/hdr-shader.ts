@@ -169,10 +169,15 @@ fn sampleCached(point:vec2f,before:bool)->vec4f {
   return vec4f(result,1.);
 }`
 
-function mipShader(declarations: string, dimensions: string, sample: string): string {
+function mipShader(
+  declarations: string,
+  dimensions: string,
+  sample: string,
+  format = 'rgba32float',
+): string {
   return `
 @group(0) @binding(0) var source: texture_2d<f32>;
-@group(0) @binding(1) var destination: texture_storage_2d<rgba32float,write>;
+@group(0) @binding(1) var destination: texture_storage_2d<${format},write>;
 ${declarations}@compute @workgroup_size(8,8) fn down(@builtin(global_invocation_id) p:vec3u) {
   if(any(p.xy>=textureDimensions(destination))) { return; }
   ${dimensions}; var sum=vec4f(0.);
@@ -185,11 +190,14 @@ ${declarations}@compute @workgroup_size(8,8) fn down(@builtin(global_invocation_
 }
 
 // Keep the ordinary program byte-for-byte stable; both programs share its ordered reduction.
-export const hdrMipShader = mipShader(
-  '',
-  'let size=vec2i(textureDimensions(source))',
-  'let v=textureLoad(source,min(vec2i(p.xy)*2+vec2i(x,y),size-1),0)',
-)
+export const colorMipShader = (format: 'rgba8unorm' | 'rgba32float') =>
+  mipShader(
+    '',
+    'let size=vec2i(textureDimensions(source))',
+    'let v=textureLoad(source,min(vec2i(p.xy)*2+vec2i(x,y),size-1),0)',
+    format,
+  )
+export const hdrMipShader = colorMipShader('rgba32float')
 
 /** Orient each full-resolution fetch before the first ordinary mip reduction. */
 export const hdrOrientedMipShader = mipShader(

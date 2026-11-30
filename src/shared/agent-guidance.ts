@@ -20,6 +20,7 @@ export const editingGuidanceTopics = [
   'mask-range',
   'mask-compound',
   'detail',
+  'depth-blur',
   'inspection',
   'export',
   'presets',
@@ -387,6 +388,31 @@ const guidance: Record<EditingGuidanceTopic, Omit<EditingGuidance, 'version' | '
           },
         },
         'Use an existing root ID and a fresh component ID; map actual geometry before applying.',
+      ),
+    ],
+  },
+  'depth-blur': {
+    purpose:
+      'Correct the estimated depth of a photograph and blur the foreground or background around a protected focus range.',
+    workflow: [
+      'Open the frozen active Editor photo. Use the returned draftId, generation, gridIdentity and native pixel dimensions. Map and Overlay use purple for Far (0) and yellow for Near (100).',
+      'Sample a subject or click to focus. Correct missed detail with Add, Subtract, Paint sampled depth or Restore. Strength is a percentage and size is the brush diameter in canonical photo pixels. Retry a stroke with its original UUID and identical points.',
+      'Inspect matching regions of Photo, Map and Overlay at native resolution. Use show to display the pass in the Editor. Apply accepts one photo edit. Cancel discards the draft.',
+    ],
+    relatedTools: [
+      'irodori_open_depth_blur',
+      'irodori_draw_depth_stroke',
+      'irodori_edit_depth_blur',
+      'irodori_inspect_depth_blur',
+    ],
+    limitations: [
+      'Depth is relative to one photo. The map can miss thin edges or reflections. Console image inspections are bounded SDR PNGs.',
+    ],
+    examples: [
+      example(
+        'irodori_open_depth_blur',
+        { photoId, expectedRevision: 3 },
+        'Start a pass on the active Editor photo.',
       ),
     ],
   },

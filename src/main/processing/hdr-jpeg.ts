@@ -1,3 +1,4 @@
+import { depthHdrFile } from '../depth-blur/hdr'
 import { createHash } from 'node:crypto'
 import { open, readFile, stat } from 'node:fs/promises'
 import { extname, join } from 'node:path'
@@ -164,7 +165,7 @@ export async function renderHdrJpeg(
   } finally {
     await file.close()
   }
-  const asset: HdrWorkingAsset = {
+  let asset: HdrWorkingAsset = {
     kind: 'hdr-working-v1',
     width,
     height,
@@ -184,6 +185,13 @@ export async function renderHdrJpeg(
       normalization: { referenceWhite: 1, sourceSaturation: null },
     },
   }
+  if (options.depthBlur)
+    asset = await depthHdrFile(
+      join(output, 'linear.f32'),
+      join(output, 'linear.f32'),
+      asset,
+      options,
+    )
   validateHdrSource(asset.source)
   return {
     width,

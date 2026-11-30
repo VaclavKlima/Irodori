@@ -38,7 +38,7 @@ export async function uploadHdrTexture(
 export function submitHdrSourceMips(
   device: GPUDevice,
   texture: GPUTexture,
-  identity: HdrSourceIdentity,
+  identity: Pick<HdrSourceIdentity, 'width' | 'height' | 'mipLevels'>,
   compiled: Pick<HdrPipelines, 'mipLayout' | 'mip'>,
 ): Promise<void> {
   const encoder = device.createCommandEncoder()
