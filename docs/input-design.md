@@ -115,6 +115,10 @@ Mouse panning retains pointer lock, capture fallback and interruption cleanup.
 Verify button ownership with `pan-drag` and native interaction with
 `middle-pan --foreground`, using the isolated test launcher.
 
+## Depth Blur focus range
+
+Tab to either grip on the depth bar. Left/Down and Right/Up move that boundary by one point. Home and End take it to its available limits. Shift+Left/Right moves both boundaries at the same width. Drag the upper Far tab, the lower Near tab or the outlined interval between them. The grips and numbers follow the gesture immediately. Releasing the pointer or arrow key updates the depth draft once. Escape cancels a drag or held key. Far and Near also accept numeric entry on Enter or blur.
+
 ## Depth Blur brush
 
 With a manual Depth Blur draft open, the Map and Overlay surfaces own primary-button drawing. The depth change follows the pointer with the selected size, feather and strength. Release queues one stroke and keeps its result visible while the next stroke can begin. Pointer cancellation discards the unfinished path. The middle button pans the complete overlay photograph. Tab to the map and use arrow keys to move one native grid pixel, or Shift+arrow to move ten. Space starts or finishes a stroke and activates the selected sampling or focus tool. Escape discards an unfinished keyboard stroke. Ctrl/Command+Z and Redo on the focused preview act on draft strokes. Fields and Console retain their editing shortcuts. Photo-wide history resumes after Apply or Cancel. [Depth Blur](features/depth-blur.md)

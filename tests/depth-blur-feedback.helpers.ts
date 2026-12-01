@@ -71,16 +71,15 @@ export function observeDepthRequests(app: ElectronApplication) {
     const originals = new Map<string, Handler>()
     const counts: Record<string, number> = {}
     const gates = new Map<string, { waiting: Promise<void>; release: () => void }>()
-    const passed = new Set<string>()
-    let armed = false
-    for (const channel of ['depth:edit', 'depth:surface', 'depth:overlay-photo']) {
+    let delayed: string[] = []
+    for (const channel of ['depth:edit', 'depth:surface', 'depth:overlay-photo', 'depth:frame']) {
       const original = handlers.get(channel)!
       originals.set(channel, original)
       ipcMain.removeHandler(channel)
       ipcMain.handle(channel, async (...args) => {
         const name = channel === 'depth:edit' ? (args[2] as { kind: string }).kind : channel
         counts[name] = (counts[name] ?? 0) + 1
-        if (armed && !passed.has(name) && (name === 'draw' || name === 'depth:surface')) {
+        if (delayed.includes(name)) {
           if (!gates.has(name)) {
             let release!: () => void
             const waiting = new Promise<void>((resolve) => {
@@ -94,23 +93,23 @@ export function observeDepthRequests(app: ElectronApplication) {
       })
     }
     const release = (name: string) => {
-      passed.add(name)
+      delayed = delayed.filter((channel) => channel !== name)
       gates.get(name)?.release()
       gates.delete(name)
     }
     return {
       counts: () => ({ ...counts }),
-      arm: () => {
-        armed = true
+      arm: (names = ['draw', 'depth:surface']) => {
+        delayed = names
       },
       held: (name: string) => gates.has(name),
       release,
       finish() {
-        armed = false
+        delayed = []
         for (const name of gates.keys()) release(name)
       },
       close() {
-        armed = false
+        delayed = []
         for (const name of gates.keys()) release(name)
         for (const [name, handler] of originals) {
           ipcMain.removeHandler(name)

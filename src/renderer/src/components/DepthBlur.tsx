@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import type { DepthController } from '../hooks/useDepthBlur'
 import { depthViews, type DepthControls, type DepthStroke } from '../../../shared/depth-blur'
 import { AdjustmentInput } from './AdjustmentInput'
+import { DepthFocusRange } from './DepthFocusRange'
 import styles from './DepthBlur.module.css'
 
 /** Keep a numeric gesture local until the shared input commits it. */
@@ -58,8 +59,8 @@ export function DepthBlur({
 }) {
   const { draft, busy, error, brush } = depth
   const locked = busy || draft?.owner === 'console'
-  const change = (patch: Partial<DepthControls>) => {
-    if (draft) void depth.act({ kind: 'controls', controls: { ...draft.controls, ...patch } })
+  const change = async (patch: Partial<DepthControls>) => {
+    if (draft) await depth.act({ kind: 'controls', controls: { ...draft.controls, ...patch } })
   }
   return (
     <section className={styles.panel} aria-label="Depth Blur">
@@ -91,20 +92,7 @@ export function DepthBlur({
               </button>
             ))}
           </div>
-          <div
-            className={styles.legend}
-            aria-label={`Protected depth ${draft.controls.far} to ${draft.controls.near}`}
-          >
-            <i style={{ left: draft.controls.far + '%' }} />
-            <i style={{ left: draft.controls.near + '%' }} />
-          </div>
-          <div className={styles.labels}>
-            <span>Far · 0</span>
-            <span>
-              In focus {draft.controls.far}–{draft.controls.near}
-            </span>
-            <span>Near · 100</span>
-          </div>
+          <DepthFocusRange key={draft.draftId} draft={draft} busy={busy} onCommit={change} />
           <button
             disabled={locked}
             aria-pressed={depth.tool === 'focus'}
@@ -112,20 +100,6 @@ export function DepthBlur({
           >
             Click to focus
           </button>
-          <DepthNumber
-            label="Focus range · far"
-            value={draft.controls.far}
-            max={Math.floor(draft.controls.near)}
-            disabled={locked}
-            change={(far) => change({ far })}
-          />
-          <DepthNumber
-            label="Focus range · near"
-            value={draft.controls.near}
-            min={Math.ceil(draft.controls.far)}
-            disabled={locked}
-            change={(near) => change({ near })}
-          />
           <DepthNumber
             label="Foreground blur"
             value={draft.controls.foreground}

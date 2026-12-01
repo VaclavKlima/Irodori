@@ -187,6 +187,7 @@ const definitions: Suite[] = [
     scopes: ['adjustments', 'ui', 'mcp'],
     exclusive: true,
   },
+  { file: 'depth-focus-range', group: 'electron', scopes: ['adjustments', 'ui'], exclusive: true },
   { file: 'automatic-selection-gpu', group: 'raw-gpu', scopes: ['adjustments'], exclusive: true },
   {
     file: 'object-selection-worker-gpu',

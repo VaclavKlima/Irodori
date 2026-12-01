@@ -6,8 +6,8 @@ interface Props {
   value: number
   min: number
   max: number
-  step: number
-  precision: number
+  step: number | 'any'
+  precision?: number
   unit?: string
   slider?: boolean
   disabled?: boolean
@@ -58,14 +58,14 @@ export function AdjustmentInput({
     const replaced = previousReset.current !== resetKey
     previousReset.current = resetKey
     if (!input.current || (editing.current && !replaced && !busy)) return
-    const formatted = value.toFixed(precision)
+    const formatted = formatValue(value, precision)
     if (input.current.value !== formatted) input.current.value = formatted
     input.current.removeAttribute('aria-invalid')
     editing.current = false
   }, [value, precision, resetKey, busy])
 
   function restoreNumber(element: HTMLInputElement) {
-    const formatted = value.toFixed(precision)
+    const formatted = formatValue(value, precision)
     if (element.value !== formatted) element.value = formatted
     element.removeAttribute('aria-invalid')
     editing.current = false
@@ -84,7 +84,7 @@ export function AdjustmentInput({
       return
     }
     editing.current = false
-    input.current.value = input.current.valueAsNumber.toFixed(precision)
+    input.current.value = formatValue(input.current.valueAsNumber, precision)
     onCommit()
   }
   return (
@@ -103,7 +103,7 @@ export function AdjustmentInput({
             min={min}
             max={max}
             step={step}
-            defaultValue={value.toFixed(precision)}
+            defaultValue={formatValue(value, precision)}
             disabled={disabled}
             readOnly={busy}
             onFocus={() => {
@@ -165,7 +165,7 @@ export function AdjustmentInput({
           value={value}
           disabled={disabled}
           aria-disabled={blocked}
-          aria-valuetext={`${value.toFixed(precision)}${unit ? ` ${unit}` : ''}`}
+          aria-valuetext={`${formatValue(value, precision)}${unit ? ` ${unit}` : ''}`}
           onChange={(event) => {
             if (blocked) event.currentTarget.value = String(value)
             else onChange(event.currentTarget.valueAsNumber)
@@ -211,4 +211,8 @@ export function AdjustmentInput({
       )}
     </div>
   )
+}
+
+function formatValue(value: number, precision?: number) {
+  return precision === undefined ? String(value) : value.toFixed(precision)
 }
