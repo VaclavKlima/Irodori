@@ -8,11 +8,10 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   writeFileSync,
 } from 'node:fs'
 import { arch, cpus, platform, release } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -150,27 +149,49 @@ manifest.toolchain = {
   cxx: run(process.env.CXX ?? 'c++', ['--version']),
   python: run(process.env.PYTHON ?? 'python3', ['--version']),
 }
-run(cargo, [
+const cargoManifest = join(root, 'native/irodori-cpu-render/Cargo.toml')
+const target = join(working, 'target')
+const cargoOutput = run(cargo, [
   'build',
   '--locked',
   '--offline',
   '--release',
+  '--message-format=json',
   '--manifest-path',
-  'native/irodori-cpu-render/Cargo.toml',
+  cargoManifest,
   '--target-dir',
-  join(working, 'target'),
+  target,
+  '--config',
+  `build.build-dir=${JSON.stringify(target)}`,
 ])
+const cargoMessages = cargoOutput
+  .split('\n')
+  .filter((line) => line.startsWith('{'))
+  .map((line) => JSON.parse(line))
+const cargoExecutable = join(target, 'release/irodori-cpu-render')
+const artifact = cargoMessages.find(
+  (message) =>
+    message.reason === 'compiler-artifact' &&
+    message.manifest_path === cargoManifest &&
+    message.executable === cargoExecutable,
+)
+const buildOutputs = cargoMessages.filter(
+  (message) =>
+    message.reason === 'build-script-executed' && message.package_id === artifact?.package_id,
+)
+const generated = buildOutputs[0]?.out_dir
+if (
+  !artifact ||
+  buildOutputs.length !== 1 ||
+  typeof generated !== 'string' ||
+  !isAbsolute(generated) ||
+  !existsSync(join(generated, 'capabilities.json'))
+)
+  throw new Error('Cargo did not report exactly one capability output for the native CPU renderer.')
 const executable = join(working, 'irodori-cpu-render')
-copyFileSync(join(working, 'target/release/irodori-cpu-render'), executable)
+copyFileSync(cargoExecutable, executable)
 chmodSync(executable, 0o755)
 manifest.executable = { path: executable, sha256: digest(executable) }
-const buildDirectories = readdirSync(join(working, 'target/release/build'), { withFileTypes: true })
-  .filter((entry) => entry.isDirectory() && entry.name.startsWith('irodori-cpu-render-'))
-  .map((entry) => join(working, 'target/release/build', entry.name, 'out'))
-  .filter((path) => existsSync(join(path, 'capabilities.json')))
-if (buildDirectories.length !== 1)
-  throw new Error('Expected exactly one fresh native CPU capability build output.')
-const generated = buildDirectories[0]
 for (const name of [
   'capabilities.json',
   'mask-arithmetic.json',
