@@ -13,6 +13,7 @@ import {
 import { arch, cpus, platform, release } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import maskReference from '../../native/irodori-cpu-render/mask-reference.json' with { type: 'json' }
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 if (
@@ -26,12 +27,6 @@ const directory = join(root, 'artifacts/native-cpu-render-build')
 mkdirSync(directory, { recursive: true })
 const working = mkdtempSync(join(directory, 'build-'))
 const digest = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
-const maskReference = {
-  electron: '44.3.0',
-  v8: '15.2.124.19-electron.0',
-  chromium: '152.0.7977.78',
-  llvmLibcRevision: '3ea89f4304312567e31a8eb45e0737577e65b676',
-}
 const matchesReference = (value) =>
   value &&
   Object.keys(value).length === 4 &&
@@ -69,6 +64,7 @@ const sources = [
   'native/irodori-cpu-render/src/main.rs',
   'native/irodori-cpu-render/src/mask.rs',
   'native/irodori-cpu-render/prepare-mask.py',
+  'native/irodori-cpu-render/mask-reference.json',
   'native/irodori-cpu-render/mask-bridge.cpp',
   'native/irodori-cpu-render/electron-atan2.h',
   'native/irodori-cpu-render/MASK-MATH.md',

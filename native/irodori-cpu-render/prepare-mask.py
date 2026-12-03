@@ -9,12 +9,7 @@ import re
 from pathlib import Path, PurePosixPath
 import sys
 
-REFERENCE = {
-    'electron': '44.3.0',
-    'v8': '15.2.124.19-electron.0',
-    'chromium': '152.0.7977.78',
-    'llvmLibcRevision': '3ea89f4304312567e31a8eb45e0737577e65b676',
-}
+REFERENCE = json.loads(Path(__file__).with_name('mask-reference.json').read_text())
 MASK_COMPILER_FLAGS = ['-U__ARM_FEATURE_FMA'] if sys.platform == 'darwin' else ['-mno-fma', '-mno-avx', '-mno-sse4.2']
 
 

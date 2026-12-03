@@ -1,9 +1,9 @@
 {
   "version": "electron-mask-llvm-sources-v1",
   "reference": {
-    "electron": "44.3.0",
-    "v8": "15.2.124.19-electron.0",
-    "chromium": "152.0.7977.78",
+    "electron": "44.12.1",
+    "v8": "15.2.124.45-electron.0",
+    "chromium": "152.0.7977.169",
     "llvmLibcRevision": "3ea89f4304312567e31a8eb45e0737577e65b676"
   },
   "scope": "Offline exact Chromium-pinned LLVM header closure for mask-only atan2. Ordinary CPU math remains separate.",
@@ -971,62 +971,62 @@
     {
       "path": "provenance/chromium-DEPS",
       "byteLength": 194497,
-      "sha256": "2557b5a638eb7f6d4efc81afee0e94e8ac811e70dfbca32d4214715c1fb3c4c9",
-      "url": "https://chromium.googlesource.com/chromium/src/+/152.0.7977.78/DEPS"
+      "sha256": "a4ff0cc771d64b1951767c7d54301d643cfb59df122b3e7e9904169547216704",
+      "url": "https://chromium.googlesource.com/chromium/src/+/152.0.7977.169/DEPS"
     },
     {
       "path": "provenance/chromium-LICENSE",
       "byteLength": 1536,
       "sha256": "368cca1106be99d39ecd32a38d8305585d802a475effb66380b91ffc9bcf709b",
-      "url": "https://chromium.googlesource.com/chromium/src/+/152.0.7977.78/LICENSE?format=TEXT"
+      "url": "https://chromium.googlesource.com/chromium/src/+/152.0.7977.169/LICENSE?format=TEXT"
     },
     {
       "path": "provenance/chromium-llvm-BUILD.gn",
       "byteLength": 525,
       "sha256": "6ecfdc0af325abc66d4e713a5415c8dd493659a797ee263eb81ad434ced6dc77",
-      "url": "https://chromium.googlesource.com/chromium/src/+/152.0.7977.78/third_party/llvm-libc/BUILD.gn"
+      "url": "https://chromium.googlesource.com/chromium/src/+/152.0.7977.169/third_party/llvm-libc/BUILD.gn"
     },
     {
       "path": "provenance/chromium-llvm-README.chromium",
       "byteLength": 338,
       "sha256": "6bd3f04269be302977d23f4e17b18e1b7156899ea580a0697ddd561fa7a48c59",
-      "url": "https://chromium.googlesource.com/chromium/src/+/152.0.7977.78/third_party/llvm-libc/README.chromium"
+      "url": "https://chromium.googlesource.com/chromium/src/+/152.0.7977.169/third_party/llvm-libc/README.chromium"
     },
     {
       "path": "provenance/electron-DEPS",
-      "byteLength": 8471,
-      "sha256": "4e085aab8814858a185f375dcff128be228e6d0a88e05a15ad79a75942a084d6",
-      "url": "https://github.com/electron/electron/blob/v44.3.0/DEPS"
+      "byteLength": 8442,
+      "sha256": "9491135883460ac885fb132093ea92c667ba47df1f3a2871c80cea1291e978d4",
+      "url": "https://github.com/electron/electron/blob/v44.12.1/DEPS"
     },
     {
       "path": "provenance/electron-LICENSE",
       "byteLength": 1096,
       "sha256": "5154e165bd6c2cc0cfbcd8916498c7abab0497923bafcd5cb07673fe8480087d",
-      "url": "https://raw.githubusercontent.com/electron/electron/v44.3.0/LICENSE"
+      "url": "https://raw.githubusercontent.com/electron/electron/v44.12.1/LICENSE"
     },
     {
       "path": "provenance/electron-primitives.json",
-      "byteLength": 3403,
-      "sha256": "c0d167f9cac5105ffb6da196ea461059db0bbec13a2e2b13f69e6647e836575f",
-      "url": "local:actual-electron-44.3.0-observation-sha256:e6b36684f229534a0a62a5e7f72a9f0ee200294c6921b74e4d7f6ed831a6acf5"
+      "byteLength": 3513,
+      "sha256": "e60aaf32ce4d798424ebf66308c005cb7c79340705823272a76088bda8aa7023",
+      "url": "local:actual-electron-44.12.1-observation-sha256:6b25ada292c504b6d5835432445a35b4a0b7e9311b3557af27e3e47814eab7f2"
     },
     {
       "path": "provenance/v8-DEPS",
-      "byteLength": 37147,
-      "sha256": "b588f2d248a7d4c6361c1d22a18dffc3320d832dbb8aef9ddc8e763723b6b712",
-      "url": "https://github.com/v8/v8/blob/15.2.124.19/DEPS"
+      "byteLength": 37150,
+      "sha256": "aa3c28696da6b8f45f8df9345c3214aa6f55f617cf6e11989243ab078d32f572",
+      "url": "https://github.com/v8/v8/blob/e51a6bf02e52f3dec9fee502db2594c0f5f51b37/DEPS"
     },
     {
       "path": "provenance/v8-LICENSE",
       "byteLength": 3093,
       "sha256": "6ab33af8774a0f396ee3aeeb761e3229057682d6f9fa7f572e390c2cb3a6e509",
-      "url": "https://raw.githubusercontent.com/v8/v8/15.2.124.19/LICENSE"
+      "url": "https://raw.githubusercontent.com/v8/v8/e51a6bf02e52f3dec9fee502db2594c0f5f51b37/LICENSE"
     },
     {
       "path": "provenance/v8-ieee754.cc",
       "byteLength": 11615,
       "sha256": "fdfa937d3e442fed6554322b3e423bb9e08bef570f25e60e8efc3a6646ce4820",
-      "url": "https://github.com/v8/v8/blob/15.2.124.19/src/base/ieee754.cc"
+      "url": "https://github.com/v8/v8/blob/e51a6bf02e52f3dec9fee502db2594c0f5f51b37/src/base/ieee754.cc"
     },
     {
       "path": "llvm-libc/src/__support/FPUtil/aarch64/nearest_integer.h",

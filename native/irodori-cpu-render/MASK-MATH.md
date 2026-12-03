@@ -5,8 +5,9 @@ unchanged output of `generate_math.py`, with its existing compiler flags. Mask
 mode is a separate translation unit selected only by `--mask-v1` in the same
 bounded Rust executable. `--capabilities` describes the embedded build identity.
 
-The mask arithmetic reference is Electron 44.3.0, Chromium 152.0.7977.78, and V8
-15.2.124.19-electron.0. Electron's exact DEPS pins Chromium; Chromium's exact
+The qualified runtime tuple is pinned in [`mask-reference.json`](mask-reference.json),
+independently of the upstream inventory and the helper's reported capability.
+Electron's exact DEPS pins Chromium; Chromium's exact
 `third_party/llvm-libc/README.chromium` pins LLVM libc revision
 `3ea89f4304312567e31a8eb45e0737577e65b676`. The exact V8 `base/ieee754.cc`
 delegates `atan2` to `LIBC_NAMESPACE::shared::atan2`. The local upstream inventory
