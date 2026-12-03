@@ -639,6 +639,7 @@ export function ImportDialog({
         </span>
         {sessionId && !terminal && (
           <Button
+            leadingIcon={FolderOpen}
             disabled={pending || importing}
             onClick={() =>
               void action(async () => {
@@ -646,7 +647,6 @@ export function ImportDialog({
               })
             }
           >
-            <FolderOpen size={15} />{' '}
             {review?.destination ? 'Change destination' : 'Choose destination'}
           </Button>
         )}
@@ -656,7 +656,7 @@ export function ImportDialog({
         {!terminal && (
           <Button
             variant="primary"
-            className={styles.primaryButton}
+            leadingIcon={Check}
             disabled={
               pending ||
               scanning ||
@@ -681,7 +681,7 @@ export function ImportDialog({
               })
             }
           >
-            <Check size={15} /> Import {review?.selected ?? 0} photos
+            Import {review?.selected ?? 0} photos
           </Button>
         )}
       </footer>

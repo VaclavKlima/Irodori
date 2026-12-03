@@ -10,7 +10,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { ElectronApplication } from '@playwright/test'
+import type { ElectronApplication, Locator } from '@playwright/test'
 import { expect, test } from './electron.fixture'
 import { PORTABLE_SETTINGS_FILE } from '../src/main/portable-folder'
 
@@ -18,6 +18,19 @@ async function pick(app: ElectronApplication, paths: string[]) {
   await app.evaluate(({ dialog }, filePaths) => {
     dialog.showOpenDialog = async () => ({ canceled: filePaths.length === 0, filePaths })
   }, paths)
+}
+
+async function expectCenteredIcon(button: Locator) {
+  const offset = await button.evaluate(async (element) => {
+    await document.fonts.ready
+    const icon = element.querySelector('svg')!
+    const label = document.createRange()
+    label.selectNodeContents(element)
+    label.setStartAfter(icon)
+    const centerY = (rect: DOMRect) => rect.y + rect.height / 2
+    return Math.abs(centerY(icon.getBoundingClientRect()) - centerY(label.getBoundingClientRect()))
+  })
+  expect(offset).toBeLessThanOrEqual(2)
 }
 
 test('opens in place, scopes both workspaces, reconnects a folder and removes only its membership', async ({
@@ -146,10 +159,14 @@ test('imports a card photo into a chosen folder while keeping the card file', as
   await pick(app, [card])
   await activateButton(page.getByRole('button', { name: 'Choose folder', exact: true }))
   const commit = page.getByRole('button', { name: 'Import 1 photos', exact: true })
+  const chooseDestination = page.getByRole('button', { name: 'Choose destination', exact: true })
   await expect(commit).toBeDisabled()
+  await expectCenteredIcon(chooseDestination)
+  await expectCenteredIcon(commit)
   await pick(app, [destination])
-  await activateButton(page.getByRole('button', { name: 'Choose destination', exact: true }))
+  await activateButton(chooseDestination)
   await expect(page.getByRole('dialog')).toContainText(destination)
+  await expectCenteredIcon(page.getByRole('button', { name: 'Change destination', exact: true }))
   await activateButton(commit)
   await expect
     .poll(() => page.evaluate(async () => (await window.irodori.listPhotos()).total))
