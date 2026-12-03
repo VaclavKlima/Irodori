@@ -78,7 +78,7 @@ test('copies in the background with usable browsing, compact progress, reload re
   await expect(page.getByTestId('task-details')).toContainText('forest-light.jpg')
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('task-progress')).toBeFocused()
-  await page.getByRole('button', { name: 'Add photos', exact: true }).click()
+  await page.getByTestId('task-progress').click()
   await expect(page.getByTestId('task-details')).toBeVisible()
   const before = await page.evaluate(async () =>
     (await window.irodori.listTasks()).find((task) => task.status === 'running')!,
@@ -206,7 +206,7 @@ test('asks before closing or quitting during import and cleans unfinished copies
       return result
     }, trigger)
     expect(options).toMatchObject({
-      buttons: ['Keep working', 'Cancel task and quit'],
+      buttons: ['Keep open', 'Cancel task and quit'],
       defaultId: 0,
       cancelId: 0,
     })

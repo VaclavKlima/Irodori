@@ -1319,6 +1319,8 @@ export function App() {
         {error || 'Restoring workspace…'}
       </div>
     )
+  const photoBrowserCovered =
+    importOpen || !!deleteTargets || !!mergeTargets || !!contextMenu || tasksOpen
   return (
     <div
       className={styles.app}
@@ -1446,15 +1448,11 @@ export function App() {
           folders={folders.folders}
           folderId={library.folderId}
           onFolderChange={changeFolder}
-          active={
-            workspace === 'editor' &&
-            !importOpen &&
-            !deleteTargets &&
-            !mergeTargets &&
-            !contextMenu &&
-            !tasksOpen
-          }
+          visible={workspace === 'editor'}
+          covered={photoBrowserCovered}
           summary={library.summary}
+          galleryWindow={library.galleryWindow}
+          onViewport={library.reportEditorViewport}
           focusId={editorFocusId}
           onFocus={setEditorFocusId}
           initialAnchor={recoveredState?.editorAnchor ?? null}
@@ -1833,7 +1831,7 @@ export function App() {
           onLocate={folders.locate}
           onRefreshFolders={() => void folders.refresh()}
           active={workspace === 'library'}
-          covered={importOpen || !!deleteTargets || !!mergeTargets || !!contextMenu || tasksOpen}
+          covered={photoBrowserCovered}
           initialState={recoveredState}
           onState={saveWorkspace}
           selected={selected}

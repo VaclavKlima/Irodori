@@ -143,6 +143,7 @@ export class CollectionController<T> {
     key: string,
     total: number,
     read: (offset: number, signal: AbortSignal) => Promise<CollectionRead<T>>,
+    initialRecords?: ReadonlyMap<number, T>,
   ) {
     this.read = read
     this.total = total
@@ -152,7 +153,7 @@ export class CollectionController<T> {
       this.key = key
       this.revisions.clear()
       this.accessed.clear()
-      this.publish({ records: new Map(), error: '' })
+      this.publish({ records: initialRecords ?? new Map(), error: '' })
     }
     this.schedule()
   }

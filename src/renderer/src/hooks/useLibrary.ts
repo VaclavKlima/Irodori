@@ -4,9 +4,17 @@ import type { WorkspaceSnapshot } from '../../../shared/workspace'
 import { isCollectionChanged } from '../../../shared/collections'
 import type { BrowseQuery } from '../../../shared/browse'
 import type { LibraryEvent, Photo, PhotoReference } from '../../../shared/contracts'
+import {
+  emptyGalleryWindow,
+  galleryKey,
+  prepareGalleryWindow,
+  type GalleryViewport,
+  type PreparedGalleryWindow,
+} from '../collections/gallery-window'
 
 interface LibraryState {
   summary: GallerySummary | null
+  galleryWindow: PreparedGalleryWindow
   storedTotal: number
   hiddenActiveCover: PhotoReference | null
   total: number
@@ -24,8 +32,9 @@ export interface SelectionModifiers {
 }
 
 export function useLibrary(onError: (error: string) => void, onActivePhotoChange?: () => void) {
-  const [state, setState] = useState<LibraryState>({
+  const [state, setState] = useState<LibraryState>(() => ({
     summary: null,
+    galleryWindow: emptyGalleryWindow(),
     storedTotal: 0,
     hiddenActiveCover: null,
     total: 0,
@@ -35,8 +44,12 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
     anchor: null,
     activeId: null,
     reveal: null,
-  })
+  }))
   const current = useRef(state)
+  const editorViewport = useRef<GalleryViewport | null>(null)
+  const reportEditorViewport = useCallback((view: GalleryViewport | null) => {
+    editorViewport.current = view
+  }, [])
   const scope = useRef<string | undefined>(undefined)
   const [folderId, setFolderId] = useState<string>()
   const request = useRef(0)
@@ -108,6 +121,15 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
                 !!scope.current)
                 ? await window.irodori.getGalleryChunk(0, summary)
                 : null
+            const galleryWindow =
+              previous.summary && galleryKey(previous.summary) === galleryKey(summary)
+                ? previous.galleryWindow
+                : await prepareGalleryWindow(
+                    window.irodori,
+                    summary,
+                    located ?? first,
+                    editorViewport.current,
+                  )
             if (ticket !== request.current || selectionTicket !== selectionRevision.current) {
               refreshDirty.current = true
               continue
@@ -119,6 +141,7 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
             const entry = located?.entries[located.index - located.offset]
             update({
               summary,
+              galleryWindow,
               total: summary.total,
               storedTotal: summary.storedTotal,
               hiddenActiveCover:
@@ -436,6 +459,7 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
 
   return {
     ...state,
+    reportEditorViewport,
     folderId,
     setFolder,
     refresh,

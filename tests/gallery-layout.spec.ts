@@ -1,6 +1,13 @@
 import { test, expect } from '@playwright/test'
 import { galleryLayout } from '../src/renderer/src/collections/gallery-layout'
+import {
+  prepareGalleryWindow,
+  preparedScrollTop,
+} from '../src/renderer/src/collections/gallery-window'
 import { captureAnchor, collectionWindow } from '../src/renderer/src/collections/layout'
+import { CollectionChangedError } from '../src/shared/collections'
+import type { GalleryChunk, GallerySummary } from '../src/shared/stacks'
+import type { Photo } from '../src/shared/contracts'
 
 test('unloaded groups reserve uniform rows across chunk boundaries without headers or extra spacing', () => {
   const layout = galleryLayout(300, [{ stackId: 'a', start: 59, count: 5 }], 204)
@@ -91,4 +98,69 @@ test('adjacent expanded and collapsed groups retain exact membership at boundari
   expect(empty.height).toBe(0)
   expect(empty.indices(0, 400)).toEqual([])
   expect(empty.move(0, 'End', 400)).toBe(0)
+})
+
+test('a revision handoff covers both sides of a deep chunk boundary and honors newer scrolling', async () => {
+  const summary: GallerySummary = {
+    folderId: 'photos',
+    total: 3195,
+    storedTotal: 3195,
+    catalogRevision: 4,
+    revision: 1,
+    groups: [],
+    hiddenSelectedIds: [],
+  }
+  const chunk = (offset: number): GalleryChunk => ({
+    ...summary,
+    offset,
+    entries: Array.from({ length: 60 }, (_, i) => ({
+      photo: { id: `row-${offset + i}` } as Photo,
+    })),
+  })
+  const view = {
+    folderId: 'photos',
+    anchor: { id: 'row-119', index: 114, inset: 9 },
+    top: 114 * 58 + 9,
+    height: 600,
+    scrollRevision: 3,
+  }
+  const reads: number[] = []
+  const api = {
+    locateGalleryPhoto: async (id: string) => {
+      expect(id).toBe('row-119')
+      const location = chunk(60)
+      return { ...location, index: 119, photo: location.entries[59].photo }
+    },
+    getGalleryChunk: async (offset: number) => {
+      reads.push(offset)
+      return chunk(offset)
+    },
+  }
+  const prepared = await prepareGalleryWindow(api, summary, chunk(0), view)
+  expect(reads).toEqual([120])
+  const top = 119 * 58 + 9
+  expect(preparedScrollTop(prepared, 3, 600)).toBe(top)
+  expect(preparedScrollTop(prepared, 4, 600)).toBeUndefined()
+  expect(preparedScrollTop(prepared, 3, 450)).toBeUndefined()
+  const indices = galleryLayout(summary.total, [], 224).indices(top, view.height)
+  for (const index of indices)
+    expect(prepared.controller.getSnapshot().records.get(index)?.photo.id).toBe(`row-${index}`)
+
+  const otherFolder = await prepareGalleryWindow(api, { ...summary, folderId: 'other' }, null, view)
+  expect(otherFolder.restore).toBeUndefined()
+  expect(otherFolder.controller.getSnapshot().records.size).toBe(0)
+  expect(reads).toEqual([120])
+  await expect(
+    prepareGalleryWindow(
+      {
+        ...api,
+        getGalleryChunk: async () => {
+          throw new CollectionChangedError()
+        },
+      },
+      summary,
+      chunk(0),
+      view,
+    ),
+  ).rejects.toThrow('The collection changed')
 })

@@ -36,7 +36,11 @@ export async function browseSources(dates: (string | null)[], prefix = 'browse-p
 
 export async function seedLargeBrowser(app: ElectronApplication, page: Page, count: number) {
   const paths = await browseSources(Array<string>(count).fill('2026:10:04 12:30:00'))
-  await importPhotos(app, page, paths, false)
+  // This is fixture setup, not an import benchmark: publishing hundreds of portable
+  // records can outlast the small-import deadline before the first browsing assertion.
+  const completionTimeout = Math.max(30_000, count * 500)
+  test.setTimeout(test.info().timeout + completionTimeout - 30_000)
+  await importPhotos(app, page, paths, false, 'pointer', completionTimeout)
   return paths
 }
 

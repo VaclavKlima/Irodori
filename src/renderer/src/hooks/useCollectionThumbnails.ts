@@ -27,8 +27,11 @@ export function useCollectionThumbnails<T>(
           if (source) demands.push({ url: source, priority, pinned })
         }
       }
-    const key = owner.current
-    thumbnailCache.update(key, demands)
-    return () => thumbnailCache.remove(key)
+    thumbnailCache.update(owner.current, demands)
   }, [records, window])
+  // Replace demand atomically on updates. Removing it in between cancels still-visible decodes.
+  useEffect(() => {
+    const key = owner.current
+    return () => thumbnailCache.remove(key)
+  }, [])
 }

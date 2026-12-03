@@ -1,6 +1,13 @@
 import { FolderSelect } from './FolderSelect'
 import { sourceStatusLabel } from './photo-source-status'
 import { galleryLayout } from '../collections/gallery-layout'
+import {
+  anchoredGalleryTop,
+  galleryKey,
+  preparedScrollTop,
+  type GalleryViewport,
+  type PreparedGalleryWindow,
+} from '../collections/gallery-window'
 import { ChevronRight, ChevronDown } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { GalleryEntry, GallerySummary, StackSummary } from '../../../shared/stacks'
@@ -8,7 +15,7 @@ import type { FolderLocation, Photo, PhotoReference } from '../../../shared/cont
 import type { CollectionAnchor } from '../../../shared/collections'
 import { isCollectionChanged } from '../../../shared/collections'
 import type { SelectionModifiers } from '../hooks/useLibrary'
-import { useCollection } from '../hooks/useCollection'
+import { useCollectionSnapshot } from '../hooks/useCollection'
 import { useCollectionThumbnails } from '../hooks/useCollectionThumbnails'
 import { currentCollectionPolicy } from '../collections/controller'
 import { captureAnchor, collectionWindow, locateAnchor, revealNearest } from '../collections/layout'
@@ -19,11 +26,14 @@ import styles from './Photos.module.css'
 const PHOTOS_SCROLL_INSET = 4
 
 interface LibraryProps {
-  active: boolean
+  visible: boolean
+  covered: boolean
   folderId?: string
   folders: FolderLocation[]
   onFolderChange: (id?: string) => void
   summary: GallerySummary | null
+  galleryWindow: PreparedGalleryWindow
+  onViewport: (view: GalleryViewport | null) => void
   hiddenActiveCover: PhotoReference | null
   selectedIds: Map<string, PhotoReference>
   activeId: string | null
@@ -41,11 +51,14 @@ interface LibraryProps {
 }
 
 export function Library({
-  active,
+  visible,
+  covered,
   folderId,
   folders,
   onFolderChange,
   summary,
+  galleryWindow,
+  onViewport,
   hiddenActiveCover,
   selectedIds,
   activeId,
@@ -61,14 +74,27 @@ export function Library({
   onRefresh,
   onExpand,
 }: LibraryProps) {
+  const interactive = visible && !covered
   const viewport = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ width: 216, height: 500 })
-  const [scrollTop, setScrollTop] = useState(0)
+  const key = summary ? galleryKey(summary) : ''
+  const [scroll, setScroll] = useState({ top: 0, revision: 0, key: '' })
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null)
   const [direction, setDirection] = useState<-1 | 1>(1)
   const [revealError, setRevealError] = useState('')
   const [revealRetry, setRevealRetry] = useState(0)
   const scrollRevision = useRef(0)
+  const setScrollTop = useCallback(
+    (top: number) => {
+      const revision = scrollRevision.current
+      setScroll((previous) =>
+        top === previous.top && revision === previous.revision && key === previous.key
+          ? previous
+          : { top, revision, key },
+      )
+    },
+    [key],
+  )
   const navigation = useRef(0)
   const revealedRequest = useRef<number | null>(null)
   const controlFocus = useRef<{
@@ -79,14 +105,20 @@ export function Library({
   } | null>(null)
   const savedAnchor = useRef(initialAnchor)
   const restored = useRef(false)
-  const restoredLayout = useRef<string | null>(null)
+  const restoredLayout = useRef<{ key: string; width: number; height: number } | null>(null)
   const restoring = useRef(false)
-  const collection = useCollection<GalleryEntry>((error) => {
-    if (!isCollectionChanged(error)) return false
-    void onRefresh()
-    return true
-  })
-  const { controller, records, error, loading } = collection
+  const { controller, records, error, loading } = useCollectionSnapshot(
+    galleryWindow.controller,
+    (error) => {
+      if (!isCollectionChanged(error)) return false
+      void onRefresh()
+      return true
+    },
+  )
+  const scrollTop =
+    (key !== scroll.key
+      ? preparedScrollTop(galleryWindow, scroll.revision, size.height)
+      : undefined) ?? scroll.top
   const rowHeight = 56
   const layout = useMemo(
     () => galleryLayout(summary?.total ?? 0, summary?.groups ?? [], Math.max(0, size.width - 14)),
@@ -99,31 +131,16 @@ export function Library({
         scrollTop,
         size.height,
         direction,
-        currentCollectionPolicy().lookahead,
-        focusedIndex === null ? [] : [focusedIndex],
-        active,
+        interactive ? currentCollectionPolicy().lookahead : 0,
+        interactive && focusedIndex !== null ? [focusedIndex] : [],
+        visible,
       ),
-    [layout, scrollTop, size.height, focusedIndex, active, direction],
+    [layout, scrollTop, size.height, focusedIndex, interactive, visible, direction],
   )
-  const latest = useRef({ layout, records, scrollTop, summary, active, focusId })
+  const latest = useRef({ scrollTop, summary, interactive, focusId })
   useLayoutEffect(() => {
-    latest.current = { layout, records, scrollTop, summary, active, focusId }
+    latest.current = { scrollTop, summary, interactive, focusId }
   })
-  const capture = useCallback(() => {
-    const view = latest.current
-    if (restoring.current) return
-    const anchor = captureAnchor(
-      view.layout,
-      viewport.current?.scrollTop ?? view.scrollTop,
-      view.records,
-      (entry) => entry.photo.id,
-      (entry) => entry.cover?.id,
-    )
-    if (anchor) {
-      savedAnchor.current = anchor
-      onAnchor(anchor)
-    }
-  }, [onAnchor])
   useEffect(() => {
     const element = viewport.current
     if (!element) return
@@ -134,47 +151,42 @@ export function Library({
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!summary) return
     let live = true
     const ticket = scrollRevision.current
     const anchor = savedAnchor.current
     restoring.current = true
-    const focused = document.activeElement
-    if (
-      focused instanceof HTMLElement &&
-      viewport.current?.contains(focused) &&
-      focused !== viewport.current
-    ) {
-      const photoId = focused.closest<HTMLElement>('[data-photo-id]')?.dataset.photoId
-      const groupId = focused.closest<HTMLElement>('[data-group-id]')?.dataset.groupId
-      if (photoId || groupId)
-        controlFocus.current = {
-          photoId,
-          groupId,
-          control: focused.dataset.groupControl === 'toggle' ? 'toggle' : 'photo',
-          element: focused,
-        }
-    }
     const followTop = restored.current && latest.current.scrollTop <= 1 && !latest.current.focusId
-    const read = async (offset: number) => ({
-      records: (await globalThis.window.irodori.getGalleryChunk(offset, summary)).entries,
-    })
-    controller.configure(
-      `${summary.folderId ?? ''}:${summary.catalogRevision}:${summary.revision}`,
-      summary.total,
-      read,
-    )
-    const layoutKey = `${summary.folderId ?? ''}:${summary.catalogRevision}:${summary.revision}:${rowHeight}:${size.width}:${size.height}`
-    const unchanged = restoredLayout.current === layoutKey
-    restoredLayout.current = layoutKey
+    const previous = restoredLayout.current
+    const newRevision = previous?.key !== key
+    if (newRevision) navigation.current++
+    const unchanged =
+      !newRevision && previous.width === size.width && previous.height === size.height
+    restoredLayout.current = { key, ...size }
     if (unchanged || (reveal && revealedRequest.current !== reveal.request)) {
       restoring.current = false
       restored.current = true
       return
     }
+    if (newRevision && galleryWindow.restore) {
+      // Apply the matching geometry and anchor before paint, unless the user scrolled since.
+      const top = preparedScrollTop(galleryWindow, ticket, size.height)
+      if (top !== undefined && viewport.current) {
+        viewport.current.scrollTop = top
+        latest.current.scrollTop = top
+        setScrollTop(top)
+      }
+      restoring.current = false
+      restored.current = true
+      return
+    }
+    if (!anchor || followTop) {
+      restoring.current = false
+      restored.current = true
+      return
+    }
     const restore = async () => {
-      if (!anchor || followTop) return
       const index = await locateAnchor(
         anchor,
         async (id) =>
@@ -182,9 +194,7 @@ export function Library({
         summary.total,
       )
       if (!live || ticket !== scrollRevision.current || !viewport.current) return
-      // Older checkpoints may have an inset from the taller grouped tiles.
-      const inset = Math.max(0, Math.min(rowHeight - 1, anchor.inset))
-      const top = Math.max(0, Math.min(layout.top(index) + inset, layout.height - size.height))
+      const top = anchoredGalleryTop(layout, index, anchor.inset, size.height)
       restoring.current = true
       viewport.current.scrollTop = top
       latest.current.scrollTop = top
@@ -202,25 +212,62 @@ export function Library({
     return () => {
       live = false
     }
-  }, [controller, summary, layout, size.width, size.height, rowHeight, onRefresh, reveal])
+  }, [summary, key, galleryWindow, layout, size, onRefresh, reveal, setScrollTop])
   useEffect(() => {
     controller.setWindow(window)
   }, [controller, window])
   useCollectionThumbnails(records, window, (entry) => entry.photo.thumbnailUrl)
   useLayoutEffect(() => {
-    if (active && records.size) capture()
-  }, [active, records, capture])
-  useLayoutEffect(() => {
-    if (active && viewport.current) viewport.current.scrollTop = latest.current.scrollTop
-  }, [active])
-  useLayoutEffect(() => {
-    const recovery = controlFocus.current
-    if (!recovery || !viewport.current || !active || !records.size) return
-    if (document.activeElement === recovery.element) {
-      controlFocus.current = null
+    if (!visible || !summary) {
+      onViewport(null)
       return
     }
-    if (document.activeElement !== document.body && document.activeElement !== viewport.current) {
+    // Keep the last measured viewport until restoration finishes. An overlay owns input,
+    // not the rows that are still on screen when the next import publication arrives.
+    if (restoring.current) return
+    const top = viewport.current?.scrollTop ?? scrollTop
+    const anchor = captureAnchor(
+      layout,
+      top,
+      records,
+      (entry) => entry.photo.id,
+      (entry) => entry.cover?.id,
+    )
+    if (anchor) {
+      savedAnchor.current = anchor
+      onAnchor(anchor)
+    }
+    onViewport({
+      folderId: summary.folderId,
+      top,
+      height: size.height,
+      scrollRevision: scrollRevision.current,
+      anchor: top <= 1 && !focusId ? null : anchor,
+    })
+  }, [
+    visible,
+    summary,
+    records,
+    scrollTop,
+    scroll.revision,
+    size.height,
+    focusId,
+    layout,
+    onAnchor,
+    onViewport,
+  ])
+  useLayoutEffect(() => () => onViewport(null), [onViewport])
+  useLayoutEffect(() => {
+    if (visible && viewport.current) viewport.current.scrollTop = latest.current.scrollTop
+  }, [visible])
+  useLayoutEffect(() => {
+    const recovery = controlFocus.current
+    if (!recovery || !viewport.current || !interactive || !records.size) return
+    if (document.activeElement === recovery.element) return
+    if (
+      recovery.element.isConnected ||
+      (document.activeElement !== document.body && document.activeElement !== viewport.current)
+    ) {
       controlFocus.current = null
       return
     }
@@ -234,12 +281,11 @@ export function Library({
           )
     if (target) {
       target.focus({ preventScroll: true })
-      controlFocus.current = null
     }
-  }, [records, active])
+  }, [records, interactive])
 
   useEffect(() => {
-    if (!active || !summary || !focusId) return
+    if (!interactive || !summary || !focusId) return
     let live = true
     void globalThis.window.irodori.locateGalleryPhoto(focusId, 0, summary).then(
       (location) => {
@@ -252,9 +298,9 @@ export function Library({
     return () => {
       live = false
     }
-  }, [active, focusId, summary, onRefresh])
+  }, [interactive, focusId, summary, onRefresh])
   useEffect(() => {
-    if (!active || !reveal || !summary || revealedRequest.current === reveal.request) return
+    if (!interactive || !reveal || !summary || revealedRequest.current === reveal.request) return
     const ticket = ++navigation.current
     let live = true
     const isCurrent = () => {
@@ -262,7 +308,7 @@ export function Library({
       return (
         live &&
         ticket === navigation.current &&
-        current.active &&
+        current.interactive &&
         current.summary?.catalogRevision === summary.catalogRevision &&
         current.summary.revision === summary.revision &&
         current.summary.folderId === summary.folderId
@@ -294,14 +340,24 @@ export function Library({
     return () => {
       live = false
     }
-  }, [active, reveal, summary, controller, layout, rowHeight, onRefresh, revealRetry])
+  }, [
+    interactive,
+    reveal,
+    summary,
+    controller,
+    layout,
+    rowHeight,
+    onRefresh,
+    revealRetry,
+    setScrollTop,
+  ])
   async function navigateIndex(index: number, modifiers: SelectionModifiers) {
     if (!summary?.total || !viewport.current) return
     const ticket = ++navigation.current
     index = Math.max(0, Math.min(summary.total - 1, index))
     try {
       const entry = await controller.get(index)
-      if (!entry || ticket !== navigation.current || !latest.current.active) return
+      if (!entry || ticket !== navigation.current || !latest.current.interactive) return
       setFocusedIndex(index)
       onFocus(entry.photo.id)
       if (!modifiers.toggle || modifiers.shift) onSelect(entry.photo, modifiers)
@@ -477,23 +533,32 @@ export function Library({
             : undefined
         }
         data-row-height={rowHeight}
-        data-gallery-revision={
-          summary
-            ? `${summary.folderId ?? ''}:${summary.catalogRevision}:${summary.revision}`
-            : undefined
-        }
+        data-gallery-revision={key || undefined}
         data-columns={1}
         data-cache-photos={records.size}
+        onFocusCapture={(event) => {
+          const element = event.target as HTMLElement
+          const photoId = element.closest<HTMLElement>('[data-photo-id]')?.dataset.photoId
+          const groupId = element.closest<HTMLElement>('[data-group-id]')?.dataset.groupId
+          controlFocus.current =
+            photoId || groupId
+              ? {
+                  photoId,
+                  groupId,
+                  control: element.dataset.groupControl === 'toggle' ? 'toggle' : 'photo',
+                  element,
+                }
+              : null
+        }}
         onScroll={(event) => {
           const top = event.currentTarget.scrollTop
-          if (!active) return
+          if (!visible) return
           if (top !== latest.current.scrollTop) {
             setDirection(top < latest.current.scrollTop ? -1 : 1)
             if (!restoring.current) scrollRevision.current++
           }
           latest.current.scrollTop = top
           setScrollTop(top)
-          capture()
         }}
         onKeyDown={(event) => {
           if (event.altKey || (event.target as HTMLElement).closest('[data-group-control]')) return

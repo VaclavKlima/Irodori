@@ -2,6 +2,184 @@ import { test, expect } from './electron.fixture'
 import { seedLargeBrowser } from './all-photos.helpers'
 import { revealEditorPhoto, scrollCollection } from './collection-ui.helpers'
 import { mockImportReview } from './import-review-ui.helpers'
+import { choose, importPhotos, stepImportCopies } from './import.helpers'
+
+test('Editor keeps visible photographs mounted through selection and import publication', async ({
+  irodori: { app, page },
+}) => {
+  await importPhotos(app, page, undefined, false)
+  const scroll = page.getByTestId('editor-photo-scroll')
+  const thumbnails = scroll.locator('[data-photo-id] img')
+  await expect(thumbnails).toHaveCount(2)
+  const originalImages = await thumbnails.elementHandles()
+  for (const filename of ['mountain-ridge.jpg', 'alpine-lake.jpg', 'mountain-ridge.jpg']) {
+    await scroll.getByRole('button', { name: `Select ${filename}`, exact: true }).click()
+    await expect(page.getByTestId('preview-filename')).toHaveText(filename)
+  }
+  const stillMounted = () =>
+    Promise.all(originalImages.map((image) => image.evaluate((img) => img.isConnected)))
+  expect(await stillMounted()).toEqual([true, true])
+
+  await importPhotos(app, page, ['tests/fixtures/photos/forest-light.jpg'], false)
+  await expect(thumbnails).toHaveCount(3)
+  await expect(page.getByTestId('preview-filename')).toHaveText('mountain-ridge.jpg')
+  await expect(page.getByTestId('selection-count')).toHaveText('1 selected')
+  expect(await stillMounted()).toEqual([true, true])
+})
+
+test('clicking between Editor photos does not restart a still-visible thumbnail decode', async ({
+  irodori: { app, page },
+}) => {
+  const held = await page.evaluateHandle(() => {
+    const images: HTMLImageElement[] = []
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const decode = HTMLImageElement.prototype.decode
+    HTMLImageElement.prototype.decode = async function () {
+      if (this.src.startsWith('irodori-photo://library/') && this.src.endsWith('/thumb')) {
+        images.push(this)
+        await gate
+      }
+      return decode.call(this)
+    }
+    return {
+      images,
+      finish: () => {
+        HTMLImageElement.prototype.decode = decode
+        release()
+      },
+    }
+  })
+  try {
+    await importPhotos(app, page, undefined, false)
+    const [first, second] = (await page.evaluate(() => window.irodori.listPhotos())).photos
+    await expect
+      .poll(() =>
+        held.evaluate((s, url) => s.images.some((img) => img.src === url), first.thumbnailUrl),
+      )
+      .toBe(true)
+    const decoding = await held.evaluateHandle(
+      (s, url) => s.images.find((img) => img.src === url)!,
+      first.thumbnailUrl,
+    )
+    for (const photo of [first, second]) {
+      await page.getByTestId(`photo-card-${photo.id}`).click()
+      await expect(page.getByTestId('preview-filename')).toHaveText(photo.filename)
+      expect(await decoding.evaluate((img) => img.getAttribute('src'))).toBe(first.thumbnailUrl)
+    }
+  } finally {
+    await held.evaluate((s) => s.finish())
+  }
+  await expect(page.getByTestId('editor-photo-scroll').locator('[data-photo-id] img')).toHaveCount(
+    2,
+  )
+})
+
+test('every import publication keeps the visible Photos rows painted with Background tasks closed or open', async ({
+  irodori: { app, page },
+}) => {
+  await seedLargeBrowser(app, page, 75)
+  const [active, anchor] = await page.evaluate(async () => {
+    const { photos } = await window.irodori.listPhotos()
+    return [photos[0], photos[57]]
+  })
+  await (await revealEditorPhoto(page, active.id)).click()
+  const row = await revealEditorPhoto(page, anchor.id)
+  const paths = [
+    'alpine-lake',
+    'forest-light',
+    'mountain-ridge',
+    'quiet-valley',
+    'coastal-dunes',
+  ].map((name) => `tests/fixtures/photos/${name}.jpg`)
+  await page.getByRole('button', { name: 'Import photos', exact: true }).click()
+  await choose(app, page, paths)
+  await expect(page.getByTestId('import-status')).toContainText('Ready to import')
+  const copies = await stepImportCopies(app, paths)
+  try {
+    await page.getByRole('button', { name: 'Import 5 photos', exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const scroll = page.getByTestId('editor-photo-scroll')
+    await expect(scroll.getByRole('status', { name: /Loading (photo|thumbnail)/ })).toHaveCount(0)
+    const clip = (await row.locator('img').boundingBox())!
+    const before = await page.screenshot({ clip })
+    const watch = await scroll.evaluateHandle((el) => {
+      const bounds = el.getBoundingClientRect()
+      const visible = Array.from(el.querySelectorAll('[data-photo-id] img'))
+        .filter((img) => {
+          const box = img.getBoundingClientRect()
+          return box.bottom > bounds.top && box.top < bounds.bottom
+        })
+        .map((img) => ({
+          img,
+          top: img.getBoundingClientRect().top,
+          label: img.closest('button')?.ariaLabel,
+        }))
+      let fault = ''
+      const inspect = () => {
+        if (fault) return
+        for (const { img, top, label } of visible) {
+          const current = img.getBoundingClientRect().top
+          if (!img.isConnected || Math.abs(current - top) > 1) {
+            fault = `${label}: ${img.isConnected ? `moved from ${top} to ${current}` : 'detached'} at ${el.dataset.galleryRevision}, scroll ${el.scrollTop}, ${el.querySelectorAll('[aria-label="Loading photo"]').length} placeholders`
+            return
+          }
+        }
+      }
+      const observer = new MutationObserver(inspect)
+      observer.observe(el, { subtree: true, childList: true, attributes: true })
+      return {
+        count: visible.length,
+        fault: () => {
+          inspect()
+          return fault
+        },
+        stop: () => observer.disconnect(),
+      }
+    })
+    try {
+      expect(await watch.evaluate((s) => s.count)).toBeGreaterThan(2)
+      for (let added = 1; added <= paths.length; added++) {
+        if (added === 3) {
+          const progress = page.getByTestId('task-progress')
+          const overflow = await progress.evaluate(
+            (el) =>
+              el.getBoundingClientRect().bottom -
+              el.closest('footer')!.getBoundingClientRect().bottom,
+          )
+          expect(
+            overflow,
+            'Focusing task progress must not scroll the workspace',
+          ).toBeLessThanOrEqual(0)
+          await progress.click()
+        }
+        if (added === 5) await page.getByRole('button', { name: 'Close task details' }).click()
+        await expect.poll(() => copies.evaluate((s) => s.waiting())).toBeGreaterThan(0)
+        await copies.evaluate((s) => s.next())
+        await expect(page.getByLabel(`${75 + added} photographs`, { exact: true })).toBeVisible()
+        expect(await watch.evaluate((s) => s.fault())).toBe('')
+        expect(
+          (await page.screenshot({ clip })).equals(before),
+          `Thumbnail pixels after addition ${added}`,
+        ).toBe(true)
+        if (added === 3 || added === 4) {
+          await expect(page.getByTestId('task-details')).toContainText(
+            `${added} / 5 photos imported`,
+          )
+          await expect(page.getByRole('button', { name: 'Close task details' })).toBeFocused()
+        }
+      }
+      await expect(page.getByTestId('preview-filename')).toHaveText(active.filename)
+      await expect(page.getByTestId('selection-count')).toHaveText('1 selected')
+    } finally {
+      await watch.evaluate((s) => s.stop())
+    }
+  } finally {
+    await copies.evaluate((s) => s.restore())
+  }
+})
 
 test('Editor scrolls across unloaded rows, keeps selection and preview, and keyboard focus stays independent', async ({
   irodori,

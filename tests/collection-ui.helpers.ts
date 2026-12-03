@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test'
 import { expect } from '@playwright/test'
 import { galleryLayout } from '../src/renderer/src/collections/gallery-layout'
+import { galleryKey } from '../src/renderer/src/collections/gallery-window'
 
 export async function scrollCollection(viewport: Locator, index: number) {
   await viewport.evaluate((element, index) => {
@@ -11,13 +12,18 @@ export async function scrollCollection(viewport: Locator, index: number) {
   }, index)
 }
 export async function revealEditorPhoto(page: Page, id: string) {
-  const location = await page.evaluate((id) => window.irodori.locateGalleryPhoto(id), id)
+  const folderId = await page
+    .getByTestId('photo-library')
+    .getByRole('combobox', { name: 'Photo folder' })
+    .inputValue()
+  const location = await page.evaluate(
+    ({ id, folderId }) =>
+      window.irodori.locateGalleryPhoto(id, 0, undefined, folderId || undefined),
+    { id, folderId },
+  )
   expect(location).not.toBeNull()
   const viewport = page.getByTestId('editor-photo-scroll')
-  await expect(viewport).toHaveAttribute(
-    'data-gallery-revision',
-    `${location!.catalogRevision}:${location!.revision}`,
-  )
+  await expect(viewport).toHaveAttribute('data-gallery-revision', galleryKey(location!))
   const width = await viewport.evaluate((element) => element.clientWidth - 14)
   const top = galleryLayout(location!.total, location!.groups, width).top(location!.index)
   await viewport.evaluate((element, top) => {

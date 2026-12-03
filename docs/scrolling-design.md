@@ -52,6 +52,10 @@ Transport chunks contain at most 60 records, using `COLLECTION_CHUNK_SIZE`. Meta
 
 Gallery summary, chunk, and location reads use both catalog and stack revisions. Main caches a lightweight ID/order/membership projection under this pair and bulk-loads full Photo records only for requested chunks. `listGallery`, bounded flat MCP lists, and stack member reads remain compatible. Complete ranges and group snapshots retain their existing transaction and revision semantics. The unused flat `locatePhoto` and `getPhotoRange` bridge operations are removed. Editing MCP adds `irodori_get_gallery_summary` and `irodori_get_gallery_chunk`.
 
+The Editor keeps its displayed rows while preparing a same-folder revision. It uses the new revision’s active-photo and scroll-anchor chunks, reads any missing visible/overscan chunks, and publishes the records and geometry together. A newer user scroll supersedes the prepared position. Selection-only refreshes keep the same record cache. Thumbnail demand is replaced in place so a still-visible image keeps its pin or in-flight decode rather than restarting on each click.
+
+Opening **Background tasks** does not hide Editor Photos. A popover or dialog pauses speculative lookahead and focus recovery, but the visible rows keep their thumbnail pins and scroll anchor through each import publication. Switching away from Editor stops its viewport demand. `continuous-scroll-ui` checks successive real additions before, during and after opening the task details.
+
 Import review has separate ordering, content, and selection revisions. Indexed chunk and location reads require the ordering revision. Content revisions are accepted monotonically, without requiring equality with a concurrently updating global summary. Discovery changes ordering; thumbnail and selection updates do not. Events coalesce into serialized summary and current-window refreshes, with one follow-up when a read is dirtied. Optimistic selection applies once to summary totals and separately to each row's selection revision.
 
 ## Restart and crash recovery
