@@ -8,7 +8,8 @@ import { imageResourceOwners } from '../preview/image-resource-owners'
 import { useForegroundActivity } from './useForegroundActivity'
 
 function previewWorkingIdentity(asset: LinearAsset | undefined): string {
-  return `${asset?.url}:${asset?.sha256}${(asset?.preparedMasks ?? asset?.hdr?.preparedMasks) ? `-texture-${(asset!.preparedMasks ?? asset!.hdr!.preparedMasks)!.key}` : ''}`
+  const masks = asset?.preparedMasks ?? asset?.hdr?.preparedMasks
+  return `${asset?.url}:${asset?.sha256}${masks ? `-texture-${masks.key}` : ''}`
 }
 
 export function useWorkingPreview(
@@ -224,9 +225,9 @@ export function useWorkingPreview(
     working:
       !preview ||
       (preview.format === 'rgba8-srgb' && working?.hdr?.source.display) ||
-      (preview?.format === 'hdr-working' && !working?.hdr) ||
-      (preview?.comparisonOf && working?.identity !== previewWorkingIdentity(preview.linear)) ||
-      (frozen && working?.identity !== previewWorkingIdentity(preview?.linear)) ||
+      (preview.format === 'hdr-working' && !working?.hdr) ||
+      ((preview.format === 'hdr-working' || preview.comparisonOf || frozen) &&
+        working?.identity !== previewWorkingIdentity(preview.linear)) ||
       loaded?.geometryIdentity !== geometryIdentity
         ? null
         : working,

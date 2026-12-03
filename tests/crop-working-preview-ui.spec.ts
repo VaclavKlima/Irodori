@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import type { Frame, Page } from '@playwright/test'
 import { test, expect } from './electron.fixture'
 import { cropGeometry, identityCrop } from '../src/shared/crop'
+import { workingAsset } from './export.helpers'
 
 /** Real React hook with synthetic replies in an isolated child frame; no photo/GPU workload. */
 async function component(page: Page) {
@@ -42,13 +43,14 @@ async function component(page: Page) {
       resolveDir: process.cwd(),
       loader: 'tsx',
       contents: `
-import React,{useState} from 'react';
+import React,{useLayoutEffect,useState} from 'react';
+import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {useWorkingPreview} from './src/renderer/src/hooks/useWorkingPreview';
 import {srgbTransform,neutralAdjustments} from './src/shared/adjustments';
 import {imageResourceOwners} from './src/renderer/src/preview/image-resource-owners';
 const fixtures=${JSON.stringify(fixtures)},requests=[],fetches=[];
-let current=0,revision=0,publish,hold=false,resume,holdFetch=false,resumeFetch;
+let current=0,revision=0,publish,freeze,hold=false,resume,holdFetch=false,resumeFetch;
 const photoId='a'.repeat(64);
 function preview(){const f=fixtures[current];return {photoId,requestId:'synthetic-full',width:f.width,height:f.height,
  crop:f.crop,format:'rgba8-srgb',byteLength:f.width*f.height*4,sha256:f.hash,renderId:'display-'+revision,
@@ -62,8 +64,23 @@ window.fetch=async(url)=>{fetches.push(url);const index=Number(String(url).split
  return new Response(new Uint8Array(f.bytes),{headers:{'Content-Length':String(f.bytes.length)}})};
 window.workingHarness={requests,fetches,hold(){hold=true},resume(){resume()},framing(){current=2;revision++;publish({...preview(),sourceSpace:'uncropped'})},
  resources(){return imageResourceOwners.snapshot()},holdFetch(){holdFetch=true},resumeFetch(){resumeFetch()},unmount(){root.unmount()},
+ bindings: [], showHdr({hdr, url, mask, frozen}) {
+   const {width, height, sha256, byteLength} = hdr;
+   const next = {
+     photoId, requestId: url, format: 'hdr-working', url, width, height, sha256, byteLength, renderId: sha256,
+     linear: {hdr, url, sha256, byteLength, transform: srgbTransform, preparedMasks: mask}
+   };
+   flushSync(() => {
+     freeze(frozen);
+     publish(next);
+   });
+ },
  grade(){revision++;publish(preview())},move(){current=1;revision++;publish(preview())},reset(){current=2;revision++;publish(preview())}};
-function Fixture(){const [value,setValue]=useState(preview());publish=setValue;const result=useWorkingPreview(value,true);
+function Fixture(){const [value,setValue]=useState(preview()),[frozen,setFrozen]=useState(false);
+ publish=setValue;freeze=setFrozen;const result=useWorkingPreview(value,true,frozen);
+ useLayoutEffect(()=>{
+   if(value.format==='hdr-working' && result.working) window.workingHarness.bindings.push(result.working.identity);
+ },[value,result.working]);
  return <output data-testid="working" data-identity={result.working?.identity??''} data-value={result.working?.data[0]??''}>
  {result.working?'ready':result.error||'loading'}</output>}
 const root=createRoot(document.getElementById('fixture'));root.render(<Fixture/>);
@@ -168,4 +185,46 @@ test('a late crop preparation cannot replace the working frame for newer geometr
   await frame.evaluate(() => new Promise((done) => setTimeout(done, 0)))
   await expect(output).toHaveAttribute('data-value', String(Math.fround(0.6)))
   expect(await counts(frame)).toEqual({ requests: 3, fetches: 2 })
+})
+
+test('only the requested HDR frame reaches the presenter when a Blur view replaces its source', async ({
+  irodori: { page },
+}) => {
+  const frame = await component(page)
+  const output = frame.getByTestId('working')
+  const blurred = workingAsset(Buffer.from(new Float32Array([0.5, 0.5, 0.5, 1]).buffer), 1, 1)
+  const original = workingAsset(Buffer.from(new Float32Array([0.1, 0.7, 0.4, 1]).buffer), 1, 1)
+  const sources = [
+    { hdr: blurred, url: 'blurred-photo', frozen: true },
+    { hdr: original, url: 'original', frozen: false },
+    { hdr: original, url: 'new-url', frozen: false },
+    { hdr: blurred, url: 'new-url', frozen: false },
+    { hdr: blurred, url: 'new-url', mask: { key: 'first-mask' }, frozen: false },
+    { hdr: blurred, url: 'new-url', mask: { key: 'second-mask' }, frozen: false },
+  ]
+  type Harness = { showHdr(source: (typeof sources)[number]): void; bindings: string[] }
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') })
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'))
+  const expected: string[] = []
+  for (const source of sources) {
+    await frame.evaluate(
+      (source) => (window as unknown as { workingHarness: Harness }).workingHarness.showHdr(source),
+      source,
+    )
+    // The new preview has committed, but its working-frame preparation timer is held.
+    expect(
+      await output.getAttribute('data-identity'),
+      `Frame passed while loading ${source.url}`,
+    ).toBe('')
+    expect(await output.textContent()).toBe('loading')
+    await page.clock.runFor(1)
+    const identity = `${source.url}:${source.hdr.sha256}${source.mask ? `-texture-${source.mask.key}` : ''}`
+    await expect(output).toHaveAttribute('data-identity', identity)
+    expected.push(identity)
+  }
+  expect(
+    await frame.evaluate(
+      () => (window as unknown as { workingHarness: Harness }).workingHarness.bindings,
+    ),
+  ).toEqual(expected)
 })

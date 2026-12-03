@@ -6,7 +6,9 @@ The grips and the editable Far and Near values follow the drag. Release to refre
 
 **Photo** shows the result using the Editor’s normal SDR or HDR presentation. **Map** shows the corrected depth in Viridis. **Overlay** mixes the map and the edited pre-blur SDR photograph equally. The three views share the same cropped pixel grid, pan and zoom. At 100%, one photo pixel occupies one CSS pixel. Use the scroll-wheel button to pan while drawing.
 
-Map and Overlay show the selected brush’s actual depth change as you draw, including its strength and feather. Releasing the pointer keeps the stroke visible. You can begin another stroke while the previous one is being accepted. Overlay prepares the complete pre-blur photograph the first time it is needed. Once it appears, zooming and panning use the photograph already on the GPU.
+Switching views keeps the current image at the same pan and zoom until the selected view has drawn its first frame. Selecting Overlay prepares the pre-blur photograph. Later switches, zooms and pans reuse it within the draft.
+
+Map and Overlay show the selected brush’s actual depth change as you draw, including its strength and feather. Releasing the pointer keeps the stroke visible. You can begin another stroke while the previous one is being accepted. Brush input resumes when the selected view is visible.
 
 For a missed detail, sample a nearby surface in the same depth plane and select **Paint sampled depth**. Add and Subtract move depth by up to the selected Strength in percentage points. Restore pulls the stroke toward the original estimate. Brush diameter is measured in original oriented photo pixels. Feather softens the edge. Each freehand path affects a covered pixel once, including where the path crosses itself. Subsequent strokes accumulate and clamp to 0–100. Undo stroke and Redo stroke operate within the draft. **Apply** publishes one photo-history entry, and **Cancel** discards the pass. **Edit depth map** reopens the saved base and its ordered corrections.
 
@@ -52,6 +54,16 @@ The November 30 drawing and navigation checks covered the Editor, native brush m
 At 400% zoom on both adapters, a 20-pixel brush at full feather produced 37 distinct changes in depth across its radius. The first stroke and a second stroke stayed visible while the first acknowledgement was held. At 100%, a 120-pixel keyboard pan and a 72-pixel middle-button drag revealed the resident overlay immediately, with one photograph request per draft and zero region requests during navigation. In the newly exposed patch, each mean RGB channel was within four 8-bit levels of a separate native inspection. The same Editor test checks that the canvas follows a simulated 2× display density. It exercises captured middle-button input in a hidden window. Physical pointer lock and Retina presentation require foreground checks.
 
 Sources are limited to 32 megapixels and 8192 pixels per side. A pass accepts up to 256 strokes, 4096 points per stroke and 65,536 total points. Fine toes, spokes, hair, glass and reflections can require manual correction. The photographic checks qualify the inspected subjects and painted regions. Other scenes and physical HDR display appearance need their own evidence. [Implementation and device results](https://github.com/VaclavKlima/Irodori/issues/154) · [Apple Silicon verification](https://github.com/VaclavKlima/Irodori/issues/155)
+
+## HDR view switching on Apple Silicon
+
+Before the fix, switching from Photo to Map on the committed Sony ZV-1 RAW reproduced the GPU error on an Apple M4 Pro running macOS 26.7. The Editor now waits until the working frame matches the requested HDR asset URL, pixel hash and prepared-mask identity.
+
+All nine `depth-blur-editor` and `crop-working-preview-ui` cases passed on this Mac. In an isolated HDR Display P3 window, the test switched from a pending Photo to Map and then Overlay. After releasing the Photo reply, the 4 × 4 Overlay pixel sample matched the earlier settled view. Zoom remained at 100%, background blur at 80 and the brush stroke was still undoable. The test used a 4 GiB GPU budget and automatic RAM after automatic admission refused depth-map generation with the full-size RAW open. [Regression](https://github.com/VaclavKlima/Irodori/issues/156) · [Bazzite verification](https://github.com/VaclavKlima/Irodori/issues/157)
+
+Foreground compositor checks on December 1 captured 1,858 native window samples on the Sony RAW and 998 on the SDR flamingo JPEG. With Map or Overlay preparation deliberately held, the sampled region stayed on Photo and switched directly to the selected view. It also stayed on Map during a delayed return to Photo. Repeat switches and rapid selections preserved the final pixels, 100% zoom, a 40-pixel pan on each axis, background blur at 80 and one undoable stroke. The settled Map and Overlay samples matched independent inspections of the same region within 10 levels per 8-bit channel. Each draft requested the Overlay photograph once.
+
+On the M4 Pro with macOS 26.7 and Electron 44.3.0, all six Depth Blur Editor and five crop working-preview cases passed in a foreground run reporting HDR Display P3. Including shared checks, the run took 132.60 seconds with 1,113 passes and zero failures. The runner reported incomplete for 34 Linux x64 native RAW checks. Verification on both Bazzite Radeon adapters remains open. [Regression #156](https://github.com/VaclavKlima/Irodori/issues/156) · [Bazzite #157](https://github.com/VaclavKlima/Irodori/issues/157)
 
 ## Focus range bar on Apple Silicon
 

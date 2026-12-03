@@ -7,14 +7,20 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
 import sharp from 'sharp'
 import { agentTools } from '../src/main/agent/policy'
-import type { DepthDraft, DepthAction, DepthTarget } from '../src/shared/depth-blur'
+import type { DepthDraft, DepthAction, DepthTarget, DepthView } from '../src/shared/depth-blur'
 import { expect, test } from './electron.fixture'
 import { agentCliFixture, runAgentHook } from './agent-cli.helpers'
 import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
 import { acceptedExport, completedTask } from './professional-editing-acceptance.helpers'
-import { observeDepthPixels, observeDepthRequests } from './depth-blur-feedback.helpers'
+import {
+  depthWindowReference,
+  observeDepthPixels,
+  observeDepthRequests,
+  observeDepthWindow,
+} from './depth-blur-feedback.helpers'
 import { hdrJpegFixture } from './hdr-jpeg.helpers'
+import { foregroundTest } from './foreground'
 
 test.use({
   profileSetup: {
@@ -668,3 +674,310 @@ test('keeps the full pre-blur SDR overlay photograph for Sony RAW and a reopened
     await edit(draft, { kind: 'cancel' })
   }
 })
+
+test('switches Blur views on a Sony RAW without presenting a stale HDR frame', async ({
+  irodori: { app, page },
+}, info) => {
+  test.setTimeout(180_000)
+  // The resident full-size RAW and depth inference share the Editor's GPU budget.
+  await page.evaluate(() =>
+    window.irodori.setResourceSettings({ version: 1, ramMiB: null, vramMiB: 4096 }),
+  )
+  await importPhotos(app, page, ['tests/fixtures/sony-zv1.ARW'], false, 'keyboard')
+  const canvas = page.getByTestId('main-preview')
+  const viewport = page.getByTestId('preview-viewport')
+  const source = 'data-presented-source-identity'
+  const hash = /:[a-f0-9]{64}$/
+  await expect(canvas).toHaveAttribute(source, hash, { timeout: 60_000 })
+  const original = (await canvas.getAttribute(source))!
+  const display = await page.evaluate(() => window.irodori.getDisplayState())
+  info.annotations.push({
+    type: 'presentation',
+    description: `${display.mode} · ${display.colorSpace}`,
+  })
+  const failures = await viewport.evaluateHandle((element) => {
+    const messages = new Set<string>()
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.attributeName === 'data-presentation-error') {
+          const reason = (record.target as HTMLElement).dataset.presentationError || record.oldValue
+          if (reason) messages.add(reason)
+        }
+      }
+      element
+        .querySelectorAll('[role="alert"]')
+        .forEach((alert) => messages.add(alert.textContent!))
+    })
+    observer.observe(element, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeOldValue: true,
+      attributeFilter: ['data-presentation-error', 'role'],
+    })
+    return { messages: () => [...messages], close: () => observer.disconnect() }
+  })
+  const requests = await observeDepthRequests(app)
+  const pixels = await observeDepthPixels(page)
+  const centerPatch = () =>
+    pixels.evaluate((p) => {
+      const { width, height } = p.size()
+      return p.read(Math.floor(width / 2), Math.floor(height / 2), 4, 4)
+    })
+  try {
+    await activateButton(page.getByRole('tab', { name: 'Blur', exact: true }))
+    const panel = page.getByRole('region', { name: 'Depth Blur' })
+    const button = (name: string) => panel.getByRole('button', { name, exact: true })
+    const surface = page.getByTestId('depth-surface')
+    const show = async (view: 'Photo' | 'Map' | 'Overlay') => {
+      const choice = button(view)
+      await activateButton(choice)
+      await expect(choice).toHaveAttribute('aria-pressed', 'true')
+    }
+    await activateButton(button('Generate depth map'))
+    await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60_000 })
+    await page.getByLabel('Preview zoom').selectOption('1')
+    await surface.press('Space')
+    await surface.press('Space')
+    await expect(button('Undo stroke')).toBeEnabled()
+    const blur = panel.getByRole('spinbutton', { name: 'Background blur value' })
+    await blur.fill('80')
+    await blur.press('Enter')
+
+    await show('Photo')
+    await expect(canvas).not.toHaveAttribute(source, original)
+    await expect(canvas).toHaveAttribute(source, hash, { timeout: 60_000 })
+    const blurred = (await canvas.getAttribute(source))!
+    expect(blurred.match(hash)![0]).not.toBe(original.match(hash)![0])
+    await show('Map')
+    await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60_000 })
+    await expect(surface.getByRole('img', { name: 'Depth Blur map preview' })).toBeVisible()
+    await expect(canvas).toHaveAttribute(source, original, { timeout: 60_000 })
+    const mapPixels = await centerPatch()
+    await show('Photo')
+    await expect(canvas).toHaveAttribute(source, blurred, { timeout: 60_000 })
+    await show('Overlay')
+    await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60_000 })
+    await expect(surface.getByRole('img', { name: 'Depth Blur overlay preview' })).toBeVisible()
+    await expect(canvas).toHaveAttribute(source, original, { timeout: 60_000 })
+    const overlayPixels = await centerPatch()
+    expect(overlayPixels).not.toEqual(mapPixels)
+
+    await requests.evaluate((r) => r.arm(['depth:frame']))
+    await show('Photo')
+    await expect
+      .poll(() => requests.evaluate((r) => r.held('depth:frame')), { timeout: 60_000 })
+      .toBe(true)
+    await expect(surface).toHaveAttribute('data-depth-view', 'overlay')
+    await expect(surface).toHaveAttribute('data-ready', 'false')
+    await expect(viewport).toHaveAttribute('data-loading', 'false')
+    await show('Map')
+    await show('Overlay')
+    await requests.evaluate((r) => r.finish())
+    await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60_000 })
+    await expect(surface.getByRole('img', { name: 'Depth Blur overlay preview' })).toBeVisible()
+    await expect(canvas).toHaveAttribute(source, original, { timeout: 60_000 })
+    expect(await centerPatch()).toEqual(overlayPixels)
+    await expect(viewport).toHaveAttribute('data-scale', '1')
+    await expect(blur).toHaveValue('80')
+    await expect(button('Undo stroke')).toBeEnabled()
+    expect(await failures.evaluate((f) => f.messages())).toEqual([])
+  } finally {
+    await requests.evaluate((r) => r.close())
+    await failures.evaluate((f) => f.close())
+    await pixels.evaluate((p) => p.close())
+  }
+})
+
+for (const [label, file] of [
+  ['Sony RAW', 'tests/fixtures/sony-zv1.ARW'],
+  ['SDR photograph', photoRoot + 'Two_andeanflamingo_june2003_arp.jpg'],
+]) {
+  test(
+    `switches directly between composited Blur views on the ${label}`,
+    foregroundTest('Sample the native window compositor throughout the GPU canvas handoff.'),
+    async ({ irodori: { app, page } }, info) => {
+      test.setTimeout(180_000)
+      await page.evaluate(() =>
+        window.irodori.setResourceSettings({ version: 1, ramMiB: null, vramMiB: 4096 }),
+      )
+      await importPhotos(app, page, [file], false, 'keyboard')
+      const main = page.getByTestId('main-preview')
+      const viewport = page.getByTestId('preview-viewport')
+      const surface = page.getByTestId('depth-surface')
+      const panel = page.getByRole('region', { name: 'Depth Blur' })
+      const button = (name: string) => panel.getByRole('button', { name, exact: true })
+      const choose = async (view: DepthView) => {
+        const choice = button(view[0].toUpperCase() + view.slice(1))
+        await activateButton(choice)
+        await expect(choice).toHaveAttribute('aria-pressed', 'true')
+      }
+      const presented = async (view: DepthView) => {
+        await expect(surface).toHaveAttribute('data-depth-view', view, { timeout: 60_000 })
+        await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60_000 })
+        await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 60_000 })
+        await expect(main).toBeVisible()
+      }
+      await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 60_000 })
+      await page.getByLabel('Preview zoom').selectOption('1')
+      await main.press('ArrowRight')
+      await main.press('ArrowDown')
+      await expect(viewport).toHaveAttribute('data-pan-x', '-40')
+      await expect(viewport).toHaveAttribute('data-pan-y', '-40')
+      await activateButton(page.getByRole('tab', { name: 'Blur', exact: true }))
+      const requests = await observeDepthRequests(app)
+      const frames = await observeDepthWindow(app, page)
+      const hold = (channels: string[]) => requests.evaluate((r, names) => r.arm(names), channels)
+      const held = (channel: string) =>
+        expect
+          .poll(() => requests.evaluate((r, name) => r.held(name), channel), { timeout: 60_000 })
+          .toBe(true)
+      const release = (channel: string) => requests.evaluate((r, name) => r.release(name), channel)
+      const fresh = async () => {
+        const count = await frames.evaluate((f) => f.count())
+        await expect.poll(() => frames.evaluate((f) => f.count())).toBeGreaterThanOrEqual(count + 3)
+        return frames.evaluate((f) => f.latest())
+      }
+      const distance = (a: number[], b: number[]) =>
+        Math.max(...a.map((value, i) => Math.abs(value - b[i])))
+      const stillShowing = async (expected: number[]) => {
+        await fresh()
+        const changes = await frames.evaluate((f) => f.changes())
+        expect(
+          Math.max(...changes.map((frame) => distance(frame, expected))),
+          'Pixels while preparation is held',
+        ).toBeLessThanOrEqual(2)
+      }
+      const finish = async (view: DepthView, from: number[], reference?: number[]) => {
+        await presented(view)
+        const to = await fresh()
+        if (reference)
+          expect(distance(to, reference), `Settled ${view} pixels`).toBeLessThanOrEqual(2)
+        expect(
+          distance(from, to),
+          'The sampled region distinguishes the two views',
+        ).toBeGreaterThan(12)
+        const changes = await frames.evaluate((f) => f.changes())
+        const sequence = changes
+          .map((frame) =>
+            distance(frame, from) <= 2
+              ? 'previous'
+              : distance(frame, to) <= 2
+                ? view
+                : 'unexpected',
+          )
+          .filter((value, i, all) => !i || value !== all[i - 1])
+        expect(sequence, `Composited frames on the way to ${view}`).toEqual(['previous', view])
+        return to
+      }
+      const start = () => frames.evaluate((f) => f.reset())
+      try {
+        // Generate opens Map. Hold its first upload so the first Map selection from Photo is cold.
+        await hold(['depth:surface'])
+        await activateButton(button('Generate depth map'))
+        await held('depth:surface')
+        const blur = panel.getByRole('spinbutton', { name: 'Background blur value' })
+        await blur.fill('80')
+        await blur.press('Enter')
+        await choose('photo')
+        await presented('photo')
+        const photo = await fresh()
+        expect((await requests.evaluate((r) => r.counts()))['depth:overlay-photo'] ?? 0).toBe(0)
+        await start()
+        await choose('map')
+        await surface.press('Space')
+        await surface.press('Space')
+        await expect(button('Undo stroke')).toBeDisabled()
+        await stillShowing(photo)
+        await release('depth:surface')
+        const rect = await frames.evaluate((f) => f.rect)
+        const firstMap = await finish('map', photo)
+        const mapReference = await depthWindowReference(app, page, 'map', rect)
+        expect(
+          distance(firstMap, mapReference),
+          'Composited Map and independent depth inspection',
+        ).toBeLessThanOrEqual(10)
+
+        await surface.press('Space')
+        await surface.press('Shift+ArrowRight')
+        await surface.press('Space')
+        await expect(button('Undo stroke')).toBeEnabled()
+        await button('Undo stroke').focus()
+        const map = await fresh()
+        await start()
+        await hold(['depth:frame'])
+        await choose('photo')
+        await held('depth:frame')
+        await stillShowing(map)
+        await release('depth:frame')
+        const editedPhoto = await finish('photo', map)
+
+        await start()
+        await hold(['depth:surface', 'depth:overlay-photo'])
+        await choose('overlay')
+        await held('depth:overlay-photo')
+        await held('depth:surface')
+        await release('depth:surface')
+        await stillShowing(editedPhoto)
+        await release('depth:overlay-photo')
+        const overlay = await finish('overlay', editedPhoto)
+        expect(distance(map, overlay)).toBeGreaterThan(12)
+        const overlayReference = await depthWindowReference(app, page, 'overlay', rect)
+        expect(
+          distance(overlay, overlayReference),
+          'Composited Overlay and independent depth inspection',
+        ).toBeLessThanOrEqual(10)
+
+        for (const [view, from, to] of [
+          ['photo', overlay, editedPhoto],
+          ['map', editedPhoto, map],
+          ['overlay', map, overlay],
+          ['photo', overlay, editedPhoto],
+          ['overlay', editedPhoto, overlay],
+          ['photo', overlay, editedPhoto],
+        ] as const) {
+          await start()
+          await choose(view)
+          await finish(view, from, to)
+        }
+
+        await start()
+        await hold(['depth:surface'])
+        await choose('map')
+        await held('depth:surface')
+        await choose('overlay')
+        await stillShowing(editedPhoto)
+        await release('depth:surface')
+        await finish('overlay', editedPhoto, overlay)
+        // A second click must also win before the first show action is acknowledged.
+        await start()
+        await hold(['show'])
+        await choose('map')
+        await held('show')
+        await choose('photo')
+        await stillShowing(overlay)
+        await release('show')
+        await finish('photo', overlay, editedPhoto)
+        await start()
+        await choose('overlay')
+        await finish('overlay', editedPhoto, overlay)
+        await expect(viewport).toHaveAttribute('data-scale', '1')
+        await expect(viewport).toHaveAttribute('data-pan-x', '-40')
+        await expect(viewport).toHaveAttribute('data-pan-y', '-40')
+        await expect(blur).toHaveValue('80')
+        expect((await requests.evaluate((r) => r.counts()))['depth:overlay-photo']).toBe(1)
+        await activateButton(button('Undo stroke'))
+        await expect(button('Undo stroke')).toBeDisabled()
+        await expect(button('Redo stroke')).toBeEnabled()
+        const display = await page.evaluate(() => window.irodori.getDisplayState())
+        info.annotations.push({
+          type: 'compositor',
+          description: `${await frames.evaluate((f) => f.count())} window samples, ${display.mode} ${display.colorSpace}`,
+        })
+      } finally {
+        await frames.evaluate((f) => f.close())
+        await requests.evaluate((r) => r.close())
+      }
+    },
+  )
+}

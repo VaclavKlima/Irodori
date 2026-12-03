@@ -84,9 +84,9 @@ export function DepthBlur({
             {depthViews.map((v) => (
               <button
                 key={v}
-                disabled={locked}
-                aria-pressed={v === draft.view}
-                onClick={() => void depth.act({ kind: 'show', view: v })}
+                disabled={locked && !depth.switching}
+                aria-pressed={v === depth.view}
+                onClick={() => void depth.show(v)}
               >
                 {v[0].toUpperCase() + v.slice(1)}
               </button>

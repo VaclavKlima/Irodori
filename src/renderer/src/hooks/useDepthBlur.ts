@@ -4,6 +4,7 @@ import {
   type DepthAction,
   type DepthDraft,
   type DepthStroke,
+  type DepthView,
 } from '../../../shared/depth-blur'
 import type { EditController } from './useEdits'
 
@@ -31,6 +32,8 @@ export function useDepthBlur(
   })
   const [tool, setTool] = useState<'brush' | 'focus' | 'sample'>('brush'),
     [sample, setSample] = useState<number | null>(null)
+  const [requestedView, setRequestedView] = useState<DepthView | null>(null)
+  const switching = useRef<{ view: DepthView } | null>(null)
   const held = useRef<{ photoId: string; id: string } | null>(null),
     working = useRef<object | null>(null),
     draws = useRef<StrokeQueue | null>(null),
@@ -48,6 +51,8 @@ export function useDepthBlur(
       setError('')
       setTool('brush')
       setSample(null)
+      switching.current = null
+      setRequestedView(null)
       const owner = held.current
       held.current = null
       if (owner) void window.irodori.releaseDepthBlur(owner.photoId, owner.id).catch(() => {})
@@ -187,6 +192,35 @@ export function useDepthBlur(
       }
     }
   }
+  async function show(view: DepthView) {
+    const target = current.current
+    if (!target || target.owner !== 'editor') return
+    if (switching.current) {
+      switching.current.view = view
+      setRequestedView(view)
+      return
+    }
+    if (working.current || target.view === view) return
+    const request = { view }
+    working.current = switching.current = request
+    setActivity('action')
+    setRequestedView(view)
+    setError('')
+    try {
+      // Show actions advance the draft generation. Send the latest selection with
+      // the acknowledged generation even when another click arrives during IPC.
+      let next: DepthDraft | undefined = target
+      while (switching.current === request && next && next.view !== request.view) {
+        next = (await send(next, { kind: 'show', view: request.view }))?.draft
+      }
+    } finally {
+      if (switching.current === request) {
+        switching.current = working.current = null
+        setRequestedView(null)
+        setActivity(null)
+      }
+    }
+  }
   function cancelOpening() {
     const owner = held.current
     if (!owner) return
@@ -198,6 +232,9 @@ export function useDepthBlur(
   }
   return {
     draft: draft?.photoId === photoId ? draft : null,
+    view: requestedView ?? draft?.view,
+    switching: requestedView !== null,
+    show,
     busy: activity !== null,
     drawing: activity === 'drawing',
     error,

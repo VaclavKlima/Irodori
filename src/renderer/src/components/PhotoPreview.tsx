@@ -19,6 +19,7 @@ import {
   snapshotAdjustments,
 } from '../../../shared/adjustments'
 import type { Photo } from '../../../shared/contracts'
+import type { DepthDraft } from '../../../shared/depth-blur'
 import { mapCropAffine } from '../../../shared/crop'
 import { spatialControlsActive } from '../../../shared/detail-controls'
 import type { EditorPreviewPolicy } from '../../../shared/editor-preview-policy'
@@ -532,7 +533,16 @@ function CurrentPhotoPreview({
     cropping,
   ])
   const firstSurfaceKey = firstSurfaceRequest ? hdrFirstSurfaceRequestKey(firstSurfaceRequest) : ''
-  const depthPhoto = depth?.draft?.view === 'photo' ? depth.draft : undefined
+  const draft = suspended ? null : depth?.draft
+  const [displayedDepth, setDisplayedDepth] = useState<DepthDraft | null>(null)
+  if (displayedDepth && displayedDepth.draftId !== draft?.draftId) setDisplayedDepth(null)
+  // Keep the presented Photo request and its canvas alive until the depth layer covers it.
+  const depthPhoto =
+    draft?.view === 'photo' && depth?.view === 'photo'
+      ? draft
+      : draft && displayedDepth?.draftId === draft.draftId && displayedDepth.view === 'photo'
+        ? displayedDepth
+        : undefined
   const full = useFullPreview(
     photo?.id,
     !suspended,
@@ -1172,7 +1182,12 @@ function CurrentPhotoPreview({
     rasterFrame?.key === `${hdrPresentationOwner}-raster-preview` &&
     rasterFrame.url === full.preview?.url
   const retainedVisible = canShowPhoto && retained && !canvasVisible && !bitmapHandoff
-  const showingFrame = canvasVisible || bitmapHandoff || retainedVisible
+  const depthGeometryReady =
+    draft?.width === model.image.width && draft.height === model.image.height
+  const depthAvailable = depthGeometryReady && !gpuError && !full.error
+  const depthVisible = depthAvailable && !!displayedDepth && displayedDepth.view !== 'photo'
+  const navigationReady = ready || depthVisible
+  const showingFrame = canvasVisible || bitmapHandoff || retainedVisible || depthVisible
   const placeholder = canShowPhoto && !showingFrame && mode === 'after' ? full.placeholder : null
   const hasVisiblePhoto =
     showingFrame ||
@@ -1236,7 +1251,7 @@ function CurrentPhotoPreview({
       }))
     }
   }, [cropping, change, stopDrag])
-  usePreviewWheel(viewport, ready, change, stopDrag)
+  usePreviewWheel(viewport, navigationReady, change, stopDrag)
   useEffect(() => {
     stopDrag()
   }, [
@@ -1254,8 +1269,8 @@ function CurrentPhotoPreview({
     hdrRanges,
   ])
   useEffect(() => {
-    if (!ready) stopDrag()
-  }, [ready, stopDrag])
+    if (!navigationReady) stopDrag()
+  }, [navigationReady, stopDrag])
   useEffect(
     () =>
       window.irodori.onLibraryEvent((event) => {
@@ -1900,7 +1915,7 @@ function CurrentPhotoPreview({
       )
       return
     }
-    if (!ready || event.ctrlKey || event.metaKey || event.altKey) return
+    if (!navigationReady || event.ctrlKey || event.metaKey || event.altKey) return
     if (
       brush?.active &&
       [' ', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)
@@ -1999,7 +2014,8 @@ function CurrentPhotoPreview({
   }
   function pointerDown(event: PointerEvent<HTMLDivElement>) {
     const middle = event.button === 1 && event.pointerType === 'mouse'
-    if ((!middle && (cropping || event.button !== 0)) || !event.isPrimary || !ready) return
+    if ((!middle && (cropping || event.button !== 0)) || !event.isPrimary || !navigationReady)
+      return
     event.preventDefault()
     image.current?.focus({ preventScroll: true })
     if (middle) {
@@ -2110,7 +2126,7 @@ function CurrentPhotoPreview({
         {retouch && <RetouchComparison retouch={retouch} />}
         <div
           ref={viewport}
-          className={`${styles.viewport} ${ready && (panX || panY) ? styles.pannable : ''} ${dragging ? styles.dragging : ''} ${whiteBalancePicker?.active || toneCurves?.active || brush?.active || masks?.editingGradient || masks?.creatingGradient || masks?.rangePicking || (objectSelection?.active && !objectSelection.selection) ? styles.picking : ''}`}
+          className={`${styles.viewport} ${navigationReady && (panX || panY) ? styles.pannable : ''} ${dragging ? styles.dragging : ''} ${whiteBalancePicker?.active || toneCurves?.active || brush?.active || masks?.editingGradient || masks?.creatingGradient || masks?.rangePicking || (objectSelection?.active && !objectSelection.selection) ? styles.picking : ''}`}
           data-testid="preview-viewport"
           data-mode={view.fit ? 'fit' : 'manual'}
           data-scale={view.scale}
@@ -2202,7 +2218,7 @@ function CurrentPhotoPreview({
               cropping
             )
               return
-            if (!ready || dragged.current) return
+            if (!navigationReady || dragged.current) return
             const box = event.currentTarget.getBoundingClientRect()
             if (current.current.view.fit)
               zoom(1, {
@@ -2365,17 +2381,20 @@ function CurrentPhotoPreview({
                     />
                   </svg>
                 )}
-              {depth?.draft &&
-                ready &&
-                depth.draft.width === model.image.width &&
-                depth.draft.height === model.image.height && (
-                  <DepthBlurPreview
-                    key={depth.draft.draftId}
-                    depth={depth}
-                    viewport={model.viewport}
-                    view={view}
-                  />
-                )}
+              {depth && draft && (
+                <DepthBlurPreview
+                  key={draft.draftId}
+                  depth={depth}
+                  displayed={displayedDepth?.view ?? 'photo'}
+                  onPresent={setDisplayedDepth}
+                  available={depthAvailable}
+                  photoReady={
+                    ready && canvasVisible && editingSurface && displayedUrl === full.preview?.url
+                  }
+                  viewport={model.viewport}
+                  view={view}
+                />
+              )}
               {retouch?.active && ready && !gpuError && maskPresentation && (
                 <RetouchPreview
                   retouch={retouch}
@@ -2653,7 +2672,7 @@ function CurrentPhotoPreview({
           >
             <select
               aria-label="Preview zoom"
-              disabled={!ready}
+              disabled={!navigationReady}
               value={zoomValue}
               onChange={(event) => {
                 if (event.target.value === 'fit') fit()

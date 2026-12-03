@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import type { DepthDraft, DepthSurfaceSnapshot } from '../../../shared/depth-blur'
+import type { DepthDraft, DepthSurfaceSnapshot, DepthView } from '../../../shared/depth-blur'
 import { DepthMapPresenter } from '../preview/depth-map-presenter'
-import { loadFrame } from '../preview/frame-cache'
+import { loadFrame, type FrameLease } from '../preview/frame-cache'
 import { rendererImageResources } from '../preview/hdr-preview-resources'
 
 type MapSource = DepthSurfaceSnapshot & { basePixels: Uint8Array<ArrayBuffer> }
@@ -22,7 +22,11 @@ async function unpackBase(snapshot: DepthSurfaceSnapshot) {
 }
 
 /** Map/overlay navigation has no IPC dependency once the immutable source textures are ready. */
-export function useDepthMapSurface(draft: DepthDraft, canvas: RefObject<HTMLCanvasElement | null>) {
+export function useDepthMapSurface(
+  draft: DepthDraft,
+  canvas: RefObject<HTMLCanvasElement | null>,
+  requested: DepthView | undefined,
+) {
   const { photoId, draftId, expectedRevision, gridIdentity, generation } = draft
   const target = useMemo(
     () => ({ photoId, draftId, expectedRevision, gridIdentity, generation }),
@@ -43,7 +47,7 @@ export function useDepthMapSurface(draft: DepthDraft, canvas: RefObject<HTMLCanv
     setPresenter(undefined)
     setAttempt((v) => v + 1)
   }
-  const mapVisible = draft.view !== 'photo'
+  const mapVisible = draft.view === requested && draft.view !== 'photo'
   useEffect(() => {
     if (!mapVisible) return
     let live = true
@@ -90,11 +94,14 @@ export function useDepthMapSurface(draft: DepthDraft, canvas: RefObject<HTMLCanv
     }
   }, [canvas, pixels, attempt])
 
-  const wantsOverlay = draft.view === 'overlay'
+  const overlayReady = !!presenter && presenter === photoOwner
+  const needsPhoto = draft.view === 'overlay' && requested === 'overlay' && !overlayReady
+  const [bitmap, setBitmap] = useState<ImageBitmap | null>(null)
   useEffect(() => {
-    if (!presenter || !wantsOverlay || presenter === photoOwner) return
+    if (!needsPhoto) return
     const token = crypto.randomUUID(),
       abort = new AbortController()
+    let owned: FrameLease | undefined
     void (async () => {
       try {
         const frame = await window.irodori.requestDepthBlurOverlayPhoto(
@@ -104,12 +111,12 @@ export function useDepthMapSurface(draft: DepthDraft, canvas: RefObject<HTMLCanv
         )
         abort.signal.throwIfAborted()
         const lease = await loadFrame(frame, abort.signal, false)
-        try {
-          await presenter.setPhoto(lease.bitmap)
-        } finally {
+        if (abort.signal.aborted) {
           lease.release()
+          return
         }
-        if (!abort.signal.aborted) setPhotoOwner(presenter)
+        owned = lease
+        setBitmap(lease.bitmap)
       } finally {
         await window.irodori.releaseFullPreview(token)
       }
@@ -118,13 +125,32 @@ export function useDepthMapSurface(draft: DepthDraft, canvas: RefObject<HTMLCanv
     })
     return () => {
       abort.abort()
+      if (owned) {
+        owned.release()
+        setBitmap(null)
+      }
       void window.irodori.releaseFullPreview(token).catch(() => {})
     }
-  }, [presenter, photoOwner, wantsOverlay])
+  }, [needsPhoto, attempt])
+  useEffect(() => {
+    if (!needsPhoto || !presenter || !bitmap) return
+    let live = true
+    void presenter.setPhoto(bitmap).then(
+      () => {
+        if (live) setPhotoOwner(presenter)
+      },
+      (e) => {
+        if (live) setError(String(e))
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [needsPhoto, presenter, bitmap])
   return {
     source,
     presenter,
-    photoReady: !!presenter && presenter === photoOwner,
+    overlayReady,
     error,
     setError,
     retry,

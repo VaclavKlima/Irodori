@@ -1,7 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import type { DepthController } from '../hooks/useDepthBlur'
 import { useDepthMapSurface } from '../hooks/useDepthMapSurface'
-import { depthLimits, type DepthPoint, type DepthStroke } from '../../../shared/depth-blur'
+import {
+  depthLimits,
+  type DepthDraft,
+  type DepthPoint,
+  type DepthStroke,
+  type DepthView,
+} from '../../../shared/depth-blur'
 import { canonicalDepthStroke, depthParameters } from '../../../shared/depth-map'
 import { normalizedSourcePoint, type Size, type View } from '../preview/geometry'
 import styles from './DepthBlur.module.css'
@@ -9,16 +15,28 @@ import styles from './DepthBlur.module.css'
 type StrokeReceipt = { stroke: DepthStroke; generation?: number }
 export function DepthBlurPreview({
   depth,
+  displayed,
+  onPresent,
+  available,
+  photoReady,
   viewport,
   view,
 }: {
   depth: DepthController
+  displayed: DepthView
+  onPresent: (draft: DepthDraft) => void
+  available: boolean
+  photoReady: boolean
   viewport: Size
   view: View
 }) {
   const d = depth.draft!
   const canvas = useRef<HTMLCanvasElement>(null)
-  const { source, presenter, photoReady, error, setError, retry } = useDepthMapSurface(d, canvas)
+  const { source, presenter, overlayReady, error, setError, retry } = useDepthMapSurface(
+    d,
+    canvas,
+    depth.view,
+  )
   const ox = (viewport.width - d.width * view.scale) / 2 + view.x,
     oy = (viewport.height - d.height * view.scale) / 2 + view.y
   const left = Math.max(0, ox),
@@ -31,8 +49,8 @@ export function DepthBlurPreview({
     nativeHeight = height / view.scale
   const active = useRef<{ pointer: number | 'keyboard'; stroke: DepthStroke } | null>(null)
   const pose = useMemo(
-    () => ({ ox, oy, scale: view.scale, mode: d.view }),
-    [ox, oy, view.scale, d.view],
+    () => ({ ox, oy, scale: view.scale, mode: displayed, requested: depth.view }),
+    [ox, oy, view.scale, displayed, depth.view],
   )
   const [line, setLine] = useState<{ stroke: DepthStroke; pose: typeof pose } | null>(null),
     [cursor, setCursor] = useState<DepthPoint | null>(null)
@@ -69,9 +87,26 @@ export function DepthBlurPreview({
       geometry,
     )
   }, [source, geometry, receipts, activeLine])
-  const overlay = d.view === 'overlay' && photoReady
+  const confirmed = d.view === depth.view
+  const canSwitch = confirmed && (displayed === d.view || source?.generation === d.generation)
+  const drawView =
+    canSwitch && d.view !== 'photo' && (d.view !== 'overlay' || overlayReady) ? d.view : displayed
   useLayoutEffect(() => {
-    if (!presenter || !settings || d.view === 'photo' || !width || !height || error) return
+    if (!available) return
+    if (confirmed && d.view === 'photo' && photoReady) {
+      onPresent(d)
+      return
+    }
+    if (
+      !presenter ||
+      !settings ||
+      drawView === 'photo' ||
+      (drawView === 'overlay' && !overlayReady) ||
+      !width ||
+      !height ||
+      error
+    )
+      return
     try {
       presenter.draw(settings, {
         x,
@@ -83,17 +118,23 @@ export function DepthBlurPreview({
         nativeHeight,
         photoWidth: d.width,
         photoHeight: d.height,
-        overlay,
+        overlay: drawView === 'overlay',
       })
+      if (drawView !== displayed) onPresent(d)
     } catch (e) {
       setError(String(e))
     }
   }, [
     presenter,
     settings,
-    d.view,
-    d.width,
-    d.height,
+    d,
+    confirmed,
+    drawView,
+    displayed,
+    onPresent,
+    available,
+    photoReady,
+    overlayReady,
     x,
     y,
     width,
@@ -101,7 +142,6 @@ export function DepthBlurPreview({
     density,
     nativeWidth,
     nativeHeight,
-    overlay,
     error,
     setError,
   ])
@@ -113,9 +153,14 @@ export function DepthBlurPreview({
     active.current = null
   }, [pose])
   const ready =
-    d.view === 'photo' ||
-    (!!presenter && !!source && !error && (d.view !== 'overlay' || photoReady))
-  const editable = d.owner === 'editor' && (d.view !== 'photo' || depth.tool === 'focus')
+    available &&
+    confirmed &&
+    displayed === d.view &&
+    (displayed === 'photo'
+      ? photoReady
+      : !!presenter && !error && (displayed !== 'overlay' || overlayReady))
+  const editable =
+    ready && d.owner === 'editor' && (displayed !== 'photo' || depth.tool === 'focus')
   const blocked = depth.busy && !(depth.drawing && depth.tool === 'brush')
   const point = (position: { clientX: number; clientY: number }, rect: DOMRect) => {
     const n = normalizedSourcePoint(
@@ -144,7 +189,7 @@ export function DepthBlurPreview({
     if (saved.length !== length) setLine({ stroke: { ...path.stroke, points: [...saved] }, pose })
   }
   const begin = (pointer: number | 'keyboard', p: DepthPoint) => {
-    if (!ready || !editable || blocked || active.current) return false
+    if (!editable || blocked || active.current) return false
     if (depth.tool !== 'brush') {
       void depth.act({ kind: depth.tool, point: p })
       return false
@@ -165,7 +210,7 @@ export function DepthBlurPreview({
   }
   const finish = () => {
     const stroke = active.current?.stroke
-    if (stroke && ready && editable) {
+    if (stroke && editable) {
       setReceipts((list) => [
         ...list.filter(
           (r) => r.generation === undefined || r.generation > (source?.generation ?? -1),
@@ -184,7 +229,7 @@ export function DepthBlurPreview({
     cancel()
   }
   const move = (e: PointerEvent<HTMLDivElement>) => {
-    if (!ready || !editable) return
+    if (!editable) return
     const rect = e.currentTarget.getBoundingClientRect(),
       last = point(e, rect)
     setCursor(last)
@@ -200,17 +245,17 @@ export function DepthBlurPreview({
   return (
     <div
       className={styles.surface}
+      hidden={!available}
       data-testid="depth-surface"
       data-ready={ready}
-      data-depth-view={d.view}
+      data-depth-view={displayed}
       tabIndex={0}
-      aria-label={`Depth Blur ${d.view}`}
+      aria-label={`Depth Blur ${displayed}`}
       aria-description="On the map or overlay, use arrows to position the brush, Shift for ten pixels, Space to begin or finish a stroke, and Escape to cancel."
       onKeyDown={(e) => {
         if (
           !editable ||
           blocked ||
-          !ready ||
           e.altKey ||
           e.metaKey ||
           e.ctrlKey ||
@@ -260,7 +305,12 @@ export function DepthBlurPreview({
         setCursor(null)
       }}
       onPointerDown={(e) => {
-        if (e.button !== 0 || !editable) return
+        if (e.button !== 0) return
+        if (!ready) {
+          e.stopPropagation()
+          return
+        }
+        if (!editable) return
         e.stopPropagation()
         const p = point(e, e.currentTarget.getBoundingClientRect())
         if (!p) return
@@ -288,9 +338,9 @@ export function DepthBlurPreview({
     >
       <canvas
         ref={canvas}
-        hidden={d.view === 'photo' || !presenter}
+        hidden={displayed === 'photo' || !presenter}
         role="img"
-        aria-label={`Depth Blur ${d.view} preview`}
+        aria-label={`Depth Blur ${displayed} preview`}
         style={{ left, top, width, height }}
       />
       {editable && cursor && (
@@ -306,7 +356,7 @@ export function DepthBlurPreview({
           />
         </svg>
       )}
-      {d.view !== 'photo' &&
+      {depth.view !== 'photo' &&
         (error ? (
           <div role="alert">
             {error} <button onClick={retry}>Retry GPU</button>
@@ -314,7 +364,7 @@ export function DepthBlurPreview({
         ) : (
           !ready && (
             <span role="status">
-              {d.view === 'overlay' ? 'Preparing overlay photograph…' : 'Preparing depth map…'}
+              {depth.view === 'overlay' ? 'Preparing overlay photograph…' : 'Preparing depth map…'}
             </span>
           )
         ))}
