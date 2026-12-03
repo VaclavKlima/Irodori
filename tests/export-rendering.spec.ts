@@ -17,7 +17,9 @@ import { defaultExportOptions } from '../src/shared/export'
 import { adjustHdr } from '../src/shared/hdr'
 import { automaticLensSettings } from '../src/shared/lens'
 import { cropAdmission } from './crop-frame.helpers'
-import { fromHalf, readGainJpeg, reconstruct, srgbLinear, to2020 } from './export-reference'
+import { fromHalf, readGainJpeg, reconstruct } from './export-reference'
+import { jpegReferencePrerequisite, readJpegReferenceSamples } from './jpeg-ycbcr-reference.helpers'
+import { referenceBase2020 } from './jpeg-ycbcr-model.helpers'
 import { resizeLinear } from './export-resize-reference'
 import { exportFixture, sha, syntheticExportSource } from './export.helpers'
 import vectors from './fixtures/export-gain-vectors.json' with { type: 'json' }
@@ -36,6 +38,8 @@ for (const [quality, tolerance] of [
   [80, 0.1],
 ])
   test(`ISO HDR JPEG quality ${quality} preserves the SDR primary and reconstructs Rec.2020 chart interiors`, async () => {
+    const prerequisite = jpegReferencePrerequisite()
+    test.skip(!prerequisite.available, prerequisite.available ? '' : prerequisite.reason)
     const info = test.info()
     const directory = info.outputPath('chart')
     await mkdir(directory)
@@ -69,10 +73,21 @@ for (const [quality, tolerance] of [
       ...patches.flatMap((patch) => renderHdrContent(patch as [number, number, number]).rgb),
     )
     expect(parsed.metadata.alternateHeadroom).toBeCloseTo(Math.log2(contentPeak), 5)
-    expect(new Set(parsed.metadata.min).size + new Set(parsed.metadata.max).size).toBeGreaterThan(2)
+    if (quality === 100) {
+      expect(new Set(parsed.metadata.min).size).toBe(1)
+      expect(new Set(parsed.metadata.max).size).toBe(1)
+      expect(parsed.metadata.sdrOffset).toEqual([1 / 64, 1 / 64, 1 / 64])
+      expect(parsed.metadata.hdrOffset).toEqual(parsed.metadata.sdrOffset)
+    } else {
+      expect(new Set(parsed.metadata.min).size + new Set(parsed.metadata.max).size).toBeGreaterThan(
+        2,
+      )
+    }
     const ordinary = await sharp(bytes).raw().toBuffer()
     expect(ordinary.equals(await sharp(supplied).raw().toBuffer())).toBe(true)
     expect(ordinary.equals(await sharp(parsed.primary).raw().toBuffer())).toBe(true)
+    // Ordinary readers round to RGB8; gain reconstruction starts from floating YCbCr → RGB.
+    const baseSamples = readJpegReferenceSamples(parsed.primary, 'base-ycbcr', prerequisite)
     const gain = await sharp(parsed.gain, { ignoreIcc: true })
       .removeAlpha()
       .raw()
@@ -85,7 +100,7 @@ for (const [quality, tolerance] of [
       const decoded = codec.inspect(bytes, headroom)
       for (const [p, patch] of patches.entries()) {
         const index = 32 * 385 + p * 64 + 32
-        const base = to2020([0, 1, 2].map((c) => srgbLinear(ordinary[index * 3 + c] / 255)))
+        const base = referenceBase2020(baseSamples, 32 + p * 64, 32)
         const map = [0, 1, 2].map((c) => gain.data[index * 3 + c] / 255)
         const reconstructed = reconstruct(base, map, parsed.metadata, headroom)
         const expected = renderHdrContent(patch as [number, number, number]).rgb

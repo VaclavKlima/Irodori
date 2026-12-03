@@ -9,7 +9,10 @@ import sharp from 'sharp'
 import { halfFloat, loadUltraHdr } from '../src/main/export/codec'
 import { encodeExportHdr, nativeEncoderPath, verifyExportEncoder } from '../src/main/export/encoder'
 import { validatePrimary } from '../src/main/export/jpeg'
-import { fromHalf, readGainJpeg, reconstruct, srgbLinear, to2020 } from './export-reference'
+import { nativeCodecChecksum } from '../src/shared/export-codec'
+import { fromHalf, readGainJpeg, reconstruct } from './export-reference'
+import { jpegReferencePrerequisite, readJpegReferenceSamples } from './jpeg-ycbcr-reference.helpers'
+import { referenceBase2020 } from './jpeg-ycbcr-model.helpers'
 
 const execute = promisify(execFile)
 
@@ -34,6 +37,8 @@ for (const [quality, tolerance] of [
   [80, 0.1],
 ])
   test(`native best-quality encoder preserves the primary and independent HDR reconstruction at quality ${quality}`, async ({}, info) => {
+    const prerequisite = jpegReferencePrerequisite()
+    test.skip(!prerequisite.available, prerequisite.available ? '' : prerequisite.reason)
     const directory = info.outputPath('native')
     await mkdir(directory)
     const width = 384,
@@ -72,6 +77,7 @@ for (const [quality, tolerance] of [
     const ordinary = await sharp(result.output).raw().toBuffer()
     expect(ordinary.equals(await sharp(sdr).raw().toBuffer())).toBe(true)
     const parsed = readGainJpeg(result.output)
+    const baseSamples = readJpegReferenceSamples(parsed.primary, 'base-ycbcr', prerequisite)
     const gain = await sharp(parsed.gain, { ignoreIcc: true })
       .removeAlpha()
       .raw()
@@ -97,7 +103,7 @@ for (const [quality, tolerance] of [
       }
       for (let p = 0; p < patches.length; p++) {
         const index = 32 * width + p * 64 + 32
-        const base = to2020([0, 1, 2].map((c) => srgbLinear(ordinary[index * 3 + c] / 255)))
+        const base = referenceBase2020(baseSamples, 32 + p * 64, 32)
         const map = [0, 1, 2].map((c) => gain.data[index * 3 + c] / 255)
         const expected = reconstruct(base, map, parsed.metadata, headroom)
         for (let c = 0; c < 3; c++) {
@@ -224,7 +230,7 @@ test('Linux Auto propagates a checksummed native helper error without encoding a
   await chmod(executable, 0o755)
   await writeFile(
     join(native, 'SHA256SUMS'),
-    `${createHash('sha256').update(script).digest('hex')}  irodori-ultrahdr\n`,
+    nativeCodecChecksum(createHash('sha256').update(script).digest('hex')),
   )
   await expect(verifyExportEncoder(bundle, 'auto')).resolves.toBeUndefined()
   const { sdr, half } = await tinyInput()

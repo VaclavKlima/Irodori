@@ -64,6 +64,7 @@ const source = join(working, 'libultrahdr-2.0.2')
 const jpegSource = join(working, 'libjpeg-turbo-3.1.0')
 const jpegBuild = join(working, 'jpeg-build')
 const codecBuild = join(working, 'codec-build')
+run('sh', [join(root, 'scripts/ultrahdr/patch-encoder.sh'), source])
 run(cmake, [
   '-S',
   jpegSource,
@@ -133,6 +134,11 @@ const manifest = {
     [
       'scripts/ultrahdr/build-linux.mjs',
       'scripts/ultrahdr/bridge.cpp',
+      'scripts/ultrahdr/patch-encoder.sh',
+      'scripts/ultrahdr/maximum-quality.patch',
+      'scripts/ultrahdr/maximum-quality.h',
+      'scripts/ultrahdr/write-native-checksum.mjs',
+      'src/shared/export-codec.ts',
       'native/irodori-codec/Cargo.toml',
       'native/irodori-codec/Cargo.lock',
       'native/irodori-codec/build.rs',
@@ -159,7 +165,7 @@ const staged = join(destination, `irodori-ultrahdr-${process.pid}.tmp`)
 copyFileSync(binary, staged)
 chmodSync(staged, 0o755)
 renameSync(staged, join(destination, 'irodori-ultrahdr'))
-writeFileSync(join(destination, 'SHA256SUMS'), `${manifest.binaryHash}  irodori-ultrahdr\n`)
+run(process.execPath, [join(root, 'scripts/ultrahdr/write-native-checksum.mjs'), destination])
 writeFileSync(join(destination, 'build-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
 console.log(
   JSON.stringify({ binary: join(destination, 'irodori-ultrahdr'), evidence: working }, null, 2),

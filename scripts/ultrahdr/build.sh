@@ -14,6 +14,7 @@ fi
 printf '%s\n' 'aa8d193bb887c348c419780511dd03b374f4e07af8812b6d3f80c8537cf1ef2c  source.tar.gz' '35fec2e1ddfb05ecf6d93e50bc57c1e54bc81c16d611ddf6eff73fff266d8285  jpeg.tar.gz' | shasum -a 256 -c -
 tar -xzf source.tar.gz
 tar -xzf jpeg.tar.gz
+sh "$IRODORI_EXPORT_ROOT/scripts/ultrahdr/patch-encoder.sh" libultrahdr-2.0.2
 # Explicitly single-threaded, including hosts that report multiple logical cores.
 python3 -c 'from pathlib import Path; p=Path("libultrahdr-2.0.2/lib/src/jpegr.cpp"); s=p.read_text(); old="return (std::max)(1u, std::thread::hardware_concurrency());"; assert s.count(old)==1; p.write_text(s.replace(old,"return 1u;"))'
 # Exact decoder math prevents coarse LUT errors on wide-range ISO gain maps.

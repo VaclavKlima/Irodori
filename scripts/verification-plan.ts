@@ -728,6 +728,7 @@ const definitions: Suite[] = [
     explicitOnly: true,
   },
   { file: 'export-encoder-selection', group: 'service', scopes: ['library'] },
+  { file: 'export-gain-map-quality', group: 'service', scopes: ['library'] },
   { file: 'export-native', group: 'raw-gpu', scopes: ['library'] },
   { file: 'export-native-fullsize', group: 'raw-gpu', scopes: [] },
   { file: 'export-context', group: 'raw-gpu', scopes: ['library', 'mcp'] },

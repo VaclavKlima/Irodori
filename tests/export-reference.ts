@@ -16,6 +16,8 @@ export function readGainJpeg(bytes: Buffer) {
   const gain = bytes.subarray(soi)
   const namespace = Buffer.from('urn:iso:std:iso:ts:21496:-1\0')
   let packet: Buffer | undefined
+  const quantization: Buffer[] = [],
+    huffman: Buffer[] = []
   for (let p = 2; p + 4 < gain.length;) {
     const marker = gain[p + 1],
       length = gain.readUInt16BE(p + 2)
@@ -23,6 +25,8 @@ export function readGainJpeg(bytes: Buffer) {
     const data = gain.subarray(p + 4, p + 2 + length)
     if (marker === 226 && data.subarray(0, namespace.length).equals(namespace))
       packet = data.subarray(namespace.length)
+    if (marker === 0xdb) quantization.push(data)
+    if (marker === 0xc4) huffman.push(data)
     p += length + 2
   }
   if (!packet || packet.readUInt16BE(0) !== 0) throw new Error('Missing supported ISO metadata.')
@@ -68,7 +72,7 @@ export function readGainJpeg(bytes: Buffer) {
     alternateHeadroom,
     useBase: !!(flags & 64),
   }
-  return { primary: bytes.subarray(0, eoi + 2), gain, metadata }
+  return { primary: bytes.subarray(0, eoi + 2), gain, metadata, tables: { quantization, huffman } }
 }
 export const srgbLinear = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
 export function to2020(rgb: number[]) {

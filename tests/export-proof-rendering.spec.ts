@@ -11,6 +11,7 @@ import { neutralAdjustments, srgbTransform } from '../src/shared/adjustments'
 import { automaticLensSettings } from '../src/shared/lens'
 import { identityCrop } from '../src/shared/crop'
 import type { ExportOptions } from '../src/shared/export'
+import { EXPORT_CODEC_VERSION } from '../src/shared/export-codec'
 import { proofFixture } from './export-proof.helpers'
 import { sha } from './export.helpers'
 import { cropAdmission } from './crop-frame.helpers'
@@ -59,6 +60,7 @@ async function compare(
   const f = await proofFixture({ source, real: true })
   try {
     const proof = await f.proofs.request('dialog', { ...f.request(), options })
+    expect(proof.pipeline.codec).toBe(EXPORT_CODEC_VERSION)
     const primary = f.proofs.acquire(new URL(proof.primary.url))!
     const actual = await readFile(primary.path)
     primary.release()

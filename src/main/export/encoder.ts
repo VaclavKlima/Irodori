@@ -4,6 +4,7 @@ import { constants, existsSync } from 'node:fs'
 import { access, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { nativeCodecChecksum } from '../../shared/export-codec'
 import {
   exportHdrEncodePlan,
   ExportResourceError,
@@ -42,15 +43,14 @@ export async function nativeEncoderPath(directory?: string): Promise<string | un
   const root = join(directory, 'native', target),
     path = join(root, 'irodori-ultrahdr')
   if (!existsSync(root)) return undefined
-  const manifest = (await readFile(join(root, 'SHA256SUMS'), 'utf8')).trim()
-  const match = /^([a-f0-9]{64}) {2}irodori-ultrahdr$/.exec(manifest)
-  if (
-    !match ||
-    createHash('sha256')
-      .update(await readFile(path))
-      .digest('hex') !== match[1]
-  )
-    throw new Error('Bundled native Ultra HDR checksum mismatch.')
+  const manifest = await readFile(join(root, 'SHA256SUMS'), 'utf8')
+  const sha256 = createHash('sha256')
+    .update(await readFile(path))
+    .digest('hex')
+  if (manifest !== nativeCodecChecksum(sha256))
+    throw new Error(
+      'Bundled native Ultra HDR checksum or encoding policy mismatch. Rebuild with npm run build:export-native.',
+    )
   await access(path, constants.X_OK)
   return path
 }

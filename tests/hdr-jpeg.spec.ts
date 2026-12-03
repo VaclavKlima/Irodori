@@ -1,4 +1,4 @@
-import { seedFixtureEdits } from './catalog-fixture.helpers'
+import { fixtureFolder } from './folder-storage.helpers'
 import { test, expect } from '@playwright/test'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -153,43 +153,35 @@ test('existing JPEG records are recognized from bytes and preserve history', asy
   const info = test.info()
   const fixture = await exportFixture(0, new PreviewProcess(resolve('out/main/preview-worker.js'))),
     directory = info.outputPath('existing')
-  await mkdir(directory)
-  const image = await hdrJpegFixture(directory),
-    id = sha(image.bytes),
-    original = join(fixture.library.root, 'originals', id)
-  await mkdir(original)
-  await writeFile(join(original, 'original.jpg'), image.bytes)
-  const photo: Photo = {
-    id,
-    filename: 'authored-hdr.jpg',
-    format: 'JPG',
-    width: image.width,
-    height: image.height,
-    importedAt: new Date().toISOString(),
-    bytes: image.bytes.length,
-    previewSource: 'image',
-    thumbnailUrl: '',
-    previewUrl: '',
-  }
-  fixture.db
-    .prepare("INSERT INTO photos VALUES (?, ?, ?, 'display-referred-v1')")
-    .run(id, photo.importedAt, JSON.stringify(photo))
-  fixture.db.prepare('INSERT INTO processing VALUES (?, ?)').run(
-    id,
-    JSON.stringify({
-      metadata: { ...processingMetadata({}, []), version: 3 },
-      settings: automaticLensSettings,
-      revision: 0,
-    }),
-  )
-  seedFixtureEdits(fixture.db)
   try {
+    await mkdir(directory)
+    const image = await hdrJpegFixture(directory),
+      id = sha(image.bytes),
+      folder = join(fixture.root, 'prior-import'),
+      publish = await fixtureFolder(fixture.library.catalogCommands, folder)
+    const photo: Photo = {
+      id,
+      filename: 'authored-hdr.jpg',
+      format: 'JPG',
+      width: image.width,
+      height: image.height,
+      importedAt: new Date().toISOString(),
+      bytes: image.bytes.length,
+      previewSource: 'image',
+      thumbnailUrl: '',
+      previewUrl: '',
+    }
+    // The local-only legacy record needs a readable source but has no authored portable history.
+    await publish(photo, image.bytes, { ...processingMetadata({}, []), version: 3 })
+    expect(
+      fixture.db.prepare('DELETE FROM portable_bindings WHERE local_id = ?').run(id).changes,
+    ).toBe(1)
     const history = await fixture.library.getEditHistory(id)
     expect(history.settings.processing).toBe('hdr-v1')
     expect(history.snapshots).toHaveLength(1)
     expect(history.revision).toBe(0)
     expect((await fixture.library.exports.prepare([id])).hdr).toBe(1)
-    expect(sha(await readFile(join(original, 'original.jpg')))).toBe(id)
+    expect(sha(await readFile(join(folder, photo.filename)))).toBe(id)
   } finally {
     await fixture.close()
   }

@@ -9,6 +9,8 @@ explicit errors, not automatic WASM restart. WASM decoding and independent encod
 references remain live. `npm run build:export-native` keeps the accepted Mac C++
 build and the Linux Rust build.
 
+The [Q100 encoder policy](../../vendor/ultrahdr/README.md) is applied inside the common library, not in either host. Rebuild the Linux helper after updating: an old single-line checksum manifest is rejected before use. The dated qualification below describes the previous codec version.
+
 The attempted common Rust host now compiles on macOS, but its exact full-size
 binary16 reconstruction gate failed at headrooms 2 and 4. It is **not adopted**.
 Directly invoking `scripts/ultrahdr/build-linux.mjs` on macOS produces only a unique

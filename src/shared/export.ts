@@ -1,4 +1,5 @@
 import { MAX_FRAME_BYTES } from './preview-frame'
+import { EXPORT_CODEC_VERSION } from './export-codec'
 import {
   outputSharpeningMode,
   type OutputSharpeningMode,
@@ -7,7 +8,7 @@ import {
 
 export const EXPORT_VERSION = 1 as const
 export const EXPORT_RENDERING_VERSION = 'jpeg-linear-lanczos3-v8-masked-texture'
-export const EXPORT_CODEC_VERSION = 'libultrahdr-2.0.2-iso-native-v1'
+export { EXPORT_CODEC_VERSION }
 export const EXPORT_RESIZE_VERSION = 'linear-lanczos3-pixel-centers-replicate-gpu-v2'
 export const EXPORT_MAX_DIMENSION = 32768
 export const EXPORT_MAX_PIXELS = MAX_FRAME_BYTES / 16

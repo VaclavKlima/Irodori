@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { createHash } from 'node:crypto'
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -43,6 +44,10 @@ test('Auto selects the qualified encoder before execution and never restarts a f
       expect(result.backend).toBe('wasm')
       expect(result.fallback).toBeUndefined()
     } else await expect(verifyExportEncoder(bundle)).rejects.toThrow('checksum')
+    // Older builds had a valid digest, but no declaration of the encoding policy.
+    const oldDigest = createHash('sha256').update('deliberately invalid candidate').digest('hex')
+    await writeFile(join(target, 'SHA256SUMS'), `${oldDigest}  irodori-ultrahdr\n`)
+    await expect(verifyExportEncoder(bundle, 'native')).rejects.toThrow('encoding policy mismatch')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -28,6 +28,7 @@ fi
 printf '%s\n' 'aa8d193bb887c348c419780511dd03b374f4e07af8812b6d3f80c8537cf1ef2c  source.tar.gz' '35fec2e1ddfb05ecf6d93e50bc57c1e54bc81c16d611ddf6eff73fff266d8285  jpeg.tar.gz' | shasum -a 256 -c -
 tar -xzf source.tar.gz
 tar -xzf jpeg.tar.gz
+sh "$IRODORI_EXPORT_ROOT/scripts/ultrahdr/patch-encoder.sh" libultrahdr-2.0.2
 # Native builds keep upstream's bounded (at most four) encoder threads.
 cmake -S libjpeg-turbo-3.1.0 -B jpeg-build -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=OFF -DWITH_SIMD=ON -DWITH_TURBOJPEG=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
 cmake --build jpeg-build -j 4 --target jpeg-static
@@ -36,5 +37,4 @@ cmake --build build -j 4
 clang++ -std=c++17 -O3 -mmacosx-version-min=13.0 -Ilibultrahdr-2.0.2 \
   "$IRODORI_EXPORT_ROOT/scripts/ultrahdr/native.cpp" "$IRODORI_EXPORT_ROOT/scripts/ultrahdr/bridge.cpp" \
   build/libuhdr.a jpeg-build/libjpeg.a -o "$IRODORI_NATIVE_OUTPUT/irodori-ultrahdr"
-cd "$IRODORI_NATIVE_OUTPUT"
-shasum -a 256 irodori-ultrahdr > SHA256SUMS
+node "$IRODORI_EXPORT_ROOT/scripts/ultrahdr/write-native-checksum.mjs" "$IRODORI_NATIVE_OUTPUT"

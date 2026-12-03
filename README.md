@@ -106,6 +106,8 @@ Select photos in Editor or Library and click **Export**, or use the shared photo
 
 Choose a destination once; it is remembered across restarts. **Maximum quality**, **High quality** and **Smaller file** use JPEG quality 100, 90 and 80 at original size. Auto produces HDR JPEG for verified HDR RAWs, merge results and supported HDR JPEGs, and SDR JPEG for other raster inputs. Quality 100 remains lossy. **Custom…** configures output, dimensions, optional Lanczos3 enlargement, names, metadata and collision handling; **Last custom** reuses the last accepted Custom settings. Existing files are renamed or skipped and never replaced.
 
+For smooth HDR skies, choose **Maximum quality** or a **Custom** HDR JPEG at quality **100**. Both use the same quality-first gain map. File size depends on the photograph and dimensions; this does not change the SDR image, RAW preview or photo edits.
+
 Background tasks retain exported/skipped/failed counts and **Show in folder**. You can continue editing or cancel; completed files remain. HDR JPEG carries a controlled SDR primary for ordinary readers and an ISO 21496-1 gain map for compatible HDR readers. ISO gain-map JPEGs reimport with HDR recognition; SDR mode retains their authored primary image. Other HDR formats and physical display brightness remain separate verification gates. See [JPEG export](docs/features/export.md) for privacy, recovery and compatibility details.
 
 ## Start developing
