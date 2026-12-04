@@ -58,7 +58,17 @@ For [maximized startup](https://github.com/VaclavKlima/Irodori/issues/169), the
 unsigned app and `npm run dev` both opened at the full 1800 × 1063 work area on
 an M4 Pro Mac without entering full screen. The packaged window could be restored
 and resized to 1100 × 700 content, then reopened maximized on the next launch.
-[Bazzite and Windows verification](https://github.com/VaclavKlima/Irodori/issues/170) remains open.
+
+On Bazzite 45.20261125 (GNOME 51.1, Wayland, Electron 44.3.0), two isolated
+`npm run dev` launches received a 3440 × 1408 maximized Wayland surface on the
+3440 × 1440 primary monitor, leaving the 32 px GNOME bar. The Linux package
+opened maximized, not full screen, on the second monitor's 1920 × 1080 work
+area. After restoring to 1180 × 720 content, a second-instance activation
+preserved that window and size; quitting and reopening the same profile
+maximized it again. The two background-testing targets passed 1,144 cases
+with no skips in 103.36 s; six hidden launches recorded no show/focus events.
+This tests native window management, not HDR display behavior. Windows remains
+unverified in [#170](https://github.com/VaclavKlima/Irodori/issues/170).
 
 ```sh
 npm run verify -- --target desktop-package --foreground
