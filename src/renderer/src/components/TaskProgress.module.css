@@ -1,7 +1,6 @@
 .center {
   position: relative;
   z-index: 20;
-  margin-left: auto;
   min-width: 0;
   height: 100%;
 }

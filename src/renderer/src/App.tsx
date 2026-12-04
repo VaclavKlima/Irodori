@@ -69,6 +69,12 @@ import { OpenPhotoActions } from './components/OpenPhotoActions'
 import { usePhotoFolders } from './hooks/usePhotoFolders'
 import { ImportDialog } from './components/ImportDialog'
 import { TaskCenter } from './components/TaskCenter'
+import {
+  AboutControl,
+  PerformanceControl,
+  PhotoSaveControl,
+  type StatusPanel,
+} from './components/StatusDisclosures'
 import { useLibrary } from './hooks/useLibrary'
 import { DeleteDialog } from './components/DeleteDialog'
 import { PhotoContextMenu, type MenuInitialFocus } from './components/PhotoContextMenu'
@@ -163,7 +169,11 @@ export function App() {
   const [exportProofActive, setExportProofActive] = useState(false)
   const [preparingExport, setPreparingExport] = useState(false)
   const [tasks, setTasks] = useState<BackgroundTask[]>([])
-  const [tasksOpen, setTasksOpen] = useState(false)
+  const [statusPanel, setStatusPanel] = useState<StatusPanel>(null)
+  const tasksOpen = statusPanel === 'tasks'
+  const setTasksOpen = useCallback((open: boolean) => {
+    setStatusPanel((current) => (open ? 'tasks' : current === 'tasks' ? null : current))
+  }, [])
   const [importOpen, setImportOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [error, setError] = useState('')
@@ -203,6 +213,7 @@ export function App() {
     [saveWorkspace],
   )
   const consoleToggleRef = useRef<HTMLButtonElement>(null)
+  const focusConsoleToggle = useCallback(() => consoleToggleRef.current?.focus(), [])
   const importButtonRef = useRef<HTMLButtonElement>(null)
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
   const editorPreviewPolicy = selectEditorPreviewPolicy(appInfo?.platform ?? null)
@@ -751,7 +762,7 @@ export function App() {
       setTasksOpen(false)
       setDeleteTargets(frozen)
     },
-    [closeContextMenu],
+    [closeContextMenu, setTasksOpen],
   )
   const requestDeletion = useCallback(
     async (requestedTargets?: readonly PhotoReference[]) => {
@@ -913,7 +924,7 @@ export function App() {
     } catch (error) {
       setError(String(error))
     }
-  }, [openPhoto, finishMergeHandoff])
+  }, [openPhoto, finishMergeHandoff, setTasksOpen])
   const dismissTask = useCallback(
     async (id: string) => {
       await window.irodori.dismissTask(id)
@@ -1877,28 +1888,36 @@ export function App() {
 
         <div className={styles.statusLeft}>
           <span>Local library</span>
+          <span className={styles.statusSeparator}>/</span>
+          <span>
+            {library.storedTotal.toLocaleString()}{' '}
+            {library.storedTotal === 1 ? 'photograph' : 'photographs'}
+          </span>
           {recovery.status && (
             <span role="status">
               {recovery.status}{' '}
               <button onClick={() => void checkpoint.retry().catch(() => {})}>Retry</button>
             </span>
           )}
-          <span className={styles.statusSeparator}>/</span>
-          <span>{library.storedTotal} photographs</span>
+          <PhotoSaveControl
+            panel={statusPanel}
+            setPanel={setStatusPanel}
+            fallbackFocus={focusConsoleToggle}
+            onError={setError}
+          />
         </div>
-        <TaskCenter
-          onOpenResult={openResult}
-          tasks={tasks}
-          open={tasksOpen}
-          onOpenChange={setTasksOpen}
-          onCancel={window.irodori.cancelTask}
-          onDismiss={dismissTask}
-          getErrors={window.irodori.getTaskErrors}
-        />
         <div className={styles.statusRight}>
-          <span className={styles.version} data-testid="app-version">
-            {appInfo ? `v${appInfo.version}` : 'Starting…'}
-          </span>
+          <PerformanceControl panel={statusPanel} setPanel={setStatusPanel} />
+          <TaskCenter
+            onOpenResult={openResult}
+            tasks={tasks}
+            open={tasksOpen}
+            onOpenChange={setTasksOpen}
+            onCancel={window.irodori.cancelTask}
+            onDismiss={dismissTask}
+            getErrors={window.irodori.getTaskErrors}
+          />
+          {appInfo && <AboutControl panel={statusPanel} setPanel={setStatusPanel} info={appInfo} />}
         </div>
       </footer>
       {contextMenu && (

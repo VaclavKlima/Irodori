@@ -141,7 +141,7 @@ test(
               await key('Down')
               await key('Enter')
             } else if (dismissal === 'escape') await key('Escape')
-            else await click(page.getByTestId('app-version'))
+            else await click(page.getByText('Local library', { exact: true }))
             await expect.poll(() => select.evaluate((node) => node.matches(':open'))).toBe(false)
             await expect(select).toHaveValue(dismissal === 'escape' ? 'standard' : 'hdr')
             await expect.poll(refreshCount, { timeout: 5000 }).toBeGreaterThan(before)

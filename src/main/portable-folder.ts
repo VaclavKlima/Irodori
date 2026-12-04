@@ -242,7 +242,9 @@ export function openPortableFolder(
     throw new Error('The folder settings must be an ordinary file.')
   if (write && (!permissions(directory) || !permissions(path)))
     throw new Error('The folder settings are read-only.')
-  const db = new DatabaseSync(path, { readOnly: !write })
+  // Preview reads and the catalog writer use separate connections to this DELETE-journal
+  // database. Let a brief commit lock clear, but never replay a write or wait indefinitely.
+  const db = new DatabaseSync(path, { readOnly: !write, timeout: 50 })
   try {
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;')
     if (db.prepare('PRAGMA application_id').get()?.application_id !== applicationId)

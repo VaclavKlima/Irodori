@@ -156,6 +156,7 @@ import {
   type ApplicationCommit,
 } from './edit-application-store'
 import { EditTransfers } from './edit-transfer'
+import { EditSaveFeedback } from './edit-save-feedback'
 import { PresetReadStore } from './preset-store'
 import { EditCheckpointReadStore } from './edit-checkpoint-store'
 import { EditComparisons } from './edit-comparisons'
@@ -316,6 +317,12 @@ const emptyReviewCounts = (): ReviewCounts => ({
 
 export class PhotoLibrary {
   readonly scheduler = new WorkScheduler()
+  readonly editSaves = new EditSaveFeedback(
+    (id) => this.find(id)?.filename ?? id,
+    (editSaveStatus) => {
+      if (!this.closed) this.emit({ editSaveStatus })
+    },
+  )
   private activities = new ForegroundActivities(this.scheduler)
   private importSuppression = new Map<string, Set<string>>()
   readonly fullPreviews: FullPreviews
@@ -2104,20 +2111,26 @@ export class PhotoLibrary {
     retouchAsset?: RetouchAsset,
     depthBase?: Uint8Array,
   ): Promise<EditState> {
-    this.assertRecovered()
-    const confirmed = await this.write({
-      operation: 'edits.commit',
-      payload: {
-        history,
-        expectedRevision,
-        application,
-        maskChunks,
-        maskBases,
-        checkpointRestore,
-        retouchAsset,
-        depthBase,
-      },
-    })
+    const write = () => {
+      this.assertRecovered()
+      return this.write({
+        operation: 'edits.commit',
+        payload: {
+          history,
+          expectedRevision,
+          application,
+          maskChunks,
+          maskBases,
+          checkpointRestore,
+          retouchAsset,
+          depthBase,
+        },
+      })
+    }
+    // Batch applications already retain per-photo outcomes in Background tasks.
+    const confirmed = application
+      ? await write()
+      : await this.editSaves.observe(history.photoId, write)
     this.retouch?.invalidate(confirmed.history.photoId)
     if (!this.closed) this.fullPreviews.settingsChanged(confirmed.history.photoId)
     if (!this.closed)

@@ -507,7 +507,10 @@ for (const scenario of scenarios)
           await popupKey('Escape')
           await expect(aspect).toHaveValue('free')
         } else {
-          await popupClick(page.getByTestId('app-version'), 'native click outside the picker')
+          await popupClick(
+            page.getByText('Local library', { exact: true }),
+            'native click outside the picker',
+          )
           await expect(aspect).toHaveValue('free')
         }
         await expect

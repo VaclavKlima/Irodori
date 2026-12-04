@@ -98,6 +98,12 @@ comparison and diagnostics. The lower-right capsule contains dimensions and zoom
 layout, controls and ownership rules are recorded in the
 [design system](docs/design-system.md).
 
+The bottom bar keeps Console and the library count on the left. A slow photo
+save appears there; if a write fails, **Details** identifies the photo and the
+reason. On the right, hover or focus the activity icon for Irodori's CPU and
+resident memory, open **Background tasks** for progress and results, or click
+the version for **About Irodori**. Unavailable readings are not shown as zero.
+
 The [scrolling and recovery standard](docs/scrolling-design.md) covers continuous browsing in Editor Photos, Library, import review, and task errors. Mode, selection, focus, search/grouping/folds, list anchors, Console visibility, and active-photo zoom recover from committed workspace checkpoints after restart or a crash.
 
 ## Export photographs

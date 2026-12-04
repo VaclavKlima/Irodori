@@ -17,6 +17,8 @@ interface Suite {
   explicitOnly?: boolean
 }
 const definitions: Suite[] = [
+  { file: 'status-bar-model', group: 'node', scopes: ['ui', 'library'] },
+  { file: 'status-bar-ui', group: 'electron', scopes: ['ui', 'library'], exclusive: true },
   { file: 'portable-edits', group: 'service', scopes: ['adjustments', 'library'] },
   {
     file: 'retouch-lifecycle',
@@ -1047,6 +1049,8 @@ const definitions: Suite[] = [
     file,
     group: 'electron' as const,
     scopes: ['library'] as Scope[],
+    // The open performance sheet dismisses on native blur during the live import.
+    exclusive: file === 'background-import',
   })),
   { file: 'editor-mcp', group: 'electron', scopes: ['mcp', 'adjustments'] },
   { file: 'editor-mcp-raw', group: 'raw-gpu', scopes: ['mcp', 'adjustments'] },

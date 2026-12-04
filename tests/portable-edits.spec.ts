@@ -95,6 +95,30 @@ function version(owner: CatalogMutations, photoId: string, name: string) {
 }
 const digest = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex')
 
+test('portable connections allow brief lock contention but never take over an active writer', () => {
+  const root = mkdtempSync(join(tmpdir(), 'irodori-save-lock-'))
+  try {
+    const binding = newBinding(join(root, 'photos'))
+    const owner = openPortableFolder(binding.directory, true).db
+    try {
+      owner.exec('BEGIN IMMEDIATE')
+      const peer = openPortableFolder(binding.directory, true).db
+      try {
+        expect(peer.prepare('PRAGMA busy_timeout').get()?.timeout).toBe(50)
+        expect(() => peer.exec('BEGIN IMMEDIATE')).toThrow(/locked/)
+        owner.exec('ROLLBACK')
+        peer.exec('BEGIN IMMEDIATE; ROLLBACK')
+      } finally {
+        peer.close()
+      }
+    } finally {
+      owner.close()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('portable history, redo, named Versions, generated masks and Retouch pixels reopen, copy independently and reject stale writes', () => {
   const root = mkdtempSync(join(tmpdir(), 'irodori-portable-edits-')),
     first = profile(),
