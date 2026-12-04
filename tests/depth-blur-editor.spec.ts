@@ -9,11 +9,14 @@ import sharp from 'sharp'
 import { agentTools } from '../src/main/agent/policy'
 import type { DepthDraft, DepthAction, DepthTarget, DepthView } from '../src/shared/depth-blur'
 import { expect, test } from './electron.fixture'
+import { minimumAdjustmentWindow } from './adjustment-input.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { agentCliFixture, runAgentHook } from './agent-cli.helpers'
 import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
 import { acceptedExport, completedTask } from './professional-editing-acceptance.helpers'
 import {
+  depthPresentationInfo,
   depthWindowReference,
   observeDepthPixels,
   observeDepthRequests,
@@ -56,13 +59,7 @@ test('draws and replays brushed pixels through the Editor and managed Console, s
     'keyboard',
   )
   const [photo] = (await page.evaluate(() => window.irodori.listPhotos())).photos
-  await activateButton(page.getByTestId('console-toggle'))
-  const win = await app.browserWindow(page)
-  await win.evaluate((w) => {
-    w.unmaximize()
-    w.setContentSize(1100, 700)
-  })
-  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1100, 700])
+  await minimumAdjustmentWindow(app, page)
   await activateButton(page.getByRole('tab', { name: 'Blur', exact: true }))
   const panel = page.getByRole('region', { name: 'Depth Blur' }),
     surface = page.getByTestId('depth-surface')
@@ -365,6 +362,8 @@ test('paints a feathered depth stroke live, keeps it through release, and pans t
   const pixels = await observeDepthPixels(page),
     requests = await observeDepthRequests(app)
   try {
+    // At 100% the flamingo must extend beyond the viewport in order to exercise panning.
+    await setEditorContentSize(app, page, 1440, 900)
     await activateButton(page.getByRole('tab', { name: 'Blur', exact: true }))
     const panel = page.getByRole('region', { name: 'Depth Blur' }),
       surface = page.getByTestId('depth-surface')
@@ -802,6 +801,7 @@ for (const [label, file] of [
         window.irodori.setResourceSettings({ version: 1, ramMiB: null, vramMiB: 4096 }),
       )
       await importPhotos(app, page, [file], false, 'keyboard')
+      await setEditorContentSize(app, page, 1440, 900)
       const main = page.getByTestId('main-preview')
       const viewport = page.getByTestId('preview-viewport')
       const surface = page.getByTestId('depth-surface')
@@ -969,6 +969,10 @@ for (const [label, file] of [
         await activateButton(button('Undo stroke'))
         await expect(button('Undo stroke')).toBeDisabled()
         await expect(button('Redo stroke')).toBeEnabled()
+        info.annotations.push({
+          type: 'presentation',
+          description: await depthPresentationInfo(page),
+        })
         const display = await page.evaluate(() => window.irodori.getDisplayState())
         info.annotations.push({
           type: 'compositor',

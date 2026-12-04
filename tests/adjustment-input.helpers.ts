@@ -1,22 +1,10 @@
 import type { ElectronApplication, Locator, Page } from '@playwright/test'
 import { expect } from '@playwright/test'
 import { activateButton } from './button.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 
 export async function minimumAdjustmentWindow(app: ElectronApplication, page: Page) {
-  const native = await app.browserWindow(page)
-  await native.evaluate((window) => {
-    window.unmaximize()
-    window.setContentSize(1100, 700)
-  })
-  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1100, 700])
-  await expect
-    .poll(() =>
-      native.evaluate((window) => {
-        const bounds = window.getContentBounds()
-        return [bounds.width, bounds.height]
-      }),
-    )
-    .toEqual([1100, 700])
+  await setEditorContentSize(app, page, 1100, 700)
   const toggle = page.getByTestId('console-toggle')
   if ((await toggle.getAttribute('aria-expanded')) !== 'true') await activateButton(toggle)
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')

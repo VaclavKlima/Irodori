@@ -55,7 +55,7 @@ At 400% zoom on both adapters, a 20-pixel brush at full feather produced 37 dist
 
 Sources are limited to 32 megapixels and 8192 pixels per side. A pass accepts up to 256 strokes, 4096 points per stroke and 65,536 total points. Fine toes, spokes, hair, glass and reflections can require manual correction. The photographic checks qualify the inspected subjects and painted regions. Other scenes and physical HDR display appearance need their own evidence. [Implementation and device results](https://github.com/VaclavKlima/Irodori/issues/154) · [Apple Silicon verification](https://github.com/VaclavKlima/Irodori/issues/155)
 
-## HDR view switching on Apple Silicon
+## HDR view switching
 
 Before the fix, switching from Photo to Map on the committed Sony ZV-1 RAW reproduced the GPU error on an Apple M4 Pro running macOS 26.7. The Editor now waits until the working frame matches the requested HDR asset URL, pixel hash and prepared-mask identity.
 
@@ -63,10 +63,34 @@ All nine `depth-blur-editor` and `crop-working-preview-ui` cases passed on this 
 
 Foreground compositor checks on December 1 captured 1,858 native window samples on the Sony RAW and 998 on the SDR flamingo JPEG. With Map or Overlay preparation deliberately held, the sampled region stayed on Photo and switched directly to the selected view. It also stayed on Map during a delayed return to Photo. Repeat switches and rapid selections preserved the final pixels, 100% zoom, a 40-pixel pan on each axis, background blur at 80 and one undoable stroke. The settled Map and Overlay samples matched independent inspections of the same region within 10 levels per 8-bit channel. Each draft requested the Overlay photograph once.
 
-On the M4 Pro with macOS 26.7 and Electron 44.3.0, all six Depth Blur Editor and five crop working-preview cases passed in a foreground run reporting HDR Display P3. Including shared checks, the run took 132.60 seconds with 1,113 passes and zero failures. The runner reported incomplete for 34 Linux x64 native RAW checks. Verification on both Bazzite Radeon adapters remains open. [Regression #156](https://github.com/VaclavKlima/Irodori/issues/156) · [Bazzite #157](https://github.com/VaclavKlima/Irodori/issues/157)
+On the M4 Pro with macOS 26.7 and Electron 44.3.0, all six Depth Blur Editor and five crop working-preview cases passed in a foreground run reporting HDR Display P3. Including shared checks, the run took 132.60 seconds with 1,113 passes and zero failures. The runner reported incomplete for 34 Linux x64 native RAW checks. [Regression #156](https://github.com/VaclavKlima/Irodori/issues/156) · [Bazzite verification #157](https://github.com/VaclavKlima/Irodori/issues/157)
 
-## Focus range bar on Apple Silicon
+**Bazzite, December 4:** The foreground cases used the Sony RAW and SDR flamingo
+on the LG monitor at 1×, GNOME Wayland in SDR, automatic RAM and 4096 MiB GPU.
+The configured depth canvases reported RDNA 3 (RX 7900 XTX) and RDNA 2 (610M).
+The direct Photo/Map/Overlay transitions passed on both: 957/681 compositor
+samples on the XTX and 1,246/538 on the 610M (RAW/raster). The pan cases set a
+1440 × 900 content area so the native-size photograph actually extends beyond
+the viewport, including on an ultrawide desktop. XTX: 1,152 passed in 155.80 s.
+610M: 1,151 passed, one brush-Undo assertion failed in 194.22 s; that exact
+case passed unchanged in a 21.5 s invocation. With the final shared native
+resize helper, the combined view-switch, crop working-preview and focus-range
+targets then passed **1,154 cases, zero failures or skips on each adapter**:
+158.32 s on XTX, 223.15 s on 610M. On the MSI monitor the RAW/raster cases
+sampled 1,750/1,155 frames on XTX and 1,976/1,069 on 610M. These checks cover
+HDR-source switching, not physical HDR presentation.
+
+## Focus range bar
 
 On December 1, 2026, the 24 px bar and its number fields fit the 1100 × 700 Editor with Console open on the M4 Pro. With background blur at 80 on the flamingo JPEG, dragging 40–60 to 55–75 sent zero depth updates and zero photo-frame requests during movement. Release sent one of each. The outline, grips and numbers held their released positions while the test delayed acknowledgement. The same 20-point interval stopped at 0–20 and 80–100. Both tabs remained independently draggable when they met at 20.
+
+On December 4 the same foreground pointer, keyboard, number-entry, sampled-focus
+and one-Undo checks passed on **both Bazzite Radeons**. The configured depth
+canvas reported RDNA 3 on the RX 7900 XTX and RDNA 2 on the 610M; the native
+workers used the corresponding PCI devices. The actual 1100 × 700 captures
+showed the bar and grips above the open Console. On the MSI monitor at 1×,
+GNOME 51.1 Wayland in SDR, `depth-focus-range` recorded 1,143 passes with
+no skips on each adapter (83.55 s and 88.05 s). The harness now waits for
+the restored Wayland bounds before accepting the resize. See [#159](https://github.com/VaclavKlima/Irodori/issues/159).
 
 The foreground Editor checks covered Tab and held arrows, Shift+Left/Right, Escape, invalid and fractional number entry, and Click to focus in Photo view. Apply advanced photo history by one revision and Undo removed the pass. On macOS 26.7 with Electron 44.3.0, both `depth-focus-range` cases passed. Including shared checks, the target recorded 1,104 passes and zero failures in 66.67 seconds. The runner reported incomplete for 34 Linux x64 native RAW cases. [Focus range follow-up](https://github.com/VaclavKlima/Irodori/issues/158) · [Bazzite verification](https://github.com/VaclavKlima/Irodori/issues/159)

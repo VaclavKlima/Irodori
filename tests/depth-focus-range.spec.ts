@@ -1,7 +1,8 @@
 import type { ElectronApplication, Locator, Page } from '@playwright/test'
 import { testUiMode } from '../scripts/test-ui-mode.mjs'
+import { minimumAdjustmentWindow } from './adjustment-input.helpers'
 import { activateButton } from './button.helpers'
-import { observeDepthRequests } from './depth-blur-feedback.helpers'
+import { depthPresentationInfo, observeDepthRequests } from './depth-blur-feedback.helpers'
 import { expect, test } from './electron.fixture'
 import { importPhotos } from './import.helpers'
 import { captureWindow } from './window-capture.helpers'
@@ -11,19 +12,16 @@ const flamingos =
 
 async function openRange(app: ElectronApplication, page: Page) {
   await importPhotos(app, page, [flamingos], false, 'keyboard')
-  await activateButton(page.getByTestId('console-toggle'))
-  const win = await app.browserWindow(page)
-  await win.evaluate((w) => {
-    w.unmaximize()
-    w.setContentSize(1100, 700)
-  })
-  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1100, 700])
+  await minimumAdjustmentWindow(app, page)
   await activateButton(page.getByRole('tab', { name: 'Blur', exact: true }))
   const panel = page.getByRole('region', { name: 'Depth Blur' })
   const button = (name: string) => panel.getByRole('button', { name, exact: true })
   await activateButton(button('Generate depth map'))
   const surface = page.getByTestId('depth-surface')
   await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60_000 })
+  test
+    .info()
+    .annotations.push({ type: 'presentation', description: await depthPresentationInfo(page) })
   const group = panel.getByRole('group', { name: 'Focus range' })
   const bar = group.getByTestId('depth-focus-bar')
   const far = group.getByRole('slider', { name: 'Far focus boundary' })
