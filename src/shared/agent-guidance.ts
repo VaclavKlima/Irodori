@@ -406,6 +406,7 @@ const guidance: Record<EditingGuidanceTopic, Omit<EditingGuidance, 'version' | '
       'irodori_inspect_depth_blur',
     ],
     limitations: [
+      'Depth Blur tools require the managed Console and its frozen active Editor photo. Standalone MCP can read this guide but cannot run its examples.',
       'Depth is relative to one photo. The map can miss thin edges or reflections. Console image inspections are bounded SDR PNGs.',
     ],
     examples: [
