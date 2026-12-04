@@ -11,13 +11,19 @@ import { fromHalf, readGainJpeg } from './export-reference'
 // Odd dimensions exercise JPEG padding and both diffusion directions at row edges.
 const width = 289,
   height = 65
-async function gradient() {
+const blackStart = 64,
+  blackEnd = 128
+async function gradient(blackStripe = false) {
   const hdr = new Uint16Array(width * height * 4),
     primary = Buffer.alloc(width * height * 3)
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const i = y * width + x,
-        t = (x - 32 + 0.25 * y) / (width - 32 + height / 4),
+      const i = y * width + x
+      if (blackStripe && x >= blackStart && x < blackEnd) {
+        hdr[4 * i + 3] = 0x3c00
+        continue
+      }
+      const t = (x - 32 + 0.25 * y) / (width - 32 + height / 4),
         value = 1.5 + 0.45 * t,
         rgb =
           x < 16
@@ -115,3 +121,33 @@ for (const backend of new Set([selectedExportEncoder(), 'wasm'] as const))
       expect(worstStep).toBeLessThan(0.015)
     }
   })
+
+test('Q100 stores achromatic unity gain without changing diffusion in other blocks', async () => {
+  const { hdr, sdr } = await gradient(true)
+  for (const backend of new Set([selectedExportEncoder(), 'wasm'] as const)) {
+    const directory = test.info().outputPath(backend)
+    await mkdir(directory)
+    const { output } = await encodeExportHdr(hdr, width, height, sdr, 100, 4, directory, backend)
+    validatePrimary(output, sdr)
+    const { metadata, gain } = readGainJpeg(output)
+    const unityCode = Math.round((-255 * metadata.min[0]) / (metadata.max[0] - metadata.min[0]))
+    expect(metadata.gamma).toEqual([1, 1, 1])
+    const decoded = await sharp(gain, { ignoreIcc: true }).removeAlpha().raw().toBuffer()
+    // Both edges are on 8×8 JPEG block boundaries. Inside the stripe the
+    // supplied SDR and HDR are both black, so the common log gain is zero.
+    const neutralRow = Buffer.alloc(3 * (blackEnd - blackStart), unityCode)
+    const outside = createHash('sha256')
+    for (let y = 0; y < height; y++) {
+      const row = decoded.subarray(3 * y * width, 3 * (y + 1) * width)
+      expect(
+        row.subarray(3 * blackStart, 3 * blackEnd).equals(neutralRow),
+        `${backend} row ${y}`,
+      ).toBe(true)
+      outside.update(row.subarray(0, 3 * blackStart)).update(row.subarray(3 * blackEnd))
+    }
+    // Decoded non-stripe RGB samples from the committed v2 WASM encoder.
+    expect(outside.digest('hex')).toBe(
+      '368c2440f34126d905e5ceba9dc2be4f51402d6a421cd97e6aed98212d1729ef',
+    )
+  }
+})

@@ -178,6 +178,11 @@ IRODORI_CODEC_ARCHIVE_DIR=/absolute/path/to/verified-codec-archives npm run buil
 
 The mask build needs Rust, a C++17 compiler, Python 3 and an archiver, with no Cargo crate downloads. macOS codec builds use CMake and the existing C++ host; Linux codec builds also use Rust.
 
+The HDR codec build also needs `patch`. On Apple Silicon the tracked helper is
+still v2: rebuild the accepted C++ host before a v3 development or desktop
+build. [Mac v3 qualification](https://github.com/VaclavKlima/Irodori/issues/171)
+is separate from the [Bazzite result](native/irodori-codec/README.md#v3-correction-and-bazzite-acceptance).
+
 See the [current mask host contract](native/irodori-cpu-render/README.md#current-contract--2026-11-03), [RAW source host](native/raw-source/README.md) and [HDR encoder](native/irodori-codec/README.md#build-and-package) for required tools, exact archive names and hashes, licenses and tool overrides. The Linux builders use pinned inputs without downloading dependencies. Native compilation alone does not establish image quality or application acceptance.
 
 Keep each runtime's executable, checksums, build records and licenses together. The application build validates and copies the runtime directories beside its workers; missing or invalid required helpers fail the build. Preserve the matching checked merge WASM and manifest with their source as well. Installing JavaScript dependencies is insufficient to reconstruct these runtime assets.

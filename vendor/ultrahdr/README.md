@@ -21,6 +21,11 @@ Alternatively mount the repository at `/work` in `emscripten/emsdk:4.0.20` and r
 
 All three builds apply the same [quality-100 encoder patch](../../scripts/ultrahdr/maximum-quality.patch) and [RGB error diffusion](../../scripts/ultrahdr/maximum-quality.h) to the verified upstream source before compiling. At Q100 the ISO offsets are `1/64` relative to SDR white; only the encoder's gain calculation (which takes nits) multiplies them by 203. Quantization uses the common min/max log range and two error rows, retaining three independent codes per pixel. Optimized Huffman tables change only the map's entropy coding, not its decoded samples. The SDR primary never passes through this quantizer. Other qualities keep upstream's best-quality path. There is no runtime switch or platform-specific algorithm. Rebuild stale native helpers: their checksum manifest must also declare the [current codec version](../../src/shared/export-codec.ts).
 
+Version 3 selects the float log-gain operation explicitly. At exactly zero
+log gain in all three channels it writes the nearest neutral map code, without
+changing the diffusion state carried to later pixels. The format, gain scale,
+offsets and dimensions are unchanged. See [the full-image Linux qualification](../../native/irodori-codec/README.md#v3-correction-and-bazzite-acceptance).
+
 Issue #86's real merged-HDR mask/export check exposed decoder lookup quantization:
 the existing 1024-entry sRGB inverse-transfer and gain tables exceeded the unchanged
 0.02 Float64 ISO error bound (0.04215 at display headroom 4.5144). The reproducible
@@ -44,8 +49,8 @@ the running app uses the bundled executable. It dynamically links the system
 C/C++ runtime, verified on the current Bazzite host. Broader distro packaging is
 unverified.
 
-The normal Linux x64 application build requires the helper and checks its digest
-and executable permission before copying the runtime. Package the generated
+The normal Linux x64 application build requires the helper and checks its digest,
+encoding-policy version and executable permission before copying the runtime. Package the generated
 `native/linux-x64` directory outside ASAR with `SHA256SUMS`, its build manifest,
 executable permission and existing codec notices. Linux Auto requires native;
 missing or failed helpers do not silently retry WASM encoding. The explicit WASM
@@ -56,6 +61,11 @@ decoder. Full-size equivalence and measured throughput are recorded in the
 ## Native macOS arm64 export
 
 `native/darwin-arm64/irodori-ultrahdr` is a statically linked command-line helper, invoked only by the isolated Node export worker after verification against its adjacent `SHA256SUMS`. It uses the same pinned source archives and `bridge.cpp`, enables ARM NEON in both libraries, keeps upstream's maximum of four encoding threads and explicitly selects `UHDR_USAGE_BEST_QUALITY`. libultrahdr retains accurate integer JPEG DCT (`JDCT_ISLOW`). No fast-math flags, reduced gain-map dimensions, reduced channels or alternative quality settings are used. The minimum build deployment target is macOS 13.0; installer and broader OS acceptance remain separate.
+
+The checked-in arm64 helper is v2. A v3 development or package build requires
+the rebuilt C++ binary and its matching generated checksum, not a new label on
+the old helper. [#171](https://github.com/VaclavKlima/Irodori/issues/171) tracks
+that build and its on-device acceptance.
 
 Rebuild on macOS arm64 with Xcode command-line tools and CMake:
 
