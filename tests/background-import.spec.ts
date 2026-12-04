@@ -5,6 +5,7 @@ import { expect, test } from './electron.fixture'
 import { choose, importPhotos } from './import.helpers'
 import { testUiMode } from '../scripts/test-ui-mode.mjs'
 import { activateButton } from './button.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 
 // Slow only the real original-file stream after review. No production test switch or bridge.
 async function slowCopies(app: ElectronApplication) {
@@ -85,11 +86,7 @@ test('copies in the background with usable browsing, compact progress, reload re
   )
   expect(before.transfer!.bytes).toBeLessThan(before.transfer!.totalBytes)
   const nativeWindow = await app.browserWindow(page)
-  await nativeWindow.evaluate((window) => {
-    window.unmaximize()
-    window.setContentSize(1100, 700)
-  })
-  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1100, 700])
+  await setEditorContentSize(app, page, 1100, 700)
   const performance = page.getByRole('button', { name: 'Irodori performance' })
   await performance.focus()
   const readings = page.getByRole('region', { name: 'Irodori performance' })

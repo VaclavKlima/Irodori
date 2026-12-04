@@ -70,6 +70,17 @@ Menus, dialogs, pointer gestures, comparison overlays, import review, and task d
 
 ## Verification
 
+On Bazzite 45.20261125 / GNOME Wayland, an isolated foreground `npm run dev`
+session verified the [Editor sidebar follow-up](https://github.com/VaclavKlima/Irodori/issues/162).
+Clicking neighboring photos retained an in-flight thumbnail. With 88 fixture
+photos, after switching workspaces and minimizing/restoring the native window,
+19 visible rows straddled the 60-record boundary with the active photo offscreen.
+Five individually released real imports advanced the count to 93. The rows,
+thumbnail crop pixels, selection and anchor stayed unchanged before, during
+and after opening Background tasks; its control retained focus and newly
+added photos loaded. These were isolated fixture folders and an SDR desktop,
+not the user's original library.
+
 Register and select `continuous-scroll-model` (Node), `continuous-scroll-context` and `workspace-recovery` (service), and `continuous-scroll-ui` and `workspace-recovery-ui` (Electron). Cover policy boundaries, deduplication/priorities, reversal, jumps, cache eviction/revisits, pins, decoded references, cancellation/failure/retry, stale responses, discovery prepends, optimistic selection, complete groups/ranges, deletions, focus, and over 60 measured errors.
 
 Recovery coverage includes migration rollback/idempotence, large incremental selections, checkpoint cadence, startup hydration, normal and abrupt exit, deleted anchors, independent workspaces, and authoritative zoom dimensions. Run affected Library, stack/group/range, action, merge reveal, import/device/missing/progressive review, thumbnail, background import, deletion, workspace, migration, and editing MCP targets in focused groups. Inspect an isolated `dev:mcp` profile at native 1100 × 700 with Console open and at larger sizes, and remove its processes/profile afterwards. This feature does not select a full checkpoint, processing benchmarks, or new HDR certification.
