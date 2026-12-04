@@ -12,6 +12,7 @@ import {
 import { join } from 'node:path'
 import type { ElectronApplication, Locator } from '@playwright/test'
 import { expect, test } from './electron.fixture'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { PORTABLE_SETTINGS_FILE } from '../src/main/portable-folder'
 
 async function pick(app: ElectronApplication, paths: string[]) {
@@ -49,11 +50,7 @@ test('opens in place, scopes both workspaces, reconnects a folder and removes on
   await copyFile(a, join(first, name))
   await copyFile(b, join(drive, name))
   await copyFile(b, join(first, 'nested', 'nested.jpg'))
-  const win = await app.browserWindow(page)
-  await win.evaluate((window) => {
-    window.unmaximize()
-    window.setContentSize(1100, 700)
-  })
+  await setEditorContentSize(app, page, 1100, 700)
   await activateButton(page.getByTestId('console-toggle'))
   await expect(page.getByTestId('console-panel')).toBeVisible()
   const editor = page.getByTestId('photo-library')
@@ -151,6 +148,7 @@ test('imports a card photo into a chosen folder while keeping the card file', as
   const destination = info.outputPath('Shoot')
   await mkdir(card)
   await mkdir(destination)
+  await setEditorContentSize(app, page, 1100, 700)
   const filename = 'DSC0001.jpg'
   await copyFile('tests/fixtures/photos/alpine-lake.jpg', join(card, filename))
   await activateButton(
@@ -167,6 +165,8 @@ test('imports a card photo into a chosen folder while keeping the card file', as
   await activateButton(chooseDestination)
   await expect(page.getByRole('dialog')).toContainText(destination)
   await expectCenteredIcon(page.getByRole('button', { name: 'Change destination', exact: true }))
+  await expect(commit).toBeEnabled()
+  await expectCenteredIcon(commit)
   await activateButton(commit)
   await expect
     .poll(() => page.evaluate(async () => (await window.irodori.listPhotos()).total))
