@@ -57,7 +57,7 @@ import { ResourceService } from './resource-service'
 import { PerformanceSampler } from './performance-sample'
 import { closeServices, editorAvailable, flushRenderer, ShutdownCoordinator } from './shutdown'
 import { installWaylandDisplayRefresh } from './wayland-display'
-import { createAppWindow, showAppWindow } from './window-presentation'
+import { createAppWindow, showMainWindow } from './window-presentation'
 
 const importDevices = new ImportDevices()
 
@@ -352,7 +352,7 @@ protocol.registerSchemesAsPrivileged([
 ])
 if (!app.requestSingleInstanceLock()) app.quit()
 app.on('second-instance', () => {
-  mainWindow?.restore()
+  if (mainWindow?.isMinimized()) mainWindow.restore()
   mainWindow?.focus()
 })
 
@@ -370,6 +370,7 @@ function createWindow(): void {
   const window = createAppWindow({
     icon: desktopIcon,
     title: APP_TITLE,
+    // These are the windowed dimensions when the user restores from maximized.
     width: Math.min(1440, width),
     height: Math.min(900, height),
     minWidth: 1100,
@@ -428,7 +429,7 @@ function createWindow(): void {
     allowed(contents, permission, details),
   )
   window.on('move', () => window.webContents.send('display:refresh'))
-  window.once('ready-to-show', () => showAppWindow(window))
+  window.once('ready-to-show', () => showMainWindow(window))
   window.on('close', (event) => {
     if (!quitting) {
       event.preventDefault()

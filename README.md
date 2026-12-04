@@ -136,6 +136,8 @@ Camera control runs independently of Electron; it does not require `npm run dev`
 
 The renderer development server starts on port `5173` and automatically tries the next available port if it is occupied. Electron uses the selected port. Set `IRODORI_DEV_PORT` to choose a different starting port, for example `IRODORI_DEV_PORT=5180 npm run dev`.
 
+The main window opens maximized in both the desktop app and `npm run dev`. It fills the monitor’s usable area without entering full screen, so you can still restore or resize it.
+
 `npm run dev` also enables Electron's Chrome DevTools Protocol endpoint at `http://127.0.0.1:9222` for the separate `irodori_ui` MCP server. `npm run dev:mcp` is an alias. Run one development instance at a time because the debugging port is fixed. Production launches keep debugging disabled.
 
 Stopping the development launcher requests orderly application shutdown and keeps

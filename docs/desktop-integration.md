@@ -54,6 +54,12 @@ uses the shared launch/cleanup module with explicit isolated profiles and offlin
 networking. The original packaged main entry requires a foreground launch; it is
 never silently substituted into a hidden test or added to routine fast checks.
 
+For [maximized startup](https://github.com/VaclavKlima/Irodori/issues/169), the
+unsigned app and `npm run dev` both opened at the full 1800 × 1063 work area on
+an M4 Pro Mac without entering full screen. The packaged window could be restored
+and resized to 1100 × 700 content, then reopened maximized on the next launch.
+[Bazzite and Windows verification](https://github.com/VaclavKlima/Irodori/issues/170) remains open.
+
 ```sh
 npm run verify -- --target desktop-package --foreground
 ```
