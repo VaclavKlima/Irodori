@@ -62,8 +62,8 @@ IRODORI_CODEC_CARGO=/home/linuxbrew/.linuxbrew/bin/cargo \
 npm run build:export-native
 ```
 
-Prerequisites are the existing Rust toolchain, C/C++ compiler, CMake, make, NASM
-and tar. `CXX`, `CC`, `AR`, `IRODORI_CODEC_CMAKE` and `IRODORI_CODEC_CARGO` select
+Prerequisites are the existing Rust toolchain, C/C++ compiler, CMake, make, NASM,
+tar and `patch`. `CXX`, `CC`, `AR`, `IRODORI_CODEC_CMAKE` and `IRODORI_CODEC_CARGO` select
 executables, never shell commands. The script uses Cargo's committed dependency
 lockfile with `--locked --offline`. It extracts into a fresh ignored artifact
 directory and preserves build commands, source/archive hashes, tool versions and
@@ -79,7 +79,30 @@ that directory beside the isolated workers. Preserve executable permissions,
 `SHA256SUMS`, `build-manifest.json` and all existing `vendor/ultrahdr/licenses/`
 notices in packaging. The adapter checks the executable digest before launch.
 
-## Acceptance status
+## Smooth Q100 Linux qualification — December 4, 2026
+
+The Linux Rust encoder builds from both pinned archives with GNU patch 2.8.
+The portable patch uses three context lines on each side of its changes; its
+four resulting upstream files match the intended source bytes. This fixes
+the build, not the numerical results.
+
+On Bazzite 45.20261125 / RX 7900 XTX (RADV, Mesa 26.3.1), a 5422 × 3622 Sony
+Q100 export preserved the complete SDR primary. The native process peak RSS
+was 839,151,616 bytes; the WASM heap capacity was 842,203,136 bytes. At headroom
+1 the full decoded images matched; at **both 2 and 4, 21,210,487 binary16 words
+differed**. Independent sampled reconstruction stayed below 0.02, but that
+does not pass the full-image equality gate. Separately, chart patch 0, green,
+had relative error 0.032132 against the Q100 maximum of 0.03. Both failures
+reproduced on their exact reruns with unchanged inputs and tolerances.
+
+The eight-target run had 1,168 passes, two failures and no skips in 131.34 s;
+the five proof/export cases that the failed stage prevented from starting
+passed separately in 32.9 s. The Linux Q100 encoder **is not qualified**.
+[#165](https://github.com/VaclavKlima/Irodori/issues/165) retains the mismatch,
+Windows and the separate desktop-runtime candidate. The following acceptance
+record predates the smooth Q100 policy.
+
+## Earlier Linux codec acceptance
 
 Linux x64 Auto now selects the checksummed native encoder. Missing, corrupt,
 non-executable or failed helpers produce an explicit capability/start/job error;
