@@ -2,6 +2,7 @@ import { test, expect } from './electron.fixture'
 import { importPhotos } from './import.helpers'
 import { navigateInspector } from './inspector.helpers'
 import { activateButton } from './button.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { foregroundTest } from './foreground'
 
 const nativeCapture =
@@ -43,24 +44,11 @@ test(
       element.scrollTop = 0
     })
     await activateButton(page.getByTestId('console-toggle'))
-    const nativeWindow = await app.browserWindow(page)
     for (const [width, height, stageWidth, stageHeight, inspectorWidth] of [
       [1100, 700, 500, 429, 344],
       [1440, 1000, 808, 689, 368],
     ]) {
-      await nativeWindow.evaluate(
-        (window, size) => {
-          window.unmaximize()
-          const [, outer] = window.getSize(),
-            [, content] = window.getContentSize()
-          window.setMinimumSize(size.width, size.height + outer - content)
-          window.setContentSize(size.width, size.height)
-        },
-        { width, height },
-      )
-      await expect
-        .poll(() => page.evaluate(() => [innerWidth, innerHeight]))
-        .toEqual([width, height])
+      await setEditorContentSize(app, page, width, height)
       await navigateInspector(page, 'Light')
       const inspector = page.getByTestId('adjustments-panel')
       await expect(page.locator('header').first()).toHaveCSS('height', '48px')

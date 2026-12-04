@@ -237,6 +237,19 @@ Irodori**, with the installed version (selectable) and platform.
 The [other-device follow-up](https://github.com/VaclavKlima/Irodori/issues/168)
 covers Bazzite GPU attribution, Windows process sampling and native acceptance.
 
+**Bazzite, December 4:** The idle footer and a real isolated Sony export on
+GNOME Wayland included the Electron tree, export worker and native codec
+helper. With the helper active the footer counted 15 processes, 2,669 MiB RSS
+and 164.7% CPU; a separate `/proc` walk counted 15, 2,644 MiB and 177.0%.
+The Linux `ps` CPU times have whole-second precision per process. Applying
+that rounding to the independent counters gave 164.7%; idle read 0.0% versus
+0.5% at kernel tick precision. These are approximate interval readings, not
+instantaneous CPU or unique physical RAM. DRM exposes engine time and VRAM
+fields per client, but aggregating shared buffers and accounting for all GPU
+clients was not qualified. The footer correctly keeps GPU and VRAM unavailable.
+Both workspaces at minimum size, hover/focus, copy, dismissal, edit-save
+failure and stopping the sampler were checked. Windows remains unverified.
+
 **Mac acceptance:** Apple M4 Pro, macOS 27.2.1, Electron 44.3.0. All 22 cases
 in the seven selected targets passed: `status-bar-model`, `status-bar-ui`,
 `background-import`, `sunflower-fidelity`, `desktop-input-ui`,
