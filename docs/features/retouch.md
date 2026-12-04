@@ -14,6 +14,13 @@ Retouch prototype**. Irodori remembers that choice in the application profile.
 Generate uses the dedicated Irodori Console sign-in. Linux release qualification
 continues in [#135](https://github.com/VaclavKlima/Irodori/issues/135).
 
+On December 4 the Bazzite fixture-provider, color-matching, SDR compositing
+and HDR-blend targets passed on the RX 7900 XTX (1,151 checks, no skips,
+78.79 s). This includes frozen Sony RAW SDR/HDR export and exact untouched
+and protected pixels. The provider tests use an isolated fixture, not the
+installed Codex account. Live file isolation, cancellation and photographic
+review are still required; no release-generation gate was enabled.
+
 ### Refine texture on Bazzite
 
 After generating an opaque SDR JPEG or PNG fill, choose **Refine texture** to
