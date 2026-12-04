@@ -59,7 +59,7 @@ fn main() {
     for variable in ["CXX", "AR", "PYTHON"] {
         println!("cargo:rerun-if-env-changed={variable}");
     }
-    for file in ["build.rs", "prepare-mask.py", "electron-atan2.h", "mask-bridge.cpp", "src/main.rs", "src/mask.rs", "src/creative.rs"] {
+    for file in ["build.rs", "prepare-mask.py", "mask-reference.json", "electron-atan2.h", "mask-bridge.cpp", "src/main.rs", "src/mask.rs", "src/creative.rs"] {
         println!("cargo:rerun-if-changed={}", engine.join(file).display());
     }
     watch_tree(&engine.join("upstream/electron-llvm"));

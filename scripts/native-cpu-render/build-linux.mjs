@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import maskReference from '../../native/irodori-cpu-render/mask-reference.json' with { type: 'json' }
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const [existingManifest, ...extra] = process.argv.slice(2)
@@ -17,12 +18,6 @@ if (
   throw new Error(
     'Usage on macOS arm64 or Linux x64: node scripts/native-cpu-render/build-linux.mjs [OWNED_BUILD_MANIFEST]',
   )
-const maskReference = {
-  electron: '44.3.0',
-  v8: '15.2.124.19-electron.0',
-  chromium: '152.0.7977.78',
-  llvmLibcRevision: '3ea89f4304312567e31a8eb45e0737577e65b676',
-}
 const matchesReference = (value) =>
   value &&
   Object.keys(value).length === 4 &&
@@ -91,6 +86,8 @@ const sourceInventoryBytes = bounded(join(root, maskUpstream, 'sources.json'), 1
 const sourceInventory = JSON.parse(sourceInventoryBytes.toString('utf8'))
 if (
   hash(license) !== manifest.sources?.['third_party/aces-core/LICENSE'] ||
+  hash(bounded(join(root, 'native/irodori-cpu-render/mask-reference.json'), 1024)) !==
+    manifest.sources?.['native/irodori-cpu-render/mask-reference.json'] ||
   hash(llvmLicense) !== manifest.sources?.[`${maskUpstream}/llvm-libc/LICENSE.TXT`] ||
   hash(shim) !== manifest.sources?.['native/irodori-cpu-render/electron-atan2.h'] ||
   hash(sourceInventoryBytes) !== manifest.sources?.[`${maskUpstream}/sources.json`] ||

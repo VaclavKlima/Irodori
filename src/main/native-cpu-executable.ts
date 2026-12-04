@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access, open, type FileHandle } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
+import maskReference from '../../native/irodori-cpu-render/mask-reference.json' with { type: 'json' }
 
 const BINARY_LIMIT = 128 * 1024 ** 2
 
@@ -171,10 +172,7 @@ export async function nativeCpuMaskCapability(
     typeof reference !== 'object' ||
     Array.isArray(reference) ||
     Object.keys(reference).sort().join(',') !== 'chromium,electron,llvmLibcRevision,v8' ||
-    reference.electron !== '44.3.0' ||
-    reference.v8 !== '15.2.124.19-electron.0' ||
-    reference.chromium !== '152.0.7977.78' ||
-    reference.llvmLibcRevision !== '3ea89f4304312567e31a8eb45e0737577e65b676' ||
+    Object.entries(maskReference).some(([key, expected]) => reference[key] !== expected) ||
     JSON.stringify(arithmetic.maskCompilerFlags) !==
       JSON.stringify(
         process.platform === 'darwin'

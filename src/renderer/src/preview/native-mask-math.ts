@@ -1,4 +1,4 @@
-/** Actual Electron44.3.0/V815.2.124.19-electron.0 primitive receipt.
+/** Observed on the pinned Electron renderer, including the 44.12.1 security update.
  * The LLVM mask seam passed these exact observed outputs independently.
  * This still does not replace full actual Electron mask/mip parity.
  * Source receipt is pinned in native/irodori-cpu-render/upstream/electron-llvm/provenance/electron-primitives.json.

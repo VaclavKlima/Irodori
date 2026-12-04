@@ -18,12 +18,14 @@ npm run setup:electron
 npm run package:desktop
 ```
 
-On Linux, prepare the pinned native helpers described in the root README first.
+Prepare the [host-native helpers](../README.md#linux-x64-native-prerequisites) before packaging. In particular, run `npm run build:cpu-native` after changing the pinned Electron runtime. A helper built against an older Electron/V8/Chromium tuple is not a valid substitute on macOS or Linux.
 Packaging uses [@electron/packager](https://electron.github.io/packager/main/interfaces/Options.html)
 and the installed Electron version for the current host/architecture. It produces
 `dist/Irodori-darwin-<arch>/Irodori.app` or `dist/Irodori-linux-<arch>/irodori`.
 The macOS application is unsigned and intended for local use. Public installers,
 signing, notarization, Windows packaging and cross-compilation are separate work.
+
+For a release candidate, audit the lockfile with `npm audit --omit=dev` **and** check Electron's entry in `npm audit --json`: the npm installer is development-only, but the Electron framework ships inside the app. A clean production audit alone is not clearance for distribution. Check the packaged module versions, keep developer tooling findings separate, and run the actual offline package test below. A successful dev launch is not a package test.
 
 The stage contains the built application, matching installed production dependency
 graph, licenses and icon provenance. Development dependencies, source photographs,
@@ -77,6 +79,7 @@ npm run verify -- --target desktop-package --foreground
 Set `IRODORI_PACKAGED_EXECUTABLE` to test another existing host-native output.
 The case checks packaged paths/security, byte-preserved Sony RAW import, the exact
 shipped Node/worker decoder fallback, offline fonts/icon, restart and profile cleanup.
+It exports the RAW at Maximum quality, checks the HDR gain map and compares its ordinary JPEG primary with a separate Q100 SDR export. After restarting it opens the published file in place and requires authored HDR data above SDR white, independent of the monitor.
 Finder/Dock/application-switcher and Bazzite launcher/dock appearance require actual
 foreground verification. Keep unavailable platform criteria open under backlog #21.
 See [Sunflower acceptance](design/sunflower-acceptance.md) for this migration's evidence.

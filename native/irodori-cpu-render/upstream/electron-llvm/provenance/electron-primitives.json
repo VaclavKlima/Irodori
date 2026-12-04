@@ -1,37 +1,37 @@
 {
   "version": "actual-electron-mask-atan2-primitives-v1",
   "runtime": {
-    "node": "24.20.0",
-    "acorn": "8.18.0",
+    "node": "24.23.0",
+    "acorn": "8.19.0",
     "ada": "4.0.0",
     "amaro": "1.1.11",
-    "ares": "1.34.8",
+    "ares": "1.34.9",
     "brotli": "1.2.0",
     "cldr": "48.0",
     "icu": "78.2",
-    "llhttp": "9.4.3",
+    "llhttp": "9.4.4",
     "merve": "1.2.2",
     "modules": "149",
     "napi": "10",
     "nbytes": "0.1.4",
     "ncrypto": "0.0.1",
-    "nghttp2": "1.70.0",
+    "nghttp2": "1.71.0",
     "nghttp3": "",
     "ngtcp2": "",
     "openssl": "0.0.0",
-    "simdjson": "4.6.6",
+    "simdjson": "5.1.1",
     "simdutf": "7.7.0",
-    "sqlite": "3.53.4",
-    "tz": "2025c",
-    "undici": "7.29.0",
+    "sqlite": "3.54.1",
+    "tz": "2026e",
+    "undici": "7.30.2",
     "unicode": "17.0",
     "uv": "1.52.1",
     "uvwasi": "0.0.23",
-    "v8": "15.2.124.19-electron.0",
+    "v8": "15.2.124.45-electron.0",
     "zlib": "1.3.2.1-motley",
     "zstd": "1.6.0",
-    "electron": "44.3.0",
-    "chrome": "152.0.7977.78"
+    "electron": "44.12.1",
+    "chrome": "152.0.7977.169"
   },
   "primitive": [
     {
@@ -154,6 +154,6 @@
       "bits": "bff921fb54442d18"
     }
   ],
-  "observedReceiptSha256": "e6b36684f229534a0a62a5e7f72a9f0ee200294c6921b74e4d7f6ed831a6acf5",
-  "scope": "Actual Electron outputs; not Node/D equivalence or complete-pixel proof."
+  "observedReceiptSha256": "6b25ada292c504b6d5835432445a35b4a0b7e9311b3557af27e3e47814eab7f2",
+  "scope": "Observed in the sandboxed Apple Silicon Electron renderer. Receipt is SHA-256 of JSON.stringify({runtime,primitive}); classification and photographic mip parity are separate gates."
 }
