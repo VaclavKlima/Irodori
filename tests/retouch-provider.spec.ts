@@ -53,6 +53,7 @@ test.describe('short-lived Codex Retouch provider', () => {
     ['valid', '0.179.12'],
     ['invalid'],
     ['bad-config', '0.171.0'],
+    ['foreign-endpoint', '0.172.0'],
     ['cancel'],
   ] as const) {
     test(version ? `${mode} on ${version}` : mode, async () => {
@@ -88,9 +89,11 @@ test.describe('short-lived Codex Retouch provider', () => {
           abort.abort(new Error('Cancelled by reviewer'))
           await expect(job).rejects.toThrow('Cancelled by reviewer')
           expect(await readFile(log, 'utf8')).toContain('late-candidate')
-        } else if (mode === 'bad-config') {
+        } else if (mode === 'bad-config' || mode === 'foreign-endpoint') {
           await expect(job).rejects.toMatchObject({ code: 'unavailable' })
-          expect(await readFile(log, 'utf8')).not.toContain('turn/start')
+          const calls = await readFile(log, 'utf8')
+          expect(calls).not.toContain('account/read')
+          expect(calls).not.toContain('turn/start')
         } else {
           await expect(job).rejects.toMatchObject({ code: 'failed' })
         }

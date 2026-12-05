@@ -390,6 +390,13 @@ const definitions: Suite[] = [
   },
   { file: 'agent-policy', group: 'node', scopes: ['mcp'] },
   { file: 'retouch-provider', group: 'node', scopes: ['mcp'] },
+  {
+    file: 'retouch-cli-isolation',
+    group: 'service',
+    scopes: [],
+    exclusive: true,
+    explicitOnly: true,
+  },
   { file: 'retouch-trial', group: 'node', scopes: [], explicitOnly: true },
   { file: 'retouch-color-match', group: 'node', scopes: ['adjustments', 'preview'] },
   { file: 'agent-guidance', group: 'node', scopes: ['mcp'] },

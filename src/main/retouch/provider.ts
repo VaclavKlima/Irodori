@@ -101,7 +101,7 @@ function toml(value: unknown): string {
   return JSON.stringify(value)
 }
 
-async function launchArguments(
+export async function retouchLaunchArguments(
   executable: string,
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -150,10 +150,14 @@ async function launchArguments(
   return {
     args: ['--no-daemon', '--strict-config', '-C', cwd, ...overrides, 'app-server', '--stdio'],
     flags,
+    version: version.trim(),
   }
 }
 
-function verifyConfig(config: Record<string, unknown>, flags: Record<string, boolean>) {
+export function verifyRetouchRestrictions(
+  config: Record<string, unknown>,
+  flags: Record<string, boolean>,
+) {
   const permissions = object(config.permissions)
   const actual = object(object(permissions[permissionName]).filesystem)
   const features = object(config.features)
@@ -198,6 +202,9 @@ function verifyConfig(config: Record<string, unknown>, flags: Record<string, boo
     Object.values(object(config.mcp_servers)).some((entry) => object(entry).enabled !== false)
   )
     throw new Error('Codex did not apply the required Retouch restrictions.')
+}
+
+function verifyAccountEndpoints(config: Record<string, unknown>) {
   for (const [value, origin] of [
     [config.openai_base_url, 'https://api.openai.com'],
     [config.chatgpt_base_url, 'https://chatgpt.com'],
@@ -374,7 +381,7 @@ export class CodexRetouchProvider {
         PATH: [dirname(bundledNodeExecutable()), process.env.PATH].filter(Boolean).join(delimiter),
         LANG: 'en_US.UTF-8',
       }
-      const { args, flags } = await launchArguments(executable, cwd, env, signal, !analysis)
+      const { args, flags } = await retouchLaunchArguments(executable, cwd, env, signal, !analysis)
       const scope: { threadId?: string; turnId?: string } = {}
       const completions = new Map<unknown, Record<string, unknown>>()
       let finish!: (params: Record<string, unknown>) => void
@@ -448,7 +455,8 @@ export class CodexRetouchProvider {
       )
       client.notify('initialized')
       const { config } = await client.request('config/read', { cwd, includeLayers: false }, signal)
-      verifyConfig(object(config), flags)
+      verifyRetouchRestrictions(object(config), flags)
+      verifyAccountEndpoints(object(config))
       const { account } = await client
         .request('account/read', { refreshToken: false }, signal)
         .catch((error) => {

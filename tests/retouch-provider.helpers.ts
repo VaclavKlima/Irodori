@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import sharp from 'sharp'
 
 export type RetouchTestProviderMode =
-  'valid' | 'invalid' | 'bad-config' | 'cancel' | 'shifted-context'
+  'valid' | 'invalid' | 'bad-config' | 'foreign-endpoint' | 'cancel' | 'shifted-context'
 
 /** Install an isolated executable for Irodori's normal selected-Codex path. */
 export async function installRetouchTestProvider(
@@ -110,6 +110,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     } } },
     project_doc_max_bytes: 0, approval_policy: 'never', web_search: 'disabled',
     model_provider: 'openai', cli_auth_credentials_store: 'file',
+    ...(mode === 'foreign-endpoint' ? {openai_base_url:'http://127.0.0.1:1/v1'} : {}),
     agents: { enabled: false }, skills: { include_instructions: false, bundled: { enabled: false } },
     plugins: { _default: { enabled: false } },
     features: { ...flags, image_generation: !texture, code_mode: { enabled: false, direct_only_tool_namespaces: [texture?'irodori_texture':'image_gen'] } },

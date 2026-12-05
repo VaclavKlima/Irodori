@@ -1,11 +1,47 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { Locator, Page } from '@playwright/test'
+import { retouchGenerationAvailable } from '../src/main/retouch/provider'
 import { test, expect } from './electron.fixture'
 import { activateButton } from './button.helpers'
+import { minimumAdjustmentWindow } from './adjustment-input.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { foregroundTest } from './foreground'
 import { importPhotos } from './import.helpers'
 import { openPreviewOptions } from './preview-options.helpers'
 import { installRetouchTestProvider } from './retouch-provider.helpers'
+
+test.skip(
+  !retouchGenerationAvailable(process.env.IRODORI_RETOUCH_LINUX === '1'),
+  'Requires Apple Silicon or the Linux x64 Retouch development opt-in.',
+)
+
+/** SDR with texture review has Original / Current fill / Refined; RAW has Current edit / Candidate. */
+async function compareAtSamePan(page: Page, panel: Locator, pan: string) {
+  const viewport = page.getByTestId('preview-viewport')
+  const candidate = page.getByTestId('retouch-candidate')
+  const selector = page.getByRole('group', { name: 'Repair comparison' })
+  const original = selector.getByRole('button', { name: 'Original', exact: true })
+  if (await original.isVisible()) {
+    const fill = selector.getByRole('button', { name: 'Current fill', exact: true })
+    const hash = await candidate.getAttribute('data-frame-sha256')
+    expect(hash).toMatch(/^[a-f0-9]{64}$/)
+    await activateButton(original)
+    await expect(original).toHaveAttribute('aria-pressed', 'true')
+    await expect(candidate).not.toHaveAttribute('data-frame-sha256', hash!)
+    await expect(viewport).toHaveAttribute('data-pan-x', pan)
+    await activateButton(fill)
+    await expect(fill).toHaveAttribute('aria-pressed', 'true')
+    await expect(candidate).toHaveAttribute('data-frame-sha256', hash!)
+  } else {
+    await activateButton(panel.getByRole('button', { name: 'Current edit' }))
+    await expect(candidate).toBeHidden()
+    await expect(viewport).toHaveAttribute('data-pan-x', pan)
+    await activateButton(panel.getByRole('button', { name: 'Candidate' }))
+  }
+  await expect(candidate).toBeVisible()
+  await expect(viewport).toHaveAttribute('data-pan-x', pan)
+}
 
 test.use({
   profileSetup: {
@@ -19,25 +55,11 @@ test(
   'reviews and applies a repair with the keyboard at minimum size with Console open',
   foregroundTest('Native minimum window sizing and keyboard focus require the foreground window.'),
   async ({ irodori }, testInfo) => {
-    test.skip(
-      process.platform !== 'darwin' || process.arch !== 'arm64',
-      'Generation is qualified only on Apple Silicon.',
-    )
     const { app, page } = irodori
     await importPhotos(app, page, ['tests/fixtures/photos/alpine-lake.jpg'])
     const photo = page.getByTestId('main-preview')
     await expect(photo).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
-    const native = await app.browserWindow(page)
-    await native.evaluate((window) => {
-      window.unmaximize()
-      const [, outer] = window.getSize()
-      const [, content] = window.getContentSize()
-      window.setMinimumSize(1100, 700 + outer - content)
-      window.setContentSize(1100, 700)
-    })
-    await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1100, 700])
-    await activateButton(page.getByTestId('console-toggle'))
-    await expect(page.getByTestId('console-panel')).toBeVisible()
+    await minimumAdjustmentWindow(app, page)
     const rail = page.getByRole('tablist', { name: 'Editing groups' })
     const masks = rail.getByRole('tab', { name: 'Masks' })
     await activateButton(masks)
@@ -125,12 +147,7 @@ test(
     await photo.press('ArrowLeft')
     const position = await viewport.getAttribute('data-pan-x')
     expect(Number(position)).toBeGreaterThan(0)
-    await activateButton(panel.getByRole('button', { name: 'Current edit' }))
-    await expect(candidate).toBeHidden()
-    await expect(viewport).toHaveAttribute('data-pan-x', position!)
-    await activateButton(panel.getByRole('button', { name: 'Candidate' }))
-    await expect(candidate).toBeVisible()
-    await expect(viewport).toHaveAttribute('data-pan-x', position!)
+    await compareAtSamePan(page, panel, position!)
     await testInfo.attach('candidate-100-percent', {
       body: await viewport.screenshot(),
       contentType: 'image/png',
@@ -159,10 +176,6 @@ test(
 test('reviews a scaled Sony RAW repair in SDR and applies it to the HDR edit', async ({
   irodori: { app, page },
 }, testInfo) => {
-  test.skip(
-    process.platform !== 'darwin' || process.arch !== 'arm64',
-    'Generation is qualified only on Apple Silicon.',
-  )
   test.setTimeout(120000)
   await importPhotos(app, page, ['tests/fixtures/sony-zv1.ARW'], false)
   await openPreviewOptions(page)
@@ -231,12 +244,7 @@ test('reviews a scaled Sony RAW repair in SDR and applies it to the HDR edit', a
       photo.evaluate((node: HTMLCanvasElement) => JSON.parse(node.dataset.presentedView ?? 'null')),
     )
     .toMatchObject({ scale: 1, x: Number(pan) })
-  await activateButton(panel.getByRole('button', { name: 'Current edit' }))
-  await expect(candidate).toBeHidden()
-  await expect(viewport).toHaveAttribute('data-pan-x', pan!)
-  await activateButton(panel.getByRole('button', { name: 'Candidate' }))
-  await expect(candidate).toBeVisible()
-  await expect(viewport).toHaveAttribute('data-pan-x', pan!)
+  await compareAtSamePan(page, panel, pan!)
   // Fit leaves a letterbox above this landscape. The 100% draw fills the candidate canvas.
   await expect
     .poll(() =>
@@ -277,11 +285,8 @@ test.describe('color match', () => {
   test('matches a fresh candidate by default, can turn it off, and keeps the result when reopened', async ({
     irodori: { app, page, userDataDir },
   }, testInfo) => {
-    test.skip(
-      process.platform !== 'darwin' || process.arch !== 'arm64',
-      'Generation is qualified only on Apple Silicon.',
-    )
     await importPhotos(app, page, ['tests/fixtures/photos/alpine-lake.jpg'])
+    await setEditorContentSize(app, page, 1440, 900)
     const photo = page.getByTestId('main-preview')
     await expect(photo).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
     const { id } = (await page.evaluate(() => window.irodori.listPhotos())).photos[0]
@@ -331,11 +336,7 @@ test.describe('color match', () => {
       body: await page.screenshot(),
       contentType: 'image/png',
     })
-    await activateButton(panel.getByRole('button', { name: 'Current edit' }))
-    await expect(candidate).toBeHidden()
-    await activateButton(panel.getByRole('button', { name: 'Candidate' }))
-    await expect(candidate).toBeVisible()
-    await expect(viewport).toHaveAttribute('data-pan-x', pan!)
+    await compareAtSamePan(page, panel, pan!)
 
     await activateButton(match)
     await expect(match).toHaveAttribute('aria-pressed', 'false')
