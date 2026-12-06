@@ -79,7 +79,54 @@ npm run verify -- --target desktop-package --foreground
 Set `IRODORI_PACKAGED_EXECUTABLE` to test another existing host-native output.
 The case checks packaged paths/security, byte-preserved Sony RAW import, the exact
 shipped Node/worker decoder fallback, offline fonts/icon, restart and profile cleanup.
-It exports the RAW at Maximum quality, checks the HDR gain map and compares its ordinary JPEG primary with a separate Q100 SDR export. After restarting it opens the published file in place and requires authored HDR data above SDR white, independent of the monitor.
+It compares the Editor's Maximum quality and explicit Custom HDR Q100 files
+byte-for-byte, checks their gain map and compares the ordinary primary with
+a separate Q100 SDR export. After restart it opens the published file in place,
+waits for that photo's presentation, and checks for authored HDR data above SDR
+white. The shipped Node/stdio MCP server must read the persisted mask edit.
 Finder/Dock/application-switcher and Bazzite launcher/dock appearance require actual
 foreground verification. Keep unavailable platform criteria open under backlog #21.
 See [Sunflower acceptance](design/sunflower-acceptance.md) for this migration's evidence.
+
+## Electron 44.12.1 on Bazzite — December 6, 2026
+
+**Candidate only; physical SDR → HDR → SDR is still unverified.** [PR #167](https://github.com/VaclavKlima/Irodori/pull/167)
+incorporates `main` at `6dd9aba` and its v3 codec. The original Apple Silicon
+package used v2; this Linux result does not qualify the Mac rebuild ([#171](https://github.com/VaclavKlima/Irodori/issues/171)).
+
+The unsigned package ran on Bazzite 45.20261205 x64, GNOME 51.1 Wayland,
+RX 7900 XTX / RADV (Mesa 26.3.1). It contains Electron 44.12.1, Chromium
+152.0.7977.169, V8 15.2.124.45-electron.0, bundled worker Node 24.20.0,
+sharp 0.35.6 / libvips 8.18.8 and MCP SDK 1.32.2. All 134 host production
+module paths/versions matched the lock. The mask, RAW and HDR codec helpers
+were rebuilt; their staged and packaged SHA-256 values matched. Only the
+selected Linux native codec is copied alongside the shared WASM and notices.
+No encoder or display fallback was enabled.
+
+| Check                        | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Exact native mask            | All 24 synthetic combinations matched. Both committed Sony RAWs (`sony-zv1.ARW`, `DSC03243.ARW`) matched the actual Electron oracle at all 14 mip levels, with zero differing bytes and no primitive-control failures. The tested helper and Electron framework matched the package.                                                                                                                                                                                                                                     |
+| Full-size Q100               | The packaged Linux v3 codec and its WASM reference returned the same 43,843,820-byte, 5422 × 3622 JPEG (`c8a523a6…`). Every reconstructed binary16 word matched at headrooms 1, 2 and 4; maximum sampled independent error 0.003601, limit 0.02. Native peak RSS was 839,929,856 bytes; WASM heap capacity was 842,203,136 bytes.                                                                                                                                                                                        |
+| Packaged workflow            | Maximum and explicit Custom HDR Q100 produced identical 42,759,077-byte files (`cb235aaa…`) with the separately exported SDR primary intact. The original and saved edit history survived restart; the reopened JPEG contained authored highlights above white. The packaged MCP server read the same saved revision/settings.                                                                                                                                                                                           |
+| Native pickers               | In the visible, isolated packaged Editor, zoom and crop aspect each held an actual Wayland popup for over 3.3 s. Mouse-open/choice emitted one trusted input/change pair; keyboard-open/Escape and outside dismissal did not change the value or photo history. Wayland `xdg_popup` creation, configure and destruction were observed for all six cases. The 44.3.0 refresh workaround stayed **off**.                                                                                                                   |
+| Physical monitor transitions | Both monitors stayed in GNOME color mode 0 (SDR); the packaged window on the LG reported zero headroom stops. The MSI advertises an HDR mode, but support is not a transition. No desktop settings were changed. Resume [#173](https://github.com/VaclavKlima/Irodori/issues/173) in an attended session: keep the photo and edits fixed; observe updated display generations and matching frames on real SDR, HDR with positive headroom, then SDR again. File reconstruction is not evidence of physical presentation. |
+
+On `b2018fb`, the 13 background targets (`native-mask-portability`,
+`native-hdr-mask-capability`, `native-hdr-mask-lifecycle`, `export-gain-map-quality`,
+`export-encoder-selection`, `export-native`, `export-native-fullsize`,
+`export-rendering`, `export-proof-rendering`, `export-resources-encoder`,
+`hdr-jpeg`, `editor-mcp`, `camera-control-mcp`) passed **1,202 checks in 383.18 s**,
+zero failures/skips. The full-size check used the package's codec directory
+and the reconstruction checks used the pinned 3.2.0 independent JPEG reader.
+
+On `38bbf71`, `npm run verify -- --target desktop-package --foreground`
+passed **1,143 checks in 124.52 s**, zero failures/skips. Counts overlap, not
+additive. Initially the separate full-RAW object-selection step correctly
+refused 2,102 MiB against the Automatic 2,048 MiB GPU budget; a subsequent
+cold statistics request raced the newly registered preview. Both failures
+reproduced. The isolated test uses a 4,096 MiB GPU preference for the mask
+edit only, restores Automatic before restart, and waits for the reopened
+photo rather than retrying cancelled statistics. Q100 used Automatic throughout.
+Repackaging removed the unused macOS codec; the Linux runtime and renderer
+payloads matched those of the numerical and picker runs. Two subsequent picker
+repeat attempts stopped on native focus loss and are not counted as passes.
