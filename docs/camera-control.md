@@ -119,7 +119,8 @@ and USB I/O modules, and their private runtime dependencies. No host Homebrew or
 gphoto2 installation is required. The provider uses absolute executable paths,
 private loader/module paths and isolated configuration. Linux CI verifies
 relocation, version reporting, USB/PTP module loading, SDK initialization and
-discovery without hardware. The focused Bazzite single-RAW check below adds physical evidence; Linux paired and multi-exposure capture acceptance remains open.
+discovery without hardware. The [single-RAW](#bazzite-follow-up-2026-10-30) and
+[paired exposure](#bazzite-paired-capture-2026-12-06) checks ran on a physical Sony ZV-1A.
 
 Setup never changes USB permissions. Run discovery as your ordinary logged-in
 user:
@@ -146,7 +147,8 @@ not commands executed by setup.
 
 A container additionally needs explicit USB device access; host operation avoids
 that extra boundary. Successful archive installation or hardware-free CI does
-not prove camera access on Bazzite. The focused follow-up below verifies single-RAW operation on the connected Sony. Keep backlog #37 open for the remaining paired and multi-exposure Linux acceptance gates.
+not prove camera access on Bazzite. [Issue #73](https://github.com/VaclavKlima/Irodori/issues/73)
+tracks the physical paired-capture and software-sequence verification, not runtime packaging.
 
 ## MCP workflow
 
@@ -530,8 +532,10 @@ documentation checks are recorded in
 tests shared installed dependencies. Fresh dependency installation, client refresh
 and Codex startup after trusting a new relocated checkout were not exercised.
 
-Beyond the focused Bazzite follow-up below, paired/multi-exposure Linux capture, complete card-byte comparison, sustained disconnect during an active capture, autofocus quality, native burst/bracketing and other camera models remain explicit limits. This is development camera control,
-not production camera or photographic-quality certification.
+The Bazzite checks below cover transfer and settings restoration. Complete
+card-byte comparison, disconnect during an active capture, autofocus quality,
+native burst/bracketing and other camera models remain unverified. This is
+development camera control, not photographic-quality certification.
 
 ### Repository runtime delivery acceptance
 
@@ -618,12 +622,57 @@ uncertain rollback ownership, original-value round trips, quarantined pending
 transfers and hardware-free startup/relocation. The selection did not run
 Electron, GPU work or comprehensive application acceptance.
 
-Linux RAW/JPEG pairing, three-exposure capture, active-shutter disconnect,
-full card-byte preservation and other camera models remain unverified. Existing
-card inventory is unavailable in this Sony PC Only session. Native burst and
-bracketing remain unavailable; software sequences need their own Linux hardware
-check. These limits keep extended acceptance and backlog #37 open while the
-verified single-RAW development workflow is usable.
+At this checkpoint, the single-RAW pass did not establish Linux RAW/JPEG pairing
+or three-exposure capture. Existing card inventory was unavailable in the Sony
+PC Only session.
+
+## Bazzite paired capture, 2026-12-06
+
+[Issue #73](https://github.com/VaclavKlima/Irodori/issues/73) passed on a physical
+Sony ZV-1A (USB `054c:0c44`), Bazzite 45.20261205 x64, at source revision
+`22ae6d6`, with Node 24.20.0. The ordinary user installed the pinned Linux camera runtime 1.0.0
+with `npm run camera:setup` (gphoto2 2.5.32 / libgphoto2 2.5.34). No USB rules
+changed. `npm run camera:acceptance` discovered the camera, and `--inspect`
+with its exact camera ID read its controls without requesting a shutter.
+
+The bounded SDK/stdio run used the [documented MCP actions](#mcp-workflow),
+not the broader `--run` control/cancellation test. It preserved **PC Only** and
+original image size, selected Manual exposure, Single Shot, RAW+JPEG, ISO 400,
+daylight white balance and manual focus, and retained f/3.5. The first pair
+passed size, SHA-256 and EXIF checks **before** the three-step software sequence
+was submitted. There were four releases, no shutter retries and eight originals:
+
+| Action          | Requested, read back and recorded in EXIF | ARW bytes  | JPEG bytes |
+| --------------- | ----------------------------------------- | ---------- | ---------- |
+| Single pair     | 1/100 s                                   | 20,640,768 | 4,052,306  |
+| Sequence step 1 | 1/200 s                                   | 20,616,192 | 3,815,377  |
+| Sequence step 2 | 1/100 s                                   | 20,640,768 | 4,037,919  |
+| Sequence step 3 | 1/50 s                                    | 20,673,536 | 4,316,832  |
+
+Each release returned exactly one ARW and one JPEG with matching basenames.
+All eight saved files (98,793,698 bytes total) independently matched the byte
+counts and SHA-256 in their operation manifests. Both companions in each step
+reported the Sony ZV-1A, ISO 400, f/3.5 and the shutter time above.
+
+Close restored shutter, focus mode, white balance, ISO, format and exposure mode.
+A new MCP process rediscovered and opened the same serial-identified camera:
+all 12 named setting values matched the initial readback, including Intelligent
+Auto, Auto ISO, RAW and PC Only. It found no pending settings recovery or
+unclaimed originals and closed the read-only session. The hardware run took
+265.58 s. The October no-original paired attempt remains uncertain and was
+not replayed. A fresh session is not an active-shutter cable-disconnect test.
+
+Separately, `camera-runtime`, `camera-control-model`, `camera-control-service`,
+`camera-control-mcp` and `camera-acceptance` passed all 80 camera cases.
+Including the shared Node checks, the verification runner recorded 1,141
+passes, no failures or skips, in 70.29 s; type checking, lint and formatting
+also passed. These tests did not request additional captures.
+
+The originals and manifests stay private under the checkout's ignored
+`artifacts/camera/` tree. They were not imported, published or used as image
+processing fixtures. Card-byte fidelity and active-disconnect recovery remain
+[#74](https://github.com/VaclavKlima/Irodori/issues/74); camera-native burst and
+bracketing remain [#75](https://github.com/VaclavKlima/Irodori/issues/75).
 
 ## Protocol references
 

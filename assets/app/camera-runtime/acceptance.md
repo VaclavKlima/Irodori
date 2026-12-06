@@ -95,6 +95,8 @@ on 2026-10-30 without permission changes, Homebrew or compilation. The
 records actual Sony ZV-1A single-RAW transfer, original size/SHA-256 and metadata,
 settings restoration, and the native Codex seven-tool connection. The runtime
 archive was not rebuilt or replaced; the follow-up fixes are in its TypeScript
-provider and acceptance harness. Linux paired RAW/JPEG and multi-exposure
-hardware acceptance remain open. Captured outputs remain private and were not
-used as processing inputs or promoted into Git fixtures.
+provider and acceptance harness. The [December 6 hardware check](../../../docs/camera-control.md#bazzite-paired-capture-2026-12-06)
+verified a RAW/JPEG pair, three ordered software exposures and settings
+restoration on a fresh connection with the same Linux runtime. Captured
+outputs remain private and were not used as processing inputs or promoted
+into Git fixtures.
