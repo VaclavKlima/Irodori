@@ -14,6 +14,120 @@ Retouch prototype**. Irodori remembers that choice in the application profile.
 Generate uses the dedicated Irodori Console sign-in. Linux release qualification
 continues in [#135](https://github.com/VaclavKlima/Irodori/issues/135).
 
+### Bazzite qualification
+
+On December 4 the Bazzite fixture-provider, color-matching, SDR compositing
+and HDR-blend targets passed on the RX 7900 XTX (1,151 checks, no skips,
+78.79 s). This includes frozen Sony RAW SDR/HDR export and exact untouched
+and protected pixels. The provider tests use an isolated fixture, not the
+installed Codex account.
+
+The next Bazzite check used the **installed Codex CLI 0.172.0** with the
+production Retouch launch restrictions, a synthetic account and two HTTP
+endpoints on loopback. The Images endpoint received the approved crop and
+guide once; the SHA-256 of each uploaded PNG matched the corresponding
+App Server receipt. A reference to an existing file outside the job, both
+directly and through a workspace symlink, produced zero Images requests.
+With a valid edit request held at the endpoint, interrupting the turn before
+releasing the reply yielded `interrupted` and no completed image.
+
+On Bazzite 45.20261125 x64, the explicit `retouch-cli-isolation` and
+`retouch-provider` targets passed 1,146 checks, zero failures or skips,
+in 100.55 s (base `d75192d`, local qualification changes). Run them with
+`npm run verify -- --target retouch-provider --target retouch-cli-isolation`.
+The installed-client probe needs no real sign-in; the application continues
+to refuse non-OpenAI endpoints.
+
+**Signed-in Editor, December 4.** On the same Bazzite workstation, a separate
+1100 × 700 Editor with Console open used its own ChatGPT sign-in, Codex
+0.172.0 and `gpt-6.2-sol`. The window presented SDR at 1× display scale.
+There were three explicitly started jobs: one cancellation and one attempt per
+[project photograph](../../assets/tests/images/raster/wikimedia/object-selection/README.md).
+
+- **Cancel:** The real App Server reported that image generation had started
+  for a synthetic 64 × 64 square. It acknowledged the interrupt and ended the
+  turn as `interrupted`. The app finished cancellation in 16 ms. No completed
+  candidate, edit, changed original or private job directory remained.
+- **Mug fill:** The 642 × 642 crop and guide matched both provider receipts.
+  Generation and automatic color matching took 29.93 s. Water was visible
+  inside the rim at Fit and at 100%. Apply, Undo and Redo preserved a single
+  repair in the test copy. All 1,197,636 zero-coverage pixels, including 7,004
+  fully protected pixels, matched the original displayed frame exactly.
+- **Flamingo removal — rejected:** The 1,024 × 1,024 crop and guide matched
+  both receipts; generation took 32.93 s. A thin outline of the upright bird
+  remained visible at Fit. At 100%, the feeding bird had a dark angular join
+  at the chest/neck overlap, and patches of ground around the former feet did
+  not match the surrounding dirt. Color matching reported insufficient
+  evidence. All 1,608,968 zero-coverage pixels, including 53,619 fully
+  protected pixels, were unchanged. Discard left history unchanged. Exact
+  preservation outside the repair does not make the repair photographically
+  acceptable.
+
+**Repeatable workflow checks, December 5.** The Linux development opt-in now
+exercises the same `retouch-ui` and `retouch-lifecycle` cases using the fixture
+provider. The first run exposed two test errors: crop started before the
+restored revision's geometry was presented, and the original-file check
+compared the content hash to a device-local photo ID. Both reproduced and the
+corrected cases passed together (31.9 s). On Bazzite 45.20261205, the final
+foreground selection passed **1,162 checks, zero failures or skips, in
+169.79 s**:
+
+```sh
+IRODORI_RETOUCH_LINUX=1 npm run verify -- --foreground --target retouch-ui --target retouch-lifecycle --target agent-policy --target agent-session
+```
+
+This covers 100% comparisons, the large Sony RAW patch with disclosed 1,024 px
+inputs, reversible color matching, restart, frozen SDR/HDR export and managed
+Console review before one undoable Apply. The managed Console cases used a
+test client and generator; the two signed-in photographs above came from the
+Editor. The separate restart/export of the _live mug candidate_ did not
+produce a confirmed receipt before its temporary profile became unavailable.
+
+**Flamingo boundary check, December 5.** Offline preparation reproduced the
+live job's crop and guide byte-for-byte. The archived before/after views show
+three different cases:
+
+- **Back and crown against water:** All 302 sampled bright rim pixels were
+  only partly selected. Even replacing the bird with water sampled from just
+  above it left a bright line. With the same water and a 3 px mask expansion
+  limited to those two strips, the number of rim samples at least 20 red
+  levels brighter than the water fell from 300 to 2 (8-bit sRGB). This is a
+  mask diagnostic, not a new photographic result.
+- **Chest overlap:** The white notch at source `(663, 482)` had zero repair
+  coverage. The black wedge at `(619, 390)` was fully selected and not
+  protected: the rejected fill reproduced that dark shape. A wider mask
+  would not fix both.
+- **Feet:** Both foot interiors were fully selected and unprotected. The
+  mismatched dirt there was replacement texture, not an uncovered foot.
+
+**Corrected guide.** Two 3-native-pixel-radius
+repair strokes followed the water-facing back and crown in the original
+guide. The Editor prepared the same crop and increased just 2,966 repair
+weights; the Protect mask, feet and chest join remained byte-identical.
+At 100% the white notch touches the feeding bird's neck; its ownership was
+not clear enough to include. The local-water control with the actual new
+guide again left 2 of 302 bright rim samples, versus 300 with the old guide.
+This tests the selection, not the quality of a new fill.
+
+**Signed-in trial with the corrected guide, December 5 — not accepted.**
+The isolated Bazzite Editor sent the approved crop and guide (`ebd1cc835984`)
+in one Codex turn. It received one 1254 × 1254 replacement; generation,
+validation and the color-match check took 34.79 s. At Fit the outline of the
+upright bird was still visible in the water. At 100% a black-and-cream spur
+and a white notch interrupted the feeding bird's neck; the dirt around both
+former feet had visible foot-shaped patches. The raw replacement shows
+continuous water, but its tone and texture do not join the original cleanly
+in the Editor. No reliable surrounding color match was found.
+
+An independent comparison of the saved Editor frames confirmed that all
+1,607,932 zero-coverage pixels, including 53,619 fully protected pixels, were
+identical. The original and edit history did not change. The raw patch and
+native comparison views were retained for review; there was no Apply or
+second attempt. [#135](https://github.com/VaclavKlima/Irodori/issues/135)
+remains blocked on photographic quality. **Linux release generation remains
+disabled.** Any further comparison should use the saved patch, not another
+generation.
+
 ### Refine texture on Bazzite
 
 After generating an opaque SDR JPEG or PNG fill, choose **Refine texture** to

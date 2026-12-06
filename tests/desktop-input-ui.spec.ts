@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import { expect, test } from './electron.fixture'
 import { activateButton } from './button.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { foregroundTest } from './foreground'
 
 const selectedText = (page: Page) => page.evaluate(() => getSelection()?.toString() ?? '')
@@ -148,11 +149,8 @@ test(
   async ({ irodori: { app, page } }, info) => {
     const clipboardBefore = await app.evaluate(({ clipboard }) => clipboard.readText())
     try {
-      await app.evaluate(({ BrowserWindow }) => {
-        const window = BrowserWindow.getAllWindows()[0]
-        window.setContentSize(1100, 700)
-        window.focus()
-      })
+      await setEditorContentSize(app, page, 1100, 700)
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus())
       await activateButton(page.getByTestId('console-toggle'))
       await activateButton(page.getByLabel('Display details', { exact: true }))
       const details = page.getByLabel('Display diagnostics', { exact: true })

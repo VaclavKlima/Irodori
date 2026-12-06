@@ -19,6 +19,9 @@ export function createAppWindow(options: BrowserWindowConstructorOptions): Brows
   )
 }
 
-export function showAppWindow(window: BrowserWindow): void {
-  if (!backgroundTest) window.show()
+export function showMainWindow(window: BrowserWindow): void {
+  // Maximizing can itself show a hidden window.
+  if (backgroundTest) return
+  window.maximize()
+  window.show()
 }

@@ -17,6 +17,8 @@ interface Suite {
   explicitOnly?: boolean
 }
 const definitions: Suite[] = [
+  { file: 'status-bar-model', group: 'node', scopes: ['ui', 'library'] },
+  { file: 'status-bar-ui', group: 'electron', scopes: ['ui', 'library'], exclusive: true },
   { file: 'portable-edits', group: 'service', scopes: ['adjustments', 'library'] },
   {
     file: 'retouch-lifecycle',
@@ -388,6 +390,13 @@ const definitions: Suite[] = [
   },
   { file: 'agent-policy', group: 'node', scopes: ['mcp'] },
   { file: 'retouch-provider', group: 'node', scopes: ['mcp'] },
+  {
+    file: 'retouch-cli-isolation',
+    group: 'service',
+    scopes: [],
+    exclusive: true,
+    explicitOnly: true,
+  },
   { file: 'retouch-trial', group: 'node', scopes: [], explicitOnly: true },
   { file: 'retouch-color-match', group: 'node', scopes: ['adjustments', 'preview'] },
   { file: 'agent-guidance', group: 'node', scopes: ['mcp'] },
@@ -1047,6 +1056,8 @@ const definitions: Suite[] = [
     file,
     group: 'electron' as const,
     scopes: ['library'] as Scope[],
+    // The open performance sheet dismisses on native blur during the live import.
+    exclusive: file === 'background-import',
   })),
   { file: 'editor-mcp', group: 'electron', scopes: ['mcp', 'adjustments'] },
   { file: 'editor-mcp-raw', group: 'raw-gpu', scopes: ['mcp', 'adjustments'] },

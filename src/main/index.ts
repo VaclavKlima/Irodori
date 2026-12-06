@@ -54,9 +54,10 @@ import {
 import { PreviewProcess } from './preview-process'
 import { photoExtensions } from './processing/formats'
 import { ResourceService } from './resource-service'
+import { PerformanceSampler } from './performance-sample'
 import { closeServices, editorAvailable, flushRenderer, ShutdownCoordinator } from './shutdown'
 import { installWaylandDisplayRefresh } from './wayland-display'
-import { createAppWindow, showAppWindow } from './window-presentation'
+import { createAppWindow, showMainWindow } from './window-presentation'
 
 const importDevices = new ImportDevices()
 
@@ -351,7 +352,7 @@ protocol.registerSchemesAsPrivileged([
 ])
 if (!app.requestSingleInstanceLock()) app.quit()
 app.on('second-instance', () => {
-  mainWindow?.restore()
+  if (mainWindow?.isMinimized()) mainWindow.restore()
   mainWindow?.focus()
 })
 
@@ -369,6 +370,7 @@ function createWindow(): void {
   const window = createAppWindow({
     icon: desktopIcon,
     title: APP_TITLE,
+    // These are the windowed dimensions when the user restores from maximized.
     width: Math.min(1440, width),
     height: Math.min(900, height),
     minWidth: 1100,
@@ -427,7 +429,7 @@ function createWindow(): void {
     allowed(contents, permission, details),
   )
   window.on('move', () => window.webContents.send('display:refresh'))
-  window.once('ready-to-show', () => showAppWindow(window))
+  window.once('ready-to-show', () => showMainWindow(window))
   window.on('close', (event) => {
     if (!quitting) {
       event.preventDefault()
@@ -468,6 +470,20 @@ app
     resourceService = new ResourceService(app.getPath('userData'))
     await resourceService.open()
 
+    const performanceSampler = new PerformanceSampler()
+    handleLibraryRequest('app:performance-sample', (event) => {
+      trusted(event)
+      return performanceSampler.sample().catch(() => null)
+    })
+    handleLibraryRequest('edits:save-status', (event) => {
+      trusted(event)
+      return library!.editSaves.snapshot()
+    })
+    handleLibraryRequest('edits:dismiss-save-failure', (event, attempt: number) => {
+      trusted(event)
+      if (!Number.isSafeInteger(attempt) || attempt < 1) throw new Error('Invalid save attempt.')
+      library!.editSaves.dismiss(attempt)
+    })
     handleLibraryRequest('resources:get-settings', (event) => {
       trusted(event)
       return resourceService!.getSettings()
@@ -821,7 +837,7 @@ app
           mainWindow.webContents.send('retouch:proposal', proposal)
       },
     )
-    const retouchReply = async <T>(
+    const editReply = async <T>(
       event: Electron.IpcMainInvokeEvent,
       action: () => T | Promise<T>,
     ) => {
@@ -833,58 +849,58 @@ app
       }
     }
     handleLibraryRequest('depth:open', (event, id, revision, draftId) =>
-      retouchReply(event, () => library!.depthBlur.open(id, revision, 'editor', draftId)),
+      editReply(event, () => library!.depthBlur.open(id, revision, 'editor', draftId)),
     )
     handleLibraryRequest('depth:edit', (event, target, action) =>
-      retouchReply(event, () => library!.depthBlur.act(target, action, 'editor')),
+      editReply(event, () => library!.depthBlur.act(target, action, 'editor')),
     )
     handleLibraryRequest('depth:surface', (event, target, knownBase) =>
-      retouchReply(event, () => library!.depthBlur.surface(target, knownBase)),
+      editReply(event, () => library!.depthBlur.surface(target, knownBase)),
     )
     handleLibraryRequest('depth:overlay-photo', (event, target, token, reservation) =>
-      retouchReply(event, () => library!.depthBlur.overlayPhoto(target, token, reservation)),
+      editReply(event, () => library!.depthBlur.overlayPhoto(target, token, reservation)),
     )
     handleLibraryRequest('depth:frame', (event, target, token, rendition, reservation) =>
-      retouchReply(event, () => library!.depthBlur.frame(target, token, rendition, reservation)),
+      editReply(event, () => library!.depthBlur.frame(target, token, rendition, reservation)),
     )
     handleLibraryRequest('depth:release', (event, id, draftId) =>
-      retouchReply(event, () => library!.depthBlur.releaseEditor(id, draftId)),
+      editReply(event, () => library!.depthBlur.releaseEditor(id, draftId)),
     )
     handleLibraryRequest('retouch:status', (event, photoId, revision) =>
-      retouchReply(event, () => library!.retouch!.status(photoId, revision)),
+      editReply(event, () => library!.retouch!.status(photoId, revision)),
     )
     handleLibraryRequest('retouch:enable', (event, enabled) =>
-      retouchReply(event, () => library!.retouch!.setEnabled(enabled)),
+      editReply(event, () => library!.retouch!.setEnabled(enabled)),
     )
     handleLibraryRequest('retouch:photo', (event, photoId) =>
-      retouchReply(event, () => library!.retouch!.setPhoto(photoId)),
+      editReply(event, () => library!.retouch!.setPhoto(photoId)),
     )
     handleLibraryRequest('retouch:prepare', (event, request) =>
-      retouchReply(event, () => library!.retouch!.prepare(request)),
+      editReply(event, () => library!.retouch!.prepare(request)),
     )
     handleLibraryRequest('retouch:generate', (event, id) =>
-      retouchReply(event, () => library!.retouch!.generate(id)),
+      editReply(event, () => library!.retouch!.generate(id)),
     )
     handleLibraryRequest('retouch:cancel', (event, id, scope) =>
-      retouchReply(event, () => library!.retouch!.cancel(id, scope)),
+      editReply(event, () => library!.retouch!.cancel(id, scope)),
     )
     handleLibraryRequest('retouch:color-match', (event, id, enabled) =>
-      retouchReply(event, () => library!.retouch!.setColorMatch(id, enabled)),
+      editReply(event, () => library!.retouch!.setColorMatch(id, enabled)),
     )
     handleLibraryRequest('retouch:refine-texture', (event, id) =>
-      retouchReply(event, () => library!.retouch!.refineTexture(id)),
+      editReply(event, () => library!.retouch!.refineTexture(id)),
     )
     handleLibraryRequest('retouch:discard-texture', (event, id) =>
-      retouchReply(event, () => library!.retouch!.discardTexture(id)),
+      editReply(event, () => library!.retouch!.discardTexture(id)),
     )
     handleLibraryRequest('retouch:preview', (event, id, token, variant) =>
-      retouchReply(event, () => library!.retouch!.preview(id, token, variant)),
+      editReply(event, () => library!.retouch!.preview(id, token, variant)),
     )
     handleLibraryRequest('retouch:apply', (event, id, token) =>
-      retouchReply(event, () => library!.retouch!.apply(id, token)),
+      editReply(event, () => library!.retouch!.apply(id, token)),
     )
     handleLibraryRequest('retouch:update', (event, request) =>
-      retouchReply(event, () => library!.retouch!.update(request)),
+      editReply(event, () => library!.retouch!.update(request)),
     )
     handleLibraryRequest('agent:state', (event) => {
       trusted(event)
@@ -1310,10 +1326,9 @@ app
         (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
       )
     })
-    handleLibraryRequest('selection:accept', (event, request) => {
-      trusted(event)
-      return library!.acceptObjectSelection(request)
-    })
+    handleLibraryRequest('selection:accept', (event, request) =>
+      editReply(event, () => library!.acceptObjectSelection(request)),
+    )
     handleLibraryRequest('selection:cancel', (event, id) => {
       trusted(event)
       return library!.cancelObjectSelection(id)
@@ -1340,34 +1355,29 @@ app
       trusted(event)
       return library!.cancelMaskCoverage(id, requestId)
     })
-    handleLibraryRequest('masks:mutate', (event, id, revision, mutation) => {
-      trusted(event)
-      return library!.mutateMasks(id, revision, mutation)
-    })
-    handleLibraryRequest('edits:update', (event, id, patch, revision) => {
-      trusted(event)
-      return library!.updateEdits(id, patch, revision)
-    })
+    handleLibraryRequest('masks:mutate', (event, id, revision, mutation) =>
+      editReply(event, () => library!.mutateMasks(id, revision, mutation)),
+    )
+    handleLibraryRequest('edits:update', (event, id, patch, revision) =>
+      editReply(event, () => library!.updateEdits(id, patch, revision)),
+    )
     handleLibraryRequest('edits:history', (event, id) => {
       trusted(event)
       return library!.getEditHistory(id)
     })
-    handleLibraryRequest('edits:undo', (event, id, revision) => {
-      trusted(event)
-      return library!.undoEdit(id, revision)
-    })
-    handleLibraryRequest('edits:redo', (event, id, revision) => {
-      trusted(event)
-      return library!.redoEdit(id, revision)
-    })
+    handleLibraryRequest('edits:undo', (event, id, revision) =>
+      editReply(event, () => library!.undoEdit(id, revision)),
+    )
+    handleLibraryRequest('edits:redo', (event, id, revision) =>
+      editReply(event, () => library!.redoEdit(id, revision)),
+    )
     handleLibraryRequest('lens:get', (event, id) => {
       trusted(event)
       return library!.getLensSettings(id)
     })
-    handleLibraryRequest('lens:update', (event, id, kind, enabled) => {
-      trusted(event)
-      return library!.updateLensSettings(id, kind, enabled)
-    })
+    handleLibraryRequest('lens:update', (event, id, kind, enabled) =>
+      editReply(event, () => library!.updateLensSettings(id, kind, enabled)),
+    )
     handleLibraryRequest('library:list', (event, offset: number) => {
       trusted(event)
       return library!.list(offset)

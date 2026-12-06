@@ -1,33 +1,44 @@
 --- a/lib/include/ultrahdr/gainmapmath.h
 +++ b/lib/include/ultrahdr/gainmapmath.h
-@@ -501,7 +501,8 @@
- uint8_t encodeGain(float y_sdr, float y_hdr, uhdr_gainmap_metadata_ext_t* metadata, int index);
+@@ -502,6 +502,7 @@
  uint8_t encodeGain(float y_sdr, float y_hdr, uhdr_gainmap_metadata_ext_t* metadata,
                     float log2MinContentBoost, float log2MaxContentBoost, int index);
  float computeGain(float sdr, float hdr);
-+float computeGain(float sdr, float hdr, float sdrOffset, float hdrOffset);
++float computeSmoothGain(float sdr, float hdr, float offset);
  uint8_t affineMapGain(float gainlog2, float mingainlog2, float maxgainlog2, float gamma);
  
  /*
 --- a/lib/src/gainmapmath.cpp
 +++ b/lib/src/gainmapmath.cpp
-@@ -770,8 +770,12 @@
+@@ -770,8 +770,7 @@
    return static_cast<uint8_t>(gain_normalized_gamma * 255.0f);
  }
  
- float computeGain(float sdr, float hdr) {
+-float computeGain(float sdr, float hdr) {
 -  float gain = log2((hdr + kHdrOffset) / (sdr + kSdrOffset));
-+  return computeGain(sdr, hdr, kSdrOffset, kHdrOffset);
-+}
-+
-+float computeGain(float sdr, float hdr, float sdrOffset, float hdrOffset) {
-+  float gain = log2((hdr + hdrOffset) / (sdr + sdrOffset));
++static float limitDarkGain(float sdr, float gain) {
    if (sdr < 2.f / 255.0f) {
      // If sdr is zero and hdr is non zero, it can result in very large gain values. In compression -
      // decompression process, if the same sdr pixel increases to 1, the hdr recovered pixel will
+@@ -779,6 +778,15 @@
+     gain = (std::min)(gain, 2.3f);
+   }
+   return gain;
++}
++
++float computeGain(float sdr, float hdr) {
++  return limitDarkGain(sdr, log2((hdr + kHdrOffset) / (sdr + kSdrOffset)));
++}
++
++float computeSmoothGain(float sdr, float hdr, float offset) {
++  // One log2 rounding difference can change subsequent diffusion decisions.
++  return limitDarkGain(sdr, std::log2((hdr + offset) / (sdr + offset)));
+ }
+
+ uint8_t affineMapGain(float gainlog2, float mingainlog2, float maxgainlog2, float gamma) {
 --- a/lib/src/jpegr.cpp
 +++ b/lib/src/jpegr.cpp
-@@ -21,6 +21,7 @@
+@@ -22,6 +22,7 @@
  #include <thread>
  
  #include "ultrahdr/editorhelper.h"
@@ -35,41 +46,42 @@
  #include "ultrahdr/gainmapmetadata.h"
  #include "ultrahdr/ultrahdrcommon.h"
  #include "ultrahdr/jpegr.h"
-@@ -839,6 +840,11 @@
+@@ -839,6 +840,12 @@
                                   hdrGamutConversionFn, sdrGamutConversionFn, luminanceFn,
                                   sdrYuvToRgbFn, hdrYuvToRgbFn, sdr_sample_pixel_fn,
                                   hdr_sample_pixel_fn, hdr_white_nits, use_luminance]() -> void {
 +    const bool smooth = irodori_gain_map::maximumQuality(mUseMultiChannelGainMap, mMapCompressQuality);
-+    // computeGain receives nits; retain the upstream arithmetic for the other qualities.
-+    const float sdrOffset = smooth ? kSdrWhiteNits * irodori_gain_map::kOffset : kSdrOffset;
-+    const float hdrOffset = smooth ? kSdrWhiteNits * irodori_gain_map::kOffset : kHdrOffset;
++    const auto channelGain = [smooth](float sdrNits, float hdrNits) {
++      return smooth ? computeSmoothGain(sdrNits, hdrNits, kSdrWhiteNits * irodori_gain_map::kOffset)
++                    : computeGain(sdrNits, hdrNits);
++    };
 +
      uhdr_memory_block_t gainmap_mem((size_t)map_width * map_height * sizeof(float) *
                                      (mUseMultiChannelGainMap ? 3 : 1));
      float* gainmap_data = reinterpret_cast<float*>(gainmap_mem.m_buffer.get());
-@@ -854,7 +860,7 @@
+@@ -854,7 +861,7 @@
          [this, sdr_intent, hdr_intent, gainmap_data, map_width, hdrInvOetf, hdrLuminanceFn,
           hdrOotfFn, hdrGamutConversionFn, sdrGamutConversionFn, luminanceFn, sdrYuvToRgbFn,
           hdrYuvToRgbFn, sdr_sample_pixel_fn, hdr_sample_pixel_fn, hdr_white_nits, use_luminance,
 -         &gainmap_min, &gainmap_max, &gainmap_minmax, &jobQueue]() -> void {
-+         sdrOffset, hdrOffset, &gainmap_min, &gainmap_max, &gainmap_minmax, &jobQueue]() -> void {
++         channelGain, &gainmap_min, &gainmap_max, &gainmap_minmax, &jobQueue]() -> void {
        unsigned int rowStart, rowEnd;
        const bool isHdrIntentRgb = isPixelFormatRgb(hdr_intent->fmt);
        const bool isSdrIntentRgb = isPixelFormatRgb(sdr_intent->fmt);
-@@ -902,9 +908,9 @@
+@@ -902,9 +909,9 @@
                Color hdr_rgb_nits = hdr_rgb * hdrSampleToNitsFactor;
                size_t pixel_idx = (x + y * map_width) * 3;
  
 -              gainmap_data[pixel_idx] = computeGain(sdr_rgb_nits.r, hdr_rgb_nits.r);
 -              gainmap_data[pixel_idx + 1] = computeGain(sdr_rgb_nits.g, hdr_rgb_nits.g);
 -              gainmap_data[pixel_idx + 2] = computeGain(sdr_rgb_nits.b, hdr_rgb_nits.b);
-+              gainmap_data[pixel_idx] = computeGain(sdr_rgb_nits.r, hdr_rgb_nits.r, sdrOffset, hdrOffset);
-+              gainmap_data[pixel_idx + 1] = computeGain(sdr_rgb_nits.g, hdr_rgb_nits.g, sdrOffset, hdrOffset);
-+              gainmap_data[pixel_idx + 2] = computeGain(sdr_rgb_nits.b, hdr_rgb_nits.b, sdrOffset, hdrOffset);
++              gainmap_data[pixel_idx] = channelGain(sdr_rgb_nits.r, hdr_rgb_nits.r);
++              gainmap_data[pixel_idx + 1] = channelGain(sdr_rgb_nits.g, hdr_rgb_nits.g);
++              gainmap_data[pixel_idx + 2] = channelGain(sdr_rgb_nits.b, hdr_rgb_nits.b);
                for (int i = 0; i < 3; i++) {
                  gainmap_min_th[i] = (std::min)(gainmap_data[pixel_idx + i], gainmap_min_th[i]);
                  gainmap_max_th[i] = (std::max)(gainmap_data[pixel_idx + i], gainmap_max_th[i]);
-@@ -955,7 +961,7 @@
+@@ -955,7 +962,7 @@
  
      // xmp metadata current implementation does not support writing multichannel metadata
      // so merge them in to one
@@ -78,7 +90,7 @@
        float min_content_boost_log2 = gainmap_min[0];
        float max_content_boost_log2 = gainmap_max[0];
        for (int index = 1; index < (mUseMultiChannelGainMap ? 3 : 1); index++) {
-@@ -1013,20 +1019,26 @@
+@@ -1013,20 +1020,26 @@
          }
        }
      };
@@ -118,7 +130,7 @@
  
      if (mUseMultiChannelGainMap) {
        for (int i = 0; i < 3; i++) {
-@@ -1038,8 +1050,8 @@
+@@ -1038,8 +1051,8 @@
        std::fill_n(gainmap_metadata->min_content_boost, 3, exp2(gainmap_min[0]));
      }
      std::fill_n(gainmap_metadata->gamma, 3, this->mGamma);
@@ -131,7 +143,7 @@
        gainmap_metadata->hdr_capacity_max = this->mTargetDispPeakBrightness / kSdrWhiteNits;
 --- a/lib/src/jpegencoderhelper.cpp
 +++ b/lib/src/jpegencoderhelper.cpp
-@@ -21,6 +21,7 @@
+@@ -17,6 +17,7 @@
  #include <memory>
  #include <string>
  

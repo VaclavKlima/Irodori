@@ -14,6 +14,7 @@ import { readGainJpeg } from './export-reference'
 import { identityCrop } from '../src/shared/crop'
 import { maskOutputPoint } from '../src/shared/mask-geometry'
 import type { PrepareRetouchRequest, RetouchCoverageDraft } from '../src/shared/retouch'
+import { retouchGenerationAvailable } from '../src/main/retouch/provider'
 import { agentCliFixture, runAgentHook } from './agent-cli.helpers'
 import { activateButton } from './button.helpers'
 import { test, expect } from './electron.fixture'
@@ -33,8 +34,8 @@ const prepare = (page: Page, request: PrepareRetouchRequest) =>
   page.evaluate((request) => window.irodori.prepareRetouch(request), request)
 
 test.skip(
-  process.platform !== 'darwin' || process.arch !== 'arm64',
-  'Generation is enabled on Apple Silicon only.',
+  !retouchGenerationAvailable(process.env.IRODORI_RETOUCH_LINUX === '1'),
+  'Requires Apple Silicon or the Linux x64 Retouch development opt-in.',
 )
 
 test.describe('Console Retouch uses the reviewed selection and rendered candidate', () => {
@@ -608,6 +609,16 @@ test.describe('Retouch persists the reviewed pixels', () => {
     )
     expect(restored.settings.retouch).toEqual([repair])
     await expect(canvas).not.toHaveAttribute('data-preview-request-id', hiddenRequest!)
+    // A changed request ID is not a presented frame. Wait for the restored
+    // repair's geometry before asking the service to apply a crop against it.
+    await expect(canvas).toHaveAttribute(
+      'data-frame-geometry-revision',
+      String(restored.revision),
+      {
+        timeout: 60_000,
+      },
+    )
+    await expect(canvas).toHaveAttribute('data-editing', 'ready')
     await expect(canvas).toBeVisible()
     const cropped = await page.evaluate(
       ({ photoId, revision, crop }) => window.irodori.updateEdits(photoId, { crop }, revision),
@@ -684,6 +695,9 @@ test.describe('Retouch color match persists', () => {
   }) => {
     test.setTimeout(120_000)
     const raw = 'tests/fixtures/sony-zv1.ARW'
+    const sourceSha256 = createHash('sha256')
+      .update(await readFile(raw))
+      .digest('hex')
     let { page } = irodori
     await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
     await importPhotos(irodori.app, page, [raw])
@@ -819,7 +833,7 @@ test.describe('Retouch color match persists', () => {
     const original = await readFile(
       registeredFixtureSource(join(irodori.userDataDir, 'folder-library-v1'), photoId),
     )
-    expect(createHash('sha256').update(original).digest('hex')).toBe(photoId)
+    expect(createHash('sha256').update(original).digest('hex')).toBe(sourceSha256)
     expect(
       (await readFile(join(irodori.userDataDir, 'agent', 'retouch-codex-calls.txt'), 'utf8')).match(
         /turn\/start/g,

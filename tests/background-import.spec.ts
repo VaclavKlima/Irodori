@@ -5,6 +5,7 @@ import { expect, test } from './electron.fixture'
 import { choose, importPhotos } from './import.helpers'
 import { testUiMode } from '../scripts/test-ui-mode.mjs'
 import { activateButton } from './button.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 
 // Slow only the real original-file stream after review. No production test switch or bridge.
 async function slowCopies(app: ElectronApplication) {
@@ -85,11 +86,31 @@ test('copies in the background with usable browsing, compact progress, reload re
   )
   expect(before.transfer!.bytes).toBeLessThan(before.transfer!.totalBytes)
   const nativeWindow = await app.browserWindow(page)
-  await nativeWindow.evaluate((window) => {
-    window.unmaximize()
-    window.setContentSize(1100, 700)
-  })
-  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1100, 700])
+  await setEditorContentSize(app, page, 1100, 700)
+  const performance = page.getByRole('button', { name: 'Irodori performance' })
+  await performance.focus()
+  const readings = page.getByRole('region', { name: 'Irodori performance' })
+  await expect(readings).toBeVisible()
+  if (process.platform !== 'win32') {
+    await expect(readings).toContainText(/\d+ MiB/)
+    await expect(readings.getByText('CPU', { exact: true }).locator('+ dd')).toHaveText(
+      /^\d+\.\d%$/,
+    )
+  }
+  await expect(page.getByRole('progressbar')).toBeVisible()
+  await performance.press('Escape')
+  for (const workspace of ['Library', 'Editor']) {
+    await page.getByRole('button', { name: workspace, exact: true }).click()
+    await expect(page.getByTestId('console-panel')).toBeVisible()
+    await page.getByTestId('task-progress').click()
+    const task = (await page.getByTestId('task-progress').boundingBox())!
+    const sheet = (await page.getByTestId('task-details').boundingBox())!
+    const version = (await page.getByTestId('app-version').boundingBox())!
+    expect(version.x - task.x - task.width).toBeCloseTo(4, 0)
+    expect(1100 - version.x - version.width).toBeCloseTo(12, 0)
+    expect(sheet.x + sheet.width).toBeCloseTo(task.x + task.width, 0)
+    expect(sheet.y + sheet.height).toBeLessThan(task.y)
+  }
   for (const id of ['task-progress', 'task-details', 'console-toggle']) {
     const box = await page.getByTestId(id).boundingBox()
     expect(box).not.toBeNull()

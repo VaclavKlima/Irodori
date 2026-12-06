@@ -393,15 +393,18 @@ test('explicit foreground startup retains native functions and records real wind
 
 function presentationHarness(marker?: string) {
   class WindowStub {
-    shown = 0
+    readonly calls: string[] = []
     constructor(readonly options: BrowserWindowConstructorOptions) {}
+    maximize() {
+      this.calls.push('maximize')
+    }
     show() {
-      this.shown++
+      this.calls.push('show')
     }
   }
   const exported = {} as {
     createAppWindow(options: BrowserWindowConstructorOptions): WindowStub
-    showAppWindow(window: WindowStub): void
+    showMainWindow(window: WindowStub): void
   }
   new Script(presentationSource).runInNewContext({
     exports: exported,
@@ -431,8 +434,8 @@ test('the isolated background marker enforces hidden paintable windows while ret
     },
   }
   const window = policy.createAppWindow(options)
-  policy.showAppWindow(window)
-  expect(window.shown).toBe(0)
+  policy.showMainWindow(window)
+  expect(window.calls).toEqual([])
   expect(window.options).toEqual({
     ...options,
     show: false,
@@ -445,13 +448,13 @@ test('the isolated background marker enforces hidden paintable windows while ret
 })
 
 for (const marker of [undefined, 'foreground']) {
-  test(`${marker ?? 'normal'} application windows retain their presentation despite a background environment variable`, () => {
+  test(`${marker ?? 'normal'} startup maximizes the main window before showing it despite a background environment variable`, () => {
     const policy = presentationHarness(marker)
     const options = { width: 1280, height: 800, show: false, webPreferences: { sandbox: true } }
     const window = policy.createAppWindow(options)
-    policy.showAppWindow(window)
+    policy.showMainWindow(window)
     expect(window.options).toBe(options)
-    expect(window.shown).toBe(1)
+    expect(window.calls).toEqual(['maximize', 'show'])
   })
 }
 

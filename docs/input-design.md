@@ -37,6 +37,13 @@ the same boundary. Ordinary drag selection stays within one copyable region.
 Preserve composition, native controls and the terminal; do not stop propagation
 or blanket-cancel key, pointer or context-menu events.
 
+In the status bar, the installed version in About, performance readings, and
+individual save-failure details are copyable regions. Performance opens on
+hover or focus; hover alone does not move keyboard focus. Escape closes the
+disclosure and keeps or returns focus to its button when operated by keyboard.
+Outside clicks retain their destination. Dismissing the last edit warning from
+the keyboard returns focus to Console because the Details button disappears.
+
 Use Ctrl on Linux/Windows and Command on macOS for the primary application
 modifier. Define each new shortcut's owner, focus exclusions, modifier/repeat
 behavior, availability, pending-edit/cancellation behavior and matching menu or

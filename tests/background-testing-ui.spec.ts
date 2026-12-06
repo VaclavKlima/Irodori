@@ -11,7 +11,6 @@ test('isolated launch policy retains real rendering, security, DOM keyboard focu
   const { app, page } = irodori
   const state = await app.evaluate(({ BrowserWindow }) => {
     const window = BrowserWindow.getAllWindows()[0]
-    window.setContentSize(1100, 700)
     return {
       visible: window.isVisible(),
       focused: window.isFocused(),
@@ -60,13 +59,21 @@ test('isolated launch policy retains real rendering, security, DOM keyboard focu
   ).toBe(3)
   const capture = await app.evaluate(async ({ BrowserWindow }) => {
     const window = BrowserWindow.getAllWindows()[0]
+    // Capture the real launch surface. An unmapped Wayland window cannot
+    // acknowledge a new compositor surface size and then paint that surface.
     const image = await window.capturePage()
-    return { size: image.getSize(), bytes: image.toPNG().byteLength, visible: window.isVisible() }
+    return {
+      size: image.getSize(),
+      bytes: image.toPNG().byteLength,
+      visible: window.isVisible(),
+      maximized: window.isMaximized(),
+    }
   })
   expect(capture.size.width).toBeGreaterThanOrEqual(1100)
   expect(capture.size.height).toBeGreaterThanOrEqual(700)
   expect(capture.bytes).toBeGreaterThan(10_000)
   expect(capture.visible).toBe(!background)
+  expect(capture.maximized).toBe(!background)
   const evidence = await assertTestWindowPolicy(info.outputPath('launch-1/window-policy.json'))
   expect(evidence.windows).toHaveLength(1)
   expect(evidence.windows[0].closed).toBe(false)

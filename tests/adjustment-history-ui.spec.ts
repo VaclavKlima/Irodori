@@ -1,5 +1,6 @@
 import { expect, test } from './electron.fixture'
 import { importPhotos } from './import.helpers'
+import { openInspectorTool } from './inspector.helpers'
 import type { EditSettings } from '../src/shared/edits'
 
 test('toolbar history restores every light and color adjustment across restart', async ({
@@ -19,17 +20,24 @@ test('toolbar history restores every light and color adjustment across restart',
     ['Vibrance', 'vibrance', -35],
   ] as const
   const snapshots = [(await page.evaluate((id) => window.irodori.getEdits(id), id)).settings]
+  const fieldFor = async (label: string, key: (typeof controls)[number][1]) => {
+    await openInspectorTool(
+      page,
+      key === 'saturation' || key === 'vibrance' ? 'Color intensity' : 'Light',
+    )
+    return page.getByRole('spinbutton', { name: `${label} value`, exact: true })
+  }
   const confirm = async (settings: EditSettings) => {
     await expect
       .poll(() => page.evaluate((id) => window.irodori.getEdits(id), id))
       .toMatchObject({ settings })
     for (const [label, key] of controls)
-      await expect(page.getByRole('spinbutton', { name: `${label} value` })).toHaveValue(
+      await expect(await fieldFor(label, key)).toHaveValue(
         key === 'exposureEv' ? settings[key].toFixed(2) : String(settings[key]),
       )
   }
   for (const [label, key, value] of controls) {
-    const field = page.getByRole('spinbutton', { name: `${label} value` })
+    const field = await fieldFor(label, key)
     await expect(field).toBeEnabled()
     await field.fill(String(value))
     await field.press('Enter')

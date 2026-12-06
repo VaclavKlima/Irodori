@@ -7,6 +7,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { startEditorEndpoint } from '../src/main/editor-endpoint'
+import { agentDepthTools, agentRetouchTools } from '../src/main/agent/policy'
 import { AgentRequestGate } from '../src/main/agent/request-gate'
 import { readAgentPresentationContext } from '../src/main/agent/presentation-context'
 import type { PhotoLibrary } from '../src/main/library'
@@ -69,10 +70,16 @@ for (const managed of [false, true])
         })
       const listed = (await client.listTools()).tools
       const validator = new AjvJsonSchemaValidator()
+      const consoleOnly = new Set<string>([...agentDepthTools, ...agentRetouchTools])
       for (const topic of editingGuidanceTopics)
         for (const example of getEditingGuidance({ topic }).examples) {
-          const schema = listed.find((tool) => tool.name === example.tool)!.inputSchema
-          const valid = validator.getValidator(schema as JsonSchemaType)({
+          const tool = listed.find((tool) => tool.name === example.tool)
+          if (!managed && consoleOnly.has(example.tool)) {
+            expect(tool, `${example.tool} must not be callable from standalone MCP`).toBeUndefined()
+            continue
+          }
+          expect(tool, `${topic}: missing ${example.tool}`).toBeDefined()
+          const valid = validator.getValidator(tool!.inputSchema as JsonSchemaType)({
             ...example.args,
             ...(request ? { requestId: request.requestId } : {}),
           })

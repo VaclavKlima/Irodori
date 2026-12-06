@@ -1,5 +1,27 @@
 import type { ElectronApplication, Page } from '@playwright/test'
 
+/** Record the device bound to the displayed depth canvas, not just the requested adapter. */
+export function depthPresentationInfo(page: Page) {
+  return page
+    .getByTestId('depth-surface')
+    .locator('canvas')
+    .evaluate(async (canvas: HTMLCanvasElement) => {
+      const adapter = canvas.getContext('webgpu')?.getConfiguration()?.device.adapterInfo
+      const display = await window.irodori.getDisplayState()
+      return JSON.stringify({
+        adapter: adapter && [
+          adapter.vendor,
+          adapter.architecture,
+          adapter.device,
+          adapter.description,
+        ],
+        monitor: display.capabilities?.monitor?.label,
+        scale: devicePixelRatio,
+        mode: display.mode,
+      })
+    })
+}
+
 /** Observe the submitted depth canvas in the same renderer task, including hidden Wayland windows. */
 export function observeDepthPixels(page: Page) {
   return page.evaluateHandle(() => {

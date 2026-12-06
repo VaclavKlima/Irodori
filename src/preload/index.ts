@@ -359,7 +359,8 @@ const api: IrodoriApi = {
     editTransferResult(ipcRenderer.invoke('selection:context', id, revision)),
   createObjectSelection: (request) =>
     editTransferResult(ipcRenderer.invoke('selection:create', request)),
-  acceptObjectSelection: (request) => ipcRenderer.invoke('selection:accept', request),
+  acceptObjectSelection: (request) =>
+    editTransferResult(ipcRenderer.invoke('selection:accept', request)),
   cancelObjectSelection: (id) => ipcRenderer.invoke('selection:cancel', id),
   prepareMaskCoverage: async (request) => {
     const reply = await ipcRenderer.invoke('masks:coverage', request)
@@ -374,14 +375,19 @@ const api: IrodoriApi = {
     return reply.result
   },
   mutateMasks: (id, revision, mutation) =>
-    ipcRenderer.invoke('masks:mutate', id, revision, mutation),
-  updateEdits: (id, patch, revision) => ipcRenderer.invoke('edits:update', id, patch, revision),
+    editTransferResult(ipcRenderer.invoke('masks:mutate', id, revision, mutation)),
+  updateEdits: (id, patch, revision) =>
+    editTransferResult(ipcRenderer.invoke('edits:update', id, patch, revision)),
   getEditHistory: (id) => ipcRenderer.invoke('edits:history', id),
-  undoEdit: (id, revision) => ipcRenderer.invoke('edits:undo', id, revision),
-  redoEdit: (id, revision) => ipcRenderer.invoke('edits:redo', id, revision),
+  undoEdit: (id, revision) => editTransferResult(ipcRenderer.invoke('edits:undo', id, revision)),
+  redoEdit: (id, revision) => editTransferResult(ipcRenderer.invoke('edits:redo', id, revision)),
   getLensSettings: (id) => ipcRenderer.invoke('lens:get', id),
-  updateLensSettings: (id, kind, enabled) => ipcRenderer.invoke('lens:update', id, kind, enabled),
+  updateLensSettings: (id, kind, enabled) =>
+    editTransferResult(ipcRenderer.invoke('lens:update', id, kind, enabled)),
   getAppInfo: (): Promise<AppInfo> => ipcRenderer.invoke('app:get-info'),
+  getPerformanceSample: () => ipcRenderer.invoke('app:performance-sample'),
+  getEditSaveStatus: () => ipcRenderer.invoke('edits:save-status'),
+  dismissEditSaveFailure: (attempt) => ipcRenderer.invoke('edits:dismiss-save-failure', attempt),
   listPhotos: (offset = 0) => ipcRenderer.invoke('library:list', offset),
   requestHdrPreview: async (
     id,

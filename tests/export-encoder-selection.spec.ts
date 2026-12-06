@@ -35,7 +35,7 @@ test('Auto selects the qualified encoder before execution and never restarts a f
     await mkdir(failed)
     await expect(
       encodeExportHdr(half, 8, 8, sdr, 90, 1.01, failed, 'native', bundle),
-    ).rejects.toThrow('checksum')
+    ).rejects.toThrow(expected === 'native' ? 'checksum' : 'No bundled native')
     if (expected === 'wasm') {
       await expect(verifyExportEncoder(bundle)).resolves.toBeUndefined()
       const output = join(root, 'selected')
@@ -43,11 +43,17 @@ test('Auto selects the qualified encoder before execution and never restarts a f
       const result = await encodeExportHdr(half, 8, 8, sdr, 90, 1.01, output, 'auto', bundle)
       expect(result.backend).toBe('wasm')
       expect(result.fallback).toBeUndefined()
-    } else await expect(verifyExportEncoder(bundle)).rejects.toThrow('checksum')
-    // Older builds had a valid digest, but no declaration of the encoding policy.
-    const oldDigest = createHash('sha256').update('deliberately invalid candidate').digest('hex')
-    await writeFile(join(target, 'SHA256SUMS'), `${oldDigest}  irodori-ultrahdr\n`)
-    await expect(verifyExportEncoder(bundle, 'native')).rejects.toThrow('encoding policy mismatch')
+    } else {
+      await expect(verifyExportEncoder(bundle)).rejects.toThrow('checksum')
+      // A valid executable digest alone does not establish the current encoding policy.
+      const oldDigest = createHash('sha256').update('deliberately invalid candidate').digest('hex')
+      for (const header of ['', '# libultrahdr-2.0.2-iso-smooth-q100-v2\n']) {
+        await writeFile(join(target, 'SHA256SUMS'), `${header}${oldDigest}  irodori-ultrahdr\n`)
+        await expect(verifyExportEncoder(bundle, 'auto')).rejects.toThrow(
+          'encoding policy mismatch',
+        )
+      }
+    }
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -98,6 +98,12 @@ comparison and diagnostics. The lower-right capsule contains dimensions and zoom
 layout, controls and ownership rules are recorded in the
 [design system](docs/design-system.md).
 
+The bottom bar keeps Console and the library count on the left. A slow photo
+save appears there; if a write fails, **Details** identifies the photo and the
+reason. On the right, hover or focus the activity icon for Irodori's CPU and
+resident memory, open **Background tasks** for progress and results, or click
+the version for **About Irodori**. Unavailable readings are not shown as zero.
+
 The [scrolling and recovery standard](docs/scrolling-design.md) covers continuous browsing in Editor Photos, Library, import review, and task errors. Mode, selection, focus, search/grouping/folds, list anchors, Console visibility, and active-photo zoom recover from committed workspace checkpoints after restart or a crash.
 
 ## Export photographs
@@ -129,6 +135,8 @@ Linux x64/Bazzite. Linux USB permissions remain a host responsibility.
 Camera control runs independently of Electron; it does not require `npm run dev`.
 
 The renderer development server starts on port `5173` and automatically tries the next available port if it is occupied. Electron uses the selected port. Set `IRODORI_DEV_PORT` to choose a different starting port, for example `IRODORI_DEV_PORT=5180 npm run dev`.
+
+The main window opens maximized in both the desktop app and `npm run dev`. It fills the monitor’s usable area without entering full screen, so you can still restore or resize it.
 
 `npm run dev` also enables Electron's Chrome DevTools Protocol endpoint at `http://127.0.0.1:9222` for the separate `irodori_ui` MCP server. `npm run dev:mcp` is an alias. Run one development instance at a time because the debugging port is fixed. Production launches keep debugging disabled.
 
@@ -169,6 +177,11 @@ IRODORI_CODEC_ARCHIVE_DIR=/absolute/path/to/verified-codec-archives npm run buil
 ```
 
 The mask build needs Rust, a C++17 compiler, Python 3 and an archiver, with no Cargo crate downloads. macOS codec builds use CMake and the existing C++ host; Linux codec builds also use Rust.
+
+The HDR codec build also needs `patch`. On Apple Silicon the tracked helper is
+still v2: rebuild the accepted C++ host before a v3 development or desktop
+build. [Mac v3 qualification](https://github.com/VaclavKlima/Irodori/issues/171)
+is separate from the [Bazzite result](native/irodori-codec/README.md#v3-correction-and-bazzite-acceptance).
 
 See the [current mask host contract](native/irodori-cpu-render/README.md#current-contract--2026-11-03), [RAW source host](native/raw-source/README.md) and [HDR encoder](native/irodori-codec/README.md#build-and-package) for required tools, exact archive names and hashes, licenses and tool overrides. The Linux builders use pinned inputs without downloading dependencies. Native compilation alone does not establish image quality or application acceptance.
 

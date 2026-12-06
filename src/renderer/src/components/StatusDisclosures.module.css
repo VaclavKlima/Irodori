@@ -1,0 +1,91 @@
+.anchor,
+.warning,
+.warning > span {
+  display: inline-flex;
+  align-items: center;
+}
+.anchor {
+  position: relative;
+  height: 100%;
+}
+.anchor .trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 6px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.trigger[aria-expanded='true'] {
+  background: var(--surface-raised);
+}
+.trigger:focus-visible {
+  outline-offset: -2px;
+}
+.position {
+  position: absolute;
+  z-index: 20;
+  right: 0;
+  bottom: 100%;
+  /* The gap remains a pointer target when moving from the indicator to the readings. */
+  padding-bottom: 8px;
+}
+.alignLeft {
+  left: 0;
+  right: auto;
+}
+.sheet {
+  width: 246px;
+  max-height: min(460px, calc(100vh - 90px));
+  overflow: auto;
+  padding: 10px 12px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px #0005;
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sheet h2 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.sheet p {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.readings {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5px 10px;
+  margin: 0;
+  font-size: 11px;
+}
+.readings dt {
+  color: var(--muted);
+}
+.readings dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.warning,
+.warning > span {
+  gap: 4px;
+  color: var(--error);
+}
+.failure + .failure {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-subtle);
+}
+.failure button {
+  margin-top: 6px;
+}

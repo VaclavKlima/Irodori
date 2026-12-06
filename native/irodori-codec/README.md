@@ -62,8 +62,8 @@ IRODORI_CODEC_CARGO=/home/linuxbrew/.linuxbrew/bin/cargo \
 npm run build:export-native
 ```
 
-Prerequisites are the existing Rust toolchain, C/C++ compiler, CMake, make, NASM
-and tar. `CXX`, `CC`, `AR`, `IRODORI_CODEC_CMAKE` and `IRODORI_CODEC_CARGO` select
+Prerequisites are the existing Rust toolchain, C/C++ compiler, CMake, make, NASM,
+tar and `patch`. `CXX`, `CC`, `AR`, `IRODORI_CODEC_CMAKE` and `IRODORI_CODEC_CARGO` select
 executables, never shell commands. The script uses Cargo's committed dependency
 lockfile with `--locked --offline`. It extracts into a fresh ignored artifact
 directory and preserves build commands, source/archive hashes, tool versions and
@@ -79,7 +79,76 @@ that directory beside the isolated workers. Preserve executable permissions,
 `SHA256SUMS`, `build-manifest.json` and all existing `vendor/ultrahdr/licenses/`
 notices in packaging. The adapter checks the executable digest before launch.
 
-## Acceptance status
+## Smooth Q100 Linux qualification — December 4, 2026
+
+### v2 failure
+
+The Linux Rust encoder builds from both pinned archives with GNU patch 2.8.
+The portable patch uses three context lines on each side of its changes; its
+four resulting upstream files match the intended source bytes. This fixes
+the build, not the numerical results.
+
+On Bazzite 45.20261125 / RX 7900 XTX (RADV, Mesa 26.3.1), a 5422 × 3622 Sony
+Q100 export preserved the complete SDR primary. The native process peak RSS
+was 839,151,616 bytes; the WASM heap capacity was 842,203,136 bytes. At headroom
+1 the full decoded images matched; at **both 2 and 4, 21,210,487 binary16 words
+differed**. Independent sampled reconstruction stayed below 0.02, but that
+does not pass the full-image equality gate. Separately, chart patch 0, green,
+had relative error 0.032132 against the Q100 maximum of 0.03. Both failures
+reproduced on their exact reruns with unchanged inputs and tolerances.
+
+The eight-target run had 1,168 passes, two failures and no skips in 131.34 s;
+the five proof/export cases that the failed stage prevented from starting
+passed separately in 32.9 s. **v2 failed Linux qualification.**
+
+### v3 correction and Bazzite acceptance
+
+Given the same binary16 rendition and JPEG primary, the Linux v2 compiler
+called double `log2` and narrowed the result; Emscripten called float `log2`.
+Even a one-ULP difference can change later decisions in serpentine error
+diffusion. Selecting `std::log2(float)` in the Q100 channel calculation alone
+reproduced the v2 WASM Sony JPEG byte-for-byte on Linux. Qualities below 100
+retain their original arithmetic, including the dark-pixel gain limit.
+
+The chart failed even when native and WASM produced identical bytes. On black
+with zero log gain in all channels, incoming color residuals made the decoded
+RGB map sample `(117,119,118)` instead of the nearest neutral code `(118,118,118)`.
+v3 stores that neutral code for exact unity gain only. It still advances each
+channel's diffusion normally, so the change does not propagate to colored
+neighbors. Resetting the diffusion at neutral pixels instead was rejected:
+it pushed a neighboring gray patch past 3%. The regression checks an entire
+block-aligned black stripe and the v2 decoded RGB hash outside it; this is
+not a promise that lossy JPEG preserves individual pixels at a block edge.
+
+With the same Sony input and edits on RX 7900 XTX / RADV (Mesa 26.3.1), both
+encoders produced the same **43,843,820-byte** JPEG (SHA-256
+`c8a523a6cb7a3522d274f3e2d07774f735476cbdd6c406a47fe265e32eace8ca`).
+All 157,107,872 decoded bytes matched at each of headrooms **1, 2 and 4**;
+the largest independent sampled reconstruction error was 0.003601 (limit 0.02).
+The chart's black-patch green error fell from 3.2132% to **0.4044%**. The full
+chart passed the unchanged 3% / 5% / 10% gates. Frozen photographic Q94 bytes
+matched v2 on both backends. Native peak RSS was 839,811,072 bytes and WASM
+heap capacity was 842,203,136 bytes, each within its own 2 GiB bound.
+
+On Bazzite 45.20261125, bundled Node 24.20.0 / Electron 44.3.0, the eight
+targets `export-gain-map-quality`, `export-encoder-selection`, `export-rendering`,
+`export-native`, `export-proof-rendering`, `export-resources-encoder`, `hdr-jpeg`
+and `export-native-fullsize` passed **1,176 cases, no failures or skips, in
+164.30 s**. An independent hidden Editor with a fresh isolated profile exported
+the committed Sony RAW at Maximum and Custom HDR Q100: identical 5422 × 3622
+JPEGs (42,759,077 bytes), all SDR-primary pixels equal to an explicit SDR Q100
+export, unchanged original and edits, HDR recognition after restart.
+This tests file output, not physical HDR presentation or throughput.
+
+The v3 source requires a rebuilt, versioned native helper. The checked-in Mac
+binary is v2; it has **not** been relabelled. [Apple Silicon rebuild and native
+qualification](https://github.com/VaclavKlima/Irodori/issues/171) require the
+accepted C++ host on that device. [#165](https://github.com/VaclavKlima/Irodori/issues/165)
+records the Bazzite v3 result on Electron 44.3.0. [Windows x64 WASM qualification](https://github.com/VaclavKlima/Irodori/issues/172)
+and [Bazzite verification before adopting Electron 44.12.1](https://github.com/VaclavKlima/Irodori/issues/173)
+are tracked separately.
+
+## Earlier Linux codec acceptance
 
 Linux x64 Auto now selects the checksummed native encoder. Missing, corrupt,
 non-executable or failed helpers produce an explicit capability/start/job error;

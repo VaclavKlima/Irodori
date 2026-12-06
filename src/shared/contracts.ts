@@ -355,6 +355,9 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi {
     orderingRevision: number,
   ): Promise<ImportReviewLocation | null>
   getAppInfo(): Promise<AppInfo>
+  getPerformanceSample(): Promise<import('./status-bar').PerformanceSample | null>
+  getEditSaveStatus(): Promise<import('./status-bar').EditSaveStatus>
+  dismissEditSaveFailure(attempt: number): Promise<void>
   listPhotos(offset?: number): Promise<PhotoPage>
   requestHdrPreview(
     photoId: string,
@@ -636,6 +639,7 @@ export interface ReviewThumbnailRequest {
 }
 
 export interface LibraryEvent {
+  editSaveStatus?: import('./status-bar').EditSaveStatus
   depthDraft?: { photoId: string; draft: import('./depth-blur').DepthDraft | null }
   editCheckpointsChanged?: { photoId: string }
   presetsChanged?: boolean

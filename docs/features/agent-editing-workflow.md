@@ -62,11 +62,18 @@ application's existing owners.
 ## Read-only tools
 
 `irodori_get_editing_guidance({topic})` returns versioned operator guidance,
-limitations, related tools and valid templates for one of twelve topics: tone,
-color, white balance, crop, brush/object/range/compound masks, detail, inspection,
-export and presets. Detailed mechanics are retrieved on demand. Live capabilities
+limitations, related tools and templates for tone, color, white balance, crop,
+brush/object/range/compound masks, detail, Depth Blur, inspection, export and
+presets. Standalone MCP can read the Depth Blur guide, but its example requires
+the managed Console's frozen active Editor photo. Live capabilities
 and complete tool schemas remain authoritative. Guidance still passes normal
 managed-request validation.
+
+The Bazzite `agent-policy`, `agent-guidance` and `agent-guidance-mcp` checks
+passed 1,143 cases in 68.03 s on December 4. They verify policy and protocol,
+not whether a signed-in model makes a photograph look coherent. That private
+four-turn comparison and the photographer's review remain in
+[#124](https://github.com/VaclavKlima/Irodori/issues/124).
 
 `irodori_get_photo_presentation_context({photoId,expectedRevision})` reads live
 display ownership without source decoding or changing the workspace. The target

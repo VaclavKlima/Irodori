@@ -671,13 +671,13 @@ async function holdLocalCommitReply(app: ElectronApplication, photoId: string) {
     ipcMain.removeHandler('edits:update')
     ipcMain.handle('edits:update', async (...args) => {
       // Persist and broadcast normally; hold only this caller's real reply.
-      const next = await original(...args)
+      const reply = (await original(...args)) as { result: EditState }
       if (args[1] === photoId) {
         state.calls++
-        state.persisted = next as EditState
+        state.persisted = reply.result
         await pending
       }
-      return next
+      return reply
     })
     return {
       state,

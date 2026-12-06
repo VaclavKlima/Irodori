@@ -17,11 +17,6 @@ export default defineConfig(({ command }) => {
           name: 'irodori-opencv-runtime',
           async closeBundle() {
             if (process.platform === 'linux' && process.arch === 'x64') {
-              const encoder = await nativeEncoderPath(resolve('vendor/ultrahdr'))
-              if (!encoder)
-                throw new Error(
-                  'The Linux native HDR codec is missing. Supply the pinned source archives and run npm run build:export-native before building Irodori.',
-                )
               const raw = await prepareNativeRawExecutable(resolve('vendor'))
               if (raw.status !== 'ready')
                 throw new Error(
@@ -35,6 +30,10 @@ export default defineConfig(({ command }) => {
               (process.platform === 'linux' && process.arch === 'x64') ||
               (process.platform === 'darwin' && process.arch === 'arm64')
             ) {
+              if (!(await nativeEncoderPath(resolve('vendor/ultrahdr'))))
+                throw new Error(
+                  'The native HDR codec is missing. Supply the pinned source archives and run npm run build:export-native before building Irodori.',
+                )
               try {
                 await nativeCpuExecutable(resolve('vendor'))
               } catch (cause) {

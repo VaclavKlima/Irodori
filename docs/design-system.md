@@ -208,6 +208,59 @@ with 18px 22px output padding. Its heading is Console, a Disconnected badge and
 collapse chevron. Size xterm from an inner container so padding never creates
 horizontal overflow. The status-bar Console action comes first on the left.
 
+### Workspace status bar
+
+The [approved footer layout](https://github.com/VaclavKlima/Irodori/issues/132)
+keeps the same 27px bar in Library and Editor. Console, the local library count,
+and any save warning stay on the left. One flexible gap separates them from
+**Performance → Background tasks → version** on the right. With no retained or
+active tasks, omit the task button; do not reserve an empty slot. Task details
+open above the button, aligned to its right edge. The version opens **About
+Irodori**, with the installed version (selectable) and platform.
+
+- **Performance** opens on hover or keyboard focus without moving focus out of
+  the workspace. Sample only while open, about every two seconds. CPU is the
+  change in cumulative CPU time for live Irodori processes (100% = one logical
+  core); workers that start and exit between samples can be missed. RAM is the
+  sum of resident sizes, which can count shared pages more than once. Do not
+  present system GPU utilization, memory budgets, or buffer estimates as actual
+  per-app GPU/VRAM usage. Show unavailable readings explicitly.
+- **Photo edits** stay quiet on a fast save. Show `Saving edits…` after 500ms
+  in the catalog write, not while dragging, preparing a preview or saving the
+  window layout. A rejected write leaves `Edits not saved · Details`; a lost
+  acknowledgement is _unconfirmed_, not a known rejection. Details retain the
+  latest failure for each affected photo, with its filename and reason, across
+  navigation and renderer reload in the same app session. Dismissal acknowledges
+  the warning; it does not replay the edit. Batch edit results stay in Background
+  tasks. Workspace recovery retains its separate Retry.
+
+The [other-device follow-up](https://github.com/VaclavKlima/Irodori/issues/168)
+covers Bazzite GPU attribution, Windows process sampling and native acceptance.
+
+**Bazzite, December 4:** The idle footer and a real isolated Sony export on
+GNOME Wayland included the Electron tree, export worker and native codec
+helper. With the helper active the footer counted 15 processes, 2,669 MiB RSS
+and 164.7% CPU; a separate `/proc` walk counted 15, 2,644 MiB and 177.0%.
+The Linux `ps` CPU times have whole-second precision per process. Applying
+that rounding to the independent counters gave 164.7%; idle read 0.0% versus
+0.5% at kernel tick precision. These are approximate interval readings, not
+instantaneous CPU or unique physical RAM. DRM exposes engine time and VRAM
+fields per client, but aggregating shared buffers and accounting for all GPU
+clients was not qualified. The footer correctly keeps GPU and VRAM unavailable.
+Both workspaces at minimum size, hover/focus, copy, dismissal, edit-save
+failure and stopping the sampler were checked. Windows remains unverified.
+
+**Mac acceptance:** Apple M4 Pro, macOS 27.2.1, Electron 44.3.0. All 22 cases
+in the seven selected targets passed: `status-bar-model`, `status-bar-ui`,
+`background-import`, `sunflower-fidelity`, `desktop-input-ui`,
+`adjustment-history-ui` and `portable-edits`. Foreground checks included both
+workspaces at 1100 × 700 with Console open, live import and idle sampling,
+focus/dismissal, and a real rejected folder write. Preview reads and edit writes
+now allow brief SQLite lock contention (up to 50ms per lock); persistent locks
+and stale revisions still fail explicitly. The full targeted invocation took
+97.76s: 1,125 passed, none failed, 34 automatically included Linux-only native
+RAW checks skipped (exit 2). The isolated preload-bridge check also passed.
+
 ## Components and ownership
 
 Custom JPEG export's [Output preview](features/output-proof.md) uses the approved
