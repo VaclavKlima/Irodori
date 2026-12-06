@@ -532,10 +532,10 @@ documentation checks are recorded in
 tests shared installed dependencies. Fresh dependency installation, client refresh
 and Codex startup after trusting a new relocated checkout were not exercised.
 
-The Bazzite checks below cover transfer and settings restoration. Complete
-card-byte comparison, disconnect during an active capture, autofocus quality,
-native burst/bracketing and other camera models remain unverified. This is
-development camera control, not photographic-quality certification.
+The [later Bazzite checks](#bazzite-card-original-comparison-2026-12-06) cover
+one card-original comparison, recovery after an active capture lost USB, and
+photographic review of the normal shot. Native burst/bracketing and other
+camera models are outside that verification.
 
 ### Repository runtime delivery acceptance
 
@@ -670,9 +670,76 @@ also passed. These tests did not request additional captures.
 
 The originals and manifests stay private under the checkout's ignored
 `artifacts/camera/` tree. They were not imported, published or used as image
-processing fixtures. Card-byte fidelity and active-disconnect recovery remain
+processing fixtures. The independent card-byte and disconnect checks below belong to
 [#74](https://github.com/VaclavKlima/Irodori/issues/74); camera-native burst and
 bracketing remain [#75](https://github.com/VaclavKlima/Irodori/issues/75).
+
+## Bazzite card-original comparison, 2026-12-06
+
+For [#74](https://github.com/VaclavKlima/Irodori/issues/74), the ZV-1A initially
+reported PC Only. A single remote PC+Camera request did not settle on readback;
+no shutter was requested. After the operator selected PC+Camera on the camera,
+the named capture target (`card+sdram`) and Sony property `0xd222` (`17`) agreed.
+On Bazzite 45.20261205 at `84391bc`, the camera MCP requested one single-shot RAW
+with no setting writes or shutter retries. The download matched the capture
+manifest. Close and reinspection left PC+Camera selected, with no pending
+settings recovery or unclaimed originals.
+
+With the exFAT card subsequently mounted in a separate USB reader, the card
+original and the tethered ARW were each **20,902,912 bytes**. Independent
+whole-file SHA-256 digests matched, and a direct comparison found no differing
+byte. Both reads used read-only, no-atime descriptors; only the selected test
+photo was opened on the card. This verifies transfer fidelity for that RAW,
+not the entire card or a disconnect during capture. The original and its
+provenance remain private.
+
+The operator reviewed that same AF-S shot (1/30 s, f/1.8, ISO 320) locally.
+The whole-photo view used the camera's 1616 × 1080 preview for exposure; the
+100% detail view showed a 535 × 484 region from the 5496 × 3672 LibRaw sensor
+decode, not an enlarged preview. The operator recorded **“Intended detail is
+sharp”** and **“Exposure looks right.”** The saved verdict matched the SHA-256
+of the verified original. This is a photographic result for one subject and
+lighting condition, not a general autofocus or metering qualification.
+
+### Pending shutter-setting recovery before the disconnect test
+
+The ZV-1A advertised 25 s in Manual mode, but a single remote request read
+back as Bulb until the 10-second limit. The service did not release the shutter
+or ask for a cable pull. It restored Intelligent Auto and retained the pending
+shutter write: the automatic 1/30 s reading could not verify the original
+**manual** value of 1/60 s.
+
+After the operator selected M and 1/60 s, the MCP confirmed the same physical
+camera and both shutter readbacks (1/60 and Sony `0xd20d` = `65596`). Explicit
+recovery of the original session restored the shutter setting. A fresh MCP
+process verified M, 1/60 s and PC+Camera, with no pending settings records or
+unclaimed originals. No capture operation was created. This verifies recovery
+of a pending setting write, not recovery from losing USB during an exposure.
+
+### Attended USB disconnect during a capture request
+
+On the same Bazzite workstation and ZV-1A, the operator set **20 seconds** on
+the camera. Both the named and raw Sony shutter readbacks confirmed 20 s.
+The MCP did not write the shutter speed. It changed only white balance from
+Automatic to Daylight and verified that change before requesting one RAW.
+
+The unplug cue waited for the journaled release attempt and the actual
+`gphoto2 --capture-image-and-download` process for that operation and USB
+route. The USB attachment disappeared **12.035 s** after the capture process
+was first observed and 90 ms after it was last observed. The step never
+completed. The operation stayed **uncertain**, with one release attempt and
+zero downloaded files. This is not a claim about whether the camera saved
+that interrupted shot on its card.
+
+Close retained one unresolved white-balance journal while the cable was out.
+On a new USB attachment, a fresh MCP process matched the physical camera's
+serial and read **Daylight** before applying explicit recovery. A further
+fresh session confirmed **Automatic** and all 12 original named controls,
+including M, 20 s and PC+Camera. There were no pending settings records or
+unclaimed originals. Reading the original operation after restart returned
+the same uncertain result; no shutter was replayed. The attended capture and
+recovery took 164.80 s. Only the normal 1/30 s shot was used for photographic
+review.
 
 ## Protocol references
 
