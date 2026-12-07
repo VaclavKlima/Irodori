@@ -8,7 +8,17 @@ import {
   assertTestWindowPolicy,
   launchPackagedTestElectron,
 } from '../scripts/electron-test-launch.mjs'
+import type { EditSettings } from '../src/shared/edits'
 import { foregroundTest, requiresForeground } from './foreground'
+
+type V20Settings = Omit<EditSettings, 'version' | 'upscaling'> & { version: 20 }
+
+function expectedAfterUpgrade(settings: V20Settings | EditSettings): EditSettings {
+  if (settings.version !== 20) return settings
+  // The v20 → v21 migration adds a native-size working grid, not a photographic edit.
+  expect(settings).not.toHaveProperty('upscaling')
+  return { ...settings, version: 21, upscaling: { version: 1, method: 'lanczos3', scale: 1 } }
+}
 
 test(
   'an edited library written by the previous worker runtime reopens and remains writable',
@@ -86,22 +96,26 @@ test(
         const catalog = await page.evaluate(() => window.irodori.listPhotos())
         expect(catalog.total).toBe(1)
         expect(catalog.photos[0]).toMatchObject({ id, sourceSha256: hash })
-        expect(await page.evaluate((id) => window.irodori.getEditHistory(id), id)).toMatchObject({
-          settings,
-          snapshots,
-          cursor,
-          revision,
-        })
+        const expected = expectedAfterUpgrade(settings)
+        const expectedSnapshots = snapshots.map((s) => ({
+          ...s,
+          settings: expectedAfterUpgrade(s.settings),
+        }))
+        const reopened = await page.evaluate((id) => window.irodori.getEditHistory(id), id)
+        expect(reopened).toMatchObject({ photoId: id, cursor, revision })
+        expect(reopened.settings).toEqual(expected)
+        expect(reopened.snapshots).toEqual(expectedSnapshots)
         const undone = await page.evaluate(
           ({ id, revision }) => window.irodori.undoEdit(id, revision),
           { id, revision },
         )
         expect(undone.settings.exposureEv).toBe(0)
+        expect(undone.settings).toEqual(expectedSnapshots[cursor - 1].settings)
         const redone = await page.evaluate(
           ({ id, revision }) => window.irodori.redoEdit(id, revision),
           { id, revision: undone.revision },
         )
-        expect(redone.settings).toEqual(settings)
+        expect(redone.settings).toEqual(expected)
       })
       expect(after.version).not.toBe(before.version)
       expect((await readFile(original)).equals(fixtureBytes)).toBe(true)

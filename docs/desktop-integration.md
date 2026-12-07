@@ -195,6 +195,34 @@ and matching presented frames. If the owner is keeping the monitor in SDR,
 leave it there and keep that check outstanding; file output is not display
 evidence. Do not merge or deploy as part of this verification.
 
+### Bazzite after integrating current main — December 7, 2026
+
+The [integrated candidate](https://github.com/VaclavKlima/Irodori/commit/cc6bcf3911b8bccde3d25317a1e2caa6622cacf2)
+includes the working-resolution migration from `main`. On Bazzite 45.20261205,
+GNOME 51.1 Wayland, RX 7900 XTX / RADV Mesa 26.3.1, the 18 background targets
+above passed: **1,256 passed, 0 failed or skipped in 476.18 s**, including
+isolated MCP, both photographic mask pyramids and full-size native/WASM Q100.
+All 136 packaged production module paths and versions matched the lock; both
+npm audits reported zero findings. The packaged Editor's Maximum and Custom
+Q100 exports were byte-identical (42,759,077 bytes, SHA-256 `cb235aaa7fcf896114c6134a05f2dffb045cbaeadc07263c46781954cc71e8af`).
+The separately encoded SDR primary, original, saved history and HDR reopen passed.
+
+The upgrade used a separate complete Linux package rebuilt from `8da96f9`
+(worker Node 24.20.0) to **write** the library before the candidate (24.23.0)
+opened it. The original check incorrectly required the old settings version.
+Across v20 → v21, only the version and the new native-size (1×) upscaling
+setting may differ. The corrected check compares every setting and snapshot,
+the cursor and revision, the original's bytes, and the settings after Undo and Redo.
+
+**Native input is not qualified.** The real zoom popup opened, but the
+packaged window lost native focus during the 3.3-second hold with both
+keyboard and mouse opening. The probe stopped without sending a dismissal;
+none of the six zoom/crop cases counts as passed on this candidate. Retry
+with the isolated window kept active in an attended Wayland session. Both
+monitors remained in SDR; physical SDR → HDR → SDR is still deferred.
+[#173](https://github.com/VaclavKlima/Irodori/issues/173) records the final
+foreground results and the remaining device checks.
+
 ## Electron 44.12.1 on Bazzite — December 6, 2026
 
 **Candidate only; physical SDR → HDR → SDR is still unverified.** [PR #167](https://github.com/VaclavKlima/Irodori/pull/167)
