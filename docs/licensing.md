@@ -111,6 +111,12 @@ label alone. The ignored audit evidence is
 
 ### Runtime and native components
 
+The table below records the original inventory, not the current lockfile. For
+the updated desktop candidate see the [dependency refresh](desktop-integration.md#dependency-refresh-candidate--december-7-2026).
+The packaged test checks every installed host production module's path and
+version against `package-lock.json`; this does not replace the per-binary
+third-party notice and corresponding-source requirements below.
+
 | Component at the baseline                                  | Terms and distribution requirements                                                                                                                                                                                                                                                                                                      |
 | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | React / React DOM 19.3.0; xterm.js 6.0.0; fit addon 0.11.0 | MIT. Preserve package copyright and license notices in distributions containing the bundled code.                                                                                                                                                                                                                                        |

@@ -88,6 +88,97 @@ Finder/Dock/application-switcher and Bazzite launcher/dock appearance require ac
 foreground verification. Keep unavailable platform criteria open under backlog #21.
 See [Sunflower acceptance](design/sunflower-acceptance.md) for this migration's evidence.
 
+## Dependency refresh candidate — December 7, 2026
+
+[Draft PR #167](https://github.com/VaclavKlima/Irodori/pull/167) pairs the
+[qualified Mac v3 encoder](../native/irodori-codec/README.md#apple-silicon-v3-qualification--december-7-2026)
+with Electron 44.12.1, MCP SDK 1.32.2 and sharp 0.35.6. The separately shipped
+worker is **Node 24.23.0** on all six optional package targets. Application
+updates include ExifTool wrapper 38.3.0 (Perl/Windows distributions 13.59.3),
+Dawn `webgpu` 0.6.2, React/DOM 19.3.1 and Lucide 1.88.0. Build/test updates
+stay on Vite 7 and ESLint 10; Playwright Test 1.65.2 and Playwright MCP 0.0.86
+keep their own declared Playwright versions. TypeScript, electron-vite and
+the pinned RAW, JPEG, merge and camera toolchains are not major-migrated.
+[LibRaw 0.22.3 input hardening](https://github.com/VaclavKlima/Irodori/issues/174)
+is a separate native/WASM review before public distribution, not something an
+npm audit can clear.
+
+The `desktop-package` case checks the actual worker executable's version and
+the entire host production module inventory. It starts the restricted Console
+PTY with a test-only Codex stand-in (no account or model calls), exercises
+packaged stdio MCP, and exports/reopens a real Sony Q100 photo. The optional
+`desktop-worker-upgrade` target first registers a **copy** of a tracked RAW and
+saves an exposure edit with the old package. The new package must keep the
+same ID, unchanged original and saved history, and be able to undo and redo
+the edit in the same isolated profile. Neither case opens a personal library.
+
+**Mac package, M4 Pro / macOS 27.2.1.** At `cbc065c` the offline app contained
+136 host production module paths and versions matching the lockfile. Its
+worker reported v24.23.0; the packaged ExifTool executable reported 13.59
+and read the tracked ZV-1 original without modifying it. Both Q100 actions
+again returned the same 42,762,410-byte JPEG as the previous package (SHA-256
+`2c89cb1c79299bacef4b095cfd281753d41a7d4c529f1524d3d1d69e51a3d1d0`).
+SDR primary, original, edit history and reopened HDR content passed. A
+separate clean profile edited with `8da96f9` + v3 / worker v24.20.0 reopened
+with v24.23.0; Undo and Redo preserved the photo and settings. The two
+foreground targets passed; the invocation reported 1,112 passed, no failures,
+34 Linux-only skips in 101.42 s (incomplete, exit 2). Both npm audits had
+zero findings.
+
+The initial packaged Console check reproduced `posix_spawnp failed` with
+the upstream mode-0644 Darwin `node-pty` helper. A clean `npm ci` now sets
+mode 0755 on that host prebuild without changing its bytes or enabling
+additional agent tools. The repackaged Console started the offline fixture,
+showed its terminal output and delivered an interrupt.
+
+The installed Codex 0.174.0 also exposed a pre-existing preflight refusal on
+the previous PR head. Its daemon-update inventory flag is managed outside the
+session. The [daemonless compatibility check](features/agent-console.md#automatic-release-compatibility--november-14-2026)
+still requires the strict session overrides, in-app updates off and the
+original photo-tool restrictions. No sign-in or model turn is part of these
+checks.
+
+### Bazzite handoff
+
+Use the **current PR head**, not `main` or the previously tested `8da96f9`
+package. Preserve the earlier complete Linux package in a separate location
+before repackaging; copying just its executable is not enough. Use a GNOME
+Wayland session on the Radeon workstation and the independent libjpeg-turbo
+**3.2.0** test reader. From the PR checkout:
+
+```sh
+npm ci --include=optional
+npm run setup:electron
+npm run build:cpu-native
+npm run build:raw-native -- /absolute/path/to/LibRaw-0.22.1.tar.gz
+IRODORI_CODEC_ARCHIVE_DIR=/absolute/path/to/verified-codec-archives npm run build:export-native
+npm run package:desktop
+npm audit --omit=dev
+npm audit
+
+IRODORI_PREVIOUS_PACKAGED_EXECUTABLE=/absolute/path/to/previous-package/irodori \
+IRODORI_PACKAGED_EXECUTABLE="$PWD/dist/Irodori-linux-x64/irodori" \
+  npm run verify -- --target desktop-package --target desktop-worker-upgrade --foreground
+
+npm run verify -- --target agent-session --target catalog-migration --target import-pipeline \
+  --target native-mask-portability --target native-hdr-mask-capability --target shared-rendering \
+  --target native-hdr-mask-lifecycle --target export-encoder-selection --target export-gain-map-quality \
+  --target export-native --target export-native-production-fullsize --target export-proof-rendering \
+  --target export-rendering --target export-resources-encoder \
+  --target hdr-jpeg --target editor-mcp --target camera-control-mcp --target mcp-import
+```
+
+Post the commit, worker and installed Codex versions, actual GPU/driver/compositor, monitor mode,
+test counts/skips and packaged export result in
+[#173](https://github.com/VaclavKlima/Irodori/issues/173) / the PR. In the
+visible package, verify the real zoom and crop pickers (choose, Escape,
+outside dismissal) with the old 44.3.0-only workaround **off**. With the
+owner present and a suitable HDR monitor, hold the source/edits fixed through
+SDR → HDR → SDR, recording actual display generations, positive HDR headroom
+and matching presented frames. If the owner is keeping the monitor in SDR,
+leave it there and keep that check outstanding; file output is not display
+evidence. Do not merge or deploy as part of this verification.
+
 ## Electron 44.12.1 on Bazzite — December 6, 2026
 
 **Candidate only; physical SDR → HDR → SDR is still unverified.** [PR #167](https://github.com/VaclavKlima/Irodori/pull/167)

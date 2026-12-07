@@ -20,7 +20,7 @@ These PNGs are disposable SDR display assets, not high-bit-depth editing interme
 
 ## Packaging contract
 
-This repository currently builds an unpacked development application, not installers. When adding a packager:
+The [host-native desktop package](desktop-integration.md) is an unpacked, unsigned application, not a public installer:
 
 - Ship `out/` and all production and matching optional dependencies, including `sharp`, `@img/*`, `exiftool-vendored`, `exiftool-vendored.pl` or `exiftool-vendored.exe`, `@colorhythm/libraw-wasm`, `typed-cstruct`, and the matching `node-*` runtime.
 - Keep the worker and its dependency tree outside ASAR. A plain Node child cannot load Electron's ASAR filesystem. Preserve relative package layout and executable permissions.

@@ -125,7 +125,7 @@ npm ci
 npm run dev
 ```
 
-`npm ci` installs the exact versions in `package-lock.json`. Use `npm install` when intentionally adding or updating dependencies, and include the resulting lockfile changes.
+`npm ci` installs the exact versions in `package-lock.json`. Keep optional dependencies and the project's install hook enabled: on macOS it makes the Console's bundled PTY helper executable before packaging. Use `npm install` when intentionally updating dependencies and include the lockfile changes.
 
 The shared [camera MCP registration](.codex/config.toml) starts automatically after
 trusting this checkout and refreshing Codex. Complete the per-machine
