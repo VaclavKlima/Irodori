@@ -11,6 +11,7 @@
     "node": ">=24.0.0"
   },
   "scripts": {
+    "postinstall": "node scripts/prepare-node-pty.mjs",
     "setup:electron": "install-electron",
     "setup:object-selection": "node scripts/setup-object-selection.mjs",
     "dev": "node scripts/dev-mcp.mjs",

@@ -4,6 +4,12 @@ The image worker is built as `out/main/preview-worker.js` and started with `chil
 
 `npm ci` must include optional dependencies for the target platform. The runtime packages contain their binaries directly and do not need a second download at application launch. No installed system Node runtime is used by the photo worker. Keep `package-lock.json` committed; installing native dependencies for a different target requires that target's npm platform/architecture settings.
 
+On macOS, the repository's `postinstall` restores execute permission on the
+host `node-pty` prebuilt `spawn-helper`. The upstream archive supplies that
+file without execute permission. Skipping install scripts requires running
+`node scripts/prepare-node-pty.mjs` before development or packaging. The
+installed application never rewrites its own native helpers at startup.
+
 ## Full-resolution display rendering
 
 Import review keeps its fast JPEG path. A separate instance of the bundled worker renders the active photo at full decoded dimensions: RAW uses LibRaw with half-size disabled, AHD demosaicing, camera white balance, explicit sRGB primaries/gamma, and 8-bit output; raster originals use sharp orientation and ICC conversion. Both produce true-color sRGB PNG with lossless compression level 3 and no resize. The full worker does not extract embedded JPEGs or start ExifTool. It exits after each render so retained WASM memory is released.
