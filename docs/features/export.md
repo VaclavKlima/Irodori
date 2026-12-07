@@ -60,8 +60,11 @@ SDR is baseline JPEG, sRGB ICC and 4:4:4 chroma. HDR uses the same controlled SD
 
 The [v3 Bazzite qualification](../../native/irodori-codec/README.md#v3-correction-and-bazzite-acceptance)
 verified full-size native/WASM equality and corrected a color error on exact
-unity-gain regions without weakening the reconstruction gates. Older native
-helper manifests are refused; this does not change existing JPEG files.
+unity-gain regions. The [Apple Silicon qualification](../../native/irodori-codec/README.md#apple-silicon-v3-qualification--december-7-2026)
+verified the native upgrade against previous Mac output and the uncompressed
+HDR target. Exact SDR-primary preservation is required on both; identical
+rounding noise across different lossy encoders is not. Older native helper
+manifests are refused; this does not change existing JPEG files.
 
 Scene-linear RAW and merge renditions use bounded native Dawn compute in the isolated export worker. White balance and Light edits share the preview operators, and both full-precision ACES targets share source uploads. Authored HDR JPEGs preserve their independent primary and bypass a second ACES transform. Raster/authored-HDR rendition and explicit CPU diagnostics remain separately scoped legacy routes under the [GPU-only migration](../gpu-processing.md). Default/automatic scene-linear GPU failures discard partial tile results, retire resources and fail explicitly; a later GPU retry retains the frozen settings and prepared source without CPU rerendering.
 

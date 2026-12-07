@@ -62,10 +62,11 @@ decoder. Full-size equivalence and measured throughput are recorded in the
 
 `native/darwin-arm64/irodori-ultrahdr` is a statically linked command-line helper, invoked only by the isolated Node export worker after verification against its adjacent `SHA256SUMS`. It uses the same pinned source archives and `bridge.cpp`, enables ARM NEON in both libraries, keeps upstream's maximum of four encoding threads and explicitly selects `UHDR_USAGE_BEST_QUALITY`. libultrahdr retains accurate integer JPEG DCT (`JDCT_ISLOW`). No fast-math flags, reduced gain-map dimensions, reduced channels or alternative quality settings are used. The minimum build deployment target is macOS 13.0; installer and broader OS acceptance remain separate.
 
-The checked-in arm64 helper is v2. A v3 development or package build requires
-the rebuilt C++ binary and its matching generated checksum, not a new label on
-the old helper. [#171](https://github.com/VaclavKlima/Irodori/issues/171) tracks
-that build and its on-device acceptance.
+The arm64 helper implements v3. Keep it with its generated checksum; never
+relabel a v2 binary. The [Mac qualification](../../native/irodori-codec/README.md#apple-silicon-v3-qualification--december-7-2026)
+compares it with the previous native encoder, the uncompressed HDR rendition
+and packaged app output. Identical dithering by native and WASM encoders is
+not required for production Q100.
 
 Rebuild on macOS arm64 with Xcode command-line tools and CMake:
 

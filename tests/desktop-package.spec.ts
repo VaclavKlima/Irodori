@@ -475,6 +475,7 @@ test(
       )
       expect(stats.content).toMatchObject({ rendering: 'authored', referenceWhiteNits: 203 })
       expect(stats.aboveWhite).toBeGreaterThan(0)
+      expect((await readFile(source)).equals(original)).toBe(true)
       // Exercise the shipped stdio server with its bundled Node, not the checkout's MCP script.
       const client = new Client({ name: 'packaged-editor-test', version: '1' })
       const transport = new StdioClientTransport({
