@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { fork } from 'node:child_process'
+import { execFileSync, fork } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { access, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
@@ -360,7 +360,12 @@ test(
       await captureWindow(app, page, info.outputPath('packaged-minimum.png'))
       // Exercise the exact shipped Node binary, dependencies and worker with explicit decoder fallback.
       const platform = process.platform === 'win32' ? 'win' : process.platform
-      const binary = join(runtime.root, `node_modules/node-${platform}-${process.arch}/bin/node`)
+      const nodePackage = `node_modules/node-${platform}-${process.arch}`
+      const binary = join(runtime.root, nodePackage, 'bin/node')
+      const lock = JSON.parse(await readFile('package-lock.json', 'utf8'))
+      expect(execFileSync(binary, ['--version'], { encoding: 'utf8' }).trim()).toBe(
+        `v${lock.packages[nodePackage].version}`,
+      )
       const output = info.outputPath('fallback')
       await mkdir(output, { recursive: true })
       const child = fork(join(runtime.root, 'out/main/preview-worker.js'), [], {

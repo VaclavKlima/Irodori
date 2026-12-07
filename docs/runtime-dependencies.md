@@ -1,6 +1,6 @@
 # Preview runtime and distribution
 
-The image worker is built as `out/main/preview-worker.js` and started with `child_process.fork` using a pinned Node 24.20.0 binary from the matching optional `node-{platform}-{arch}` package. Supported package targets are Linux, macOS, and Windows on x64 and arm64. Windows package names use `win`. This avoids Electron's [Linux GLib symbol conflict with sharp](https://sharp.pixelplumbing.com/install/#electron-and-linux).
+The image worker is built as `out/main/preview-worker.js` and started with `child_process.fork` using a pinned Node 24.23.0 binary from the matching optional `node-{platform}-{arch}` package. Supported package targets are Linux, macOS, and Windows on x64 and arm64. Windows package names use `win`. This avoids Electron's [Linux GLib symbol conflict with sharp](https://sharp.pixelplumbing.com/install/#electron-and-linux).
 
 `npm ci` must include optional dependencies for the target platform. The runtime packages contain their binaries directly and do not need a second download at application launch. No installed system Node runtime is used by the photo worker. Keep `package-lock.json` committed; installing native dependencies for a different target requires that target's npm platform/architecture settings.
 
