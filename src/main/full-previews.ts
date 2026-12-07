@@ -1,3 +1,5 @@
+import { isUpscaled, workingGeometry, type UpscalingSettings } from '../shared/upscaling'
+import { workingGridControls, workingGridKey } from './prepared-preview-lineage'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, createReadStream } from 'node:fs'
 import {
@@ -48,8 +50,10 @@ import {
   isUncropped,
   validateCrop,
   type CropSettings,
+  type CropSize,
   type PhotoCropContext,
 } from '../shared/crop'
+import { validateRasterWorkingSize } from '../shared/raster-preview-resources'
 import type { CropAdmission } from '../shared/crop-resources'
 import { detailProofMemoryPlan, type DetailAdmission } from '../shared/detail-resources'
 import { validatePatch } from '../shared/edits'
@@ -149,7 +153,6 @@ import { maskEdgeMemoryPlan, maskEdgePixelIdentity } from '../shared/mask-edges'
 import { spatialExecutionBackend } from './processing/spatial-backend'
 import type { WorkScheduler } from './work-scheduler'
 import {
-  croppedWorkingIdentity,
   validateWorkingAsset,
   workingSourceIdentity,
   type WorkingAssetLease,
@@ -212,6 +215,11 @@ interface CropRequestOptions {
   firstSurface?: HdrFirstSurfaceRequest
   rendererReservation?: ManagedImageBytes
   started: number
+}
+interface ProposedGeometry {
+  crop: CropSettings
+  lens: LensSettings
+  upscaling?: UpscalingSettings
 }
 interface FirstSurfaceLease {
   offer: HdrFirstSurfaceOffer
@@ -299,6 +307,7 @@ export class FullPreviews {
   private cpu?: NativeMaskController
   private firstConfiguration?: FirstSurfaceConfiguration
   private cropAdmission?: (signal: AbortSignal) => Promise<CropAdmission>
+  private rasterViewport?: () => CropSize | undefined
   private detailAdmission?: (signal: AbortSignal) => Promise<DetailAdmission>
   private firstSurfaces = new Map<string, FirstSurfaceLease>()
   private firstOwners = new Set<FirstSurfaceLease>()
@@ -309,8 +318,12 @@ export class FullPreviews {
   installCpuController(controller: NativeMaskController) {
     this.cpu = controller
   }
-  installCropAdmission(admission: (signal: AbortSignal) => Promise<CropAdmission>) {
+  installCropAdmission(
+    admission: (signal: AbortSignal) => Promise<CropAdmission>,
+    rasterViewport?: () => CropSize | undefined,
+  ) {
     this.cropAdmission = admission
+    this.rasterViewport = rasterViewport
   }
   installDetailAdmission(admission: (signal: AbortSignal) => Promise<DetailAdmission>) {
     this.detailAdmission = admission
@@ -656,7 +669,7 @@ export class FullPreviews {
             )
               throw new Error('Inconsistent HDR descriptor.')
           }
-          if (metadata.linear.hdr || metadata.detailSource) {
+          if (metadata.linear.hdr || metadata.detailSource || metadata.workingGrid) {
             const digest = createHash('sha256')
             for await (const chunk of createReadStream(join(path, 'linear.f32'), {
               highWaterMark: 1024 * 1024,
@@ -690,6 +703,7 @@ export class FullPreviews {
         this.entries.set(folder.name, {
           crop: metadata.crop,
           cropSettings: metadata.cropSettings,
+          workingGrid: metadata.workingGrid,
           baseSourceKey: metadata.baseSourceKey,
           detailSource: metadata.detailSource,
           detail: metadata.detail,
@@ -918,6 +932,7 @@ export class FullPreviews {
       retouch: retouch ?? options.retouch,
       adjustments: neutralAdjustments,
       crop: undefined,
+      upscaling: undefined,
       noiseReduction: undefined,
       detailSharpening: undefined,
     }
@@ -1129,8 +1144,9 @@ export class FullPreviews {
     id: string,
     expectedRevision: number,
     sourceLens?: LensSettings,
-    geometryRead = false,
+    signal?: AbortSignal,
   ) {
+    signal?.throwIfAborted()
     const before = await this.confirmedCropOptions(id, expectedRevision),
       token = randomUUID(),
       frame = await this.prepare(
@@ -1148,7 +1164,10 @@ export class FullPreviews {
         sourceLens,
         true,
         undefined,
-        geometryRead,
+        true,
+        undefined,
+        undefined,
+        signal,
       ),
       after = await this.confirmedCropOptions(id, expectedRevision)
     if (!frame?.linear) throw new Error('Native crop geometry is unavailable.')
@@ -1180,18 +1199,31 @@ export class FullPreviews {
     id: string,
     expectedRevision: number,
     masks: ResolvedMask[],
-    candidate?: { crop: CropSettings; lens: LensSettings },
+    candidate?: ProposedGeometry,
+    signal = new AbortController().signal,
   ): Promise<void> {
-    if (!masks.length) return
-    const prepared = await this.nativeCropSource(id, expectedRevision, candidate?.lens, true)
+    if (masks.length)
+      await this.validateWorkingGeometry(id, expectedRevision, masks, candidate, signal)
+  }
+
+  async validateWorkingGeometry(
+    id: string,
+    expectedRevision: number,
+    masks: ResolvedMask[],
+    candidate?: ProposedGeometry,
+    signal = new AbortController().signal,
+  ) {
+    const prepared = await this.nativeCropSource(id, expectedRevision, candidate?.lens, signal)
     if (candidate)
       prepared.options = {
         ...prepared.options,
         crop: structuredClone(candidate.crop),
+        upscaling: candidate.upscaling ?? prepared.options.upscaling,
         settings: { ...candidate.lens },
       }
-    masks = await this.rangeMasks(id, prepared.options, masks, new AbortController().signal, true)
-    const crop = cropGeometry(prepared.source, prepared.options.crop ?? identityCrop)
+    const native = cropGeometry(prepared.source, prepared.options.crop ?? identityCrop),
+      crop = workingGeometry(native, prepared.options.upscaling)
+    masks = await this.rangeMasks(id, prepared.options, masks, signal, true)
     const unfiltered = masks.map((mask) =>
       mapMaskCoverage(mask, (node) => ({
         ...node,
@@ -1226,40 +1258,37 @@ export class FullPreviews {
       )
     if (masks.some(maskTreeHasEdges)) {
       if (!this.cropAdmission) throw new Error('Mask edge resource admission is unavailable.')
-      const memory = maskEdgeMemoryPlan(
-        width,
-        height,
-        masks,
-        await this.cropAdmission(new AbortController().signal),
-      )
+      const memory = maskEdgeMemoryPlan(width, height, masks, await this.cropAdmission(signal))
       if (!memory.accepted)
         throw new Error(
           'Mask edges exceed the current image-memory budget. Reset Mask edges or close other processing before retrying.',
         )
     }
-    if (layers && prepared.options.processing !== 'hdr-v1') {
-      // Preserve the raster presenter's 512 MiB cap, including native float mips,
-      // a 16 MiB viewport allowance, curves/histogram and bounded strip upload.
-      const required =
-        crop.width * crop.height * ((16 * 4) / 3) +
-        packed.byteLength +
-        atlasBytes +
-        atlas.uploadBytes +
-        17 * 1024 ** 2
-      if (required > 512 * 1024 ** 2)
-        throw new Error(
-          'These generated masks exceed the raster preview memory budget. Remove a generated mask before accepting another.',
-        )
+    const maskedTexture = hasMaskedTexture({ localMasks: masks })
+    if (
+      (layers || maskedTexture || isUpscaled(prepared.options.upscaling)) &&
+      (prepared.options.processing !== 'hdr-v1' || prepared.options.metadata.hdrJpeg)
+    ) {
+      validateRasterWorkingSize(
+        crop,
+        this.rasterViewport?.(),
+        packed.byteLength + atlasBytes + atlas.uploadBytes,
+        maskedTexture,
+      )
     }
     await this.confirmedCropOptions(id, expectedRevision)
+    return { native, working: crop }
   }
 
   async getMaskContext(
     id: string,
     expectedRevision: number,
   ): Promise<import('../shared/mask-geometry').PhotoMaskContext> {
-    const prepared = await this.nativeCropSource(id, expectedRevision, undefined, true)
-    const crop = cropGeometry(prepared.source, prepared.options.crop ?? identityCrop)
+    const prepared = await this.nativeCropSource(id, expectedRevision)
+    const crop = workingGeometry(
+      cropGeometry(prepared.source, prepared.options.crop ?? identityCrop),
+      prepared.options.upscaling,
+    )
     return {
       photoId: id,
       revision: expectedRevision,
@@ -1276,6 +1305,7 @@ export class FullPreviews {
     expectedRevision: number,
     settings: CropSettings,
     lens?: LensSettings,
+    signal?: AbortSignal,
   ) {
     validateCrop(settings)
     if (lens) {
@@ -1284,7 +1314,7 @@ export class FullPreviews {
     }
     const crop = structuredClone(settings),
       sourceLens = lens ? { ...lens } : undefined,
-      prepared = await this.nativeCropSource(id, expectedRevision, sourceLens)
+      prepared = await this.nativeCropSource(id, expectedRevision, sourceLens, signal)
     return cropGeometry(prepared.source, crop)
   }
 
@@ -1433,6 +1463,7 @@ export class FullPreviews {
                 ? {
                     ...resolved,
                     crop: undefined,
+                    upscaling: sourceSpace ? undefined : resolved.upscaling,
                     depthBlur: comparison ? undefined : resolved.depthBlur,
                     retouch: comparison ? undefined : resolved.retouch,
                     noiseReduction: unfiltered ? undefined : resolved.noiseReduction,
@@ -1464,7 +1495,8 @@ export class FullPreviews {
             if (workingOnly && preferPrimary && options?.metadata.hdrJpeg) return null
             if (
               options &&
-              (resolveDetailSettings(options).active ||
+              (isUpscaled(options.upscaling) ||
+                resolveDetailSettings(options).active ||
                 hasMaskedTexture(options.adjustments ?? neutralAdjustments) ||
                 (crop && !sourceSpace && !isUncropped(crop)))
             )
@@ -1966,6 +1998,7 @@ export class FullPreviews {
         options.processing === 'hdr-v1' && (!options.metadata.hdrJpeg || flags.workingOnly),
       upstreamKey = workingSourceIdentity(id, options, hdrSource),
       detail = resolveDetailSettings(options),
+      gridControls = workingGridControls(options),
       selectedOptions = { ...options, crop: settings },
       parameters = options.adjustments ?? neutralAdjustments,
       textureActive = hasMaskedTexture(parameters),
@@ -2044,6 +2077,7 @@ export class FullPreviews {
         const baseOptions: ProcessingOptions = {
           ...options,
           crop: undefined,
+          upscaling: undefined,
           noiseReduction: undefined,
           detailSharpening: undefined,
           firstSurface: undefined,
@@ -2088,7 +2122,7 @@ export class FullPreviews {
             ),
         )
       }
-      if (detail.active && !base.detailSource) {
+      if (!gridControls && detail.active && !base.detailSource) {
         if (flags.cachedOnly) return null
         if (!this.processor.prepareDetailPreview)
           throw new Error('The detail preview worker is unavailable.')
@@ -2163,8 +2197,8 @@ export class FullPreviews {
           throw new Error('Incomplete uncropped working source.')
         const baseKey = base.sourceKey!,
           geometry = cropGeometry(base, settings),
-          sourceKey = croppedWorkingIdentity(baseKey, geometry)
-        if (geometry.identity) source = base
+          sourceKey = workingGridKey(baseKey, geometry, gridControls)
+        if (geometry.identity && !gridControls) source = base
         else {
           if (flags.cachedOnly) return null
           if (!this.processor.prepareCropPreview)
@@ -2188,13 +2222,20 @@ export class FullPreviews {
                     path: join(base!.path, 'linear.f32'),
                   },
                   settings,
-                  options: { ...options, noiseReduction: undefined, detailSharpening: undefined },
+                  options: gridControls
+                    ? options
+                    : { ...options, noiseReduction: undefined, detailSharpening: undefined },
                   workingOnly: flags.workingOnly,
                   backend: spatialExecutionBackend(process.env.IRODORI_PREVIEW_BACKEND, 'crop'),
                 },
                 signal,
               ).then((frame) => ({ ...frame, detail: base!.detail })),
-            { baseSourceKey: baseKey, cropSettings: settings, detailSource: base.detailSource },
+            {
+              baseSourceKey: baseKey,
+              cropSettings: settings,
+              detailSource: base.detailSource,
+              workingGrid: gridControls,
+            },
           )
         }
         base.usedAt = Date.now()
@@ -2263,6 +2304,7 @@ export class FullPreviews {
         async (directory) => {
           const preparedOptions: ProcessingOptions = {
             ...options,
+            upscaling: undefined,
             noiseReduction: undefined,
             detailSharpening: undefined,
             crop: undefined,
@@ -2382,7 +2424,11 @@ export class FullPreviews {
         },
         {
           ...(sourceEntry.crop
-            ? { baseSourceKey: sourceEntry.baseSourceKey, cropSettings: settings }
+            ? {
+                baseSourceKey: sourceEntry.baseSourceKey,
+                cropSettings: settings,
+                workingGrid: sourceEntry.workingGrid,
+              }
             : {}),
           detailSource: sourceEntry.detailSource,
         },
@@ -2437,7 +2483,11 @@ export class FullPreviews {
       firstSurfaceDecline: request.firstDecline,
       adjustments: parameters,
       workingSource: this.workingRef(sourceEntry),
-      ...(sourceEntry.detailSource || textureActive || options.depthBlur || options.retouch?.length
+      ...(sourceEntry.detailSource ||
+      (gridControls && detail.active) ||
+      textureActive ||
+      options.depthBlur ||
+      options.retouch?.length
         ? { requiresUnfilteredComparison: true as const }
         : {}),
       preparedMaskStack: entry.preparedMaskStack,
@@ -3421,7 +3471,7 @@ export class FullPreviews {
       this.blocked.has(id) ||
       !this.original(id) ||
       (rendition === 'primary' && options.processing === 'hdr-v1' && !options.metadata.hdrJpeg) ||
-      options.metadata.mergeMaster
+      (options.metadata.mergeMaster && !isUpscaled(options.upscaling))
     )
       return
     const frozen = structuredClone(options),
@@ -3430,14 +3480,17 @@ export class FullPreviews {
       .filter(
         (candidate) =>
           candidate.id === id &&
-          !candidate.crop &&
           candidate.sourceKey &&
-          preparedWorkingIdentity(id, frozen, hdrSource, candidate, true) === candidate.sourceKey &&
+          (candidate.workingGrid
+            ? preparedWorkingIdentity(id, frozen, hdrSource, candidate) === candidate.sourceKey
+            : !candidate.crop &&
+              preparedWorkingIdentity(id, frozen, hdrSource, candidate, true) ===
+                candidate.sourceKey) &&
           candidate.linear &&
           Boolean(candidate.linear.hdr) === hdrSource &&
           !candidate.invalid,
       )
-      .sort((a, b) => b.usedAt - a.usedAt)[0]
+      .sort((a, b) => Number(!!b.workingGrid) - Number(!!a.workingGrid) || b.usedAt - a.usedAt)[0]
     if (!entry?.linear) return
     // Pin synchronously before the first disk await, including validation itself.
     entry.pins++
@@ -3465,6 +3518,15 @@ export class FullPreviews {
       return {
         identity: entry.sourceKey!,
         asset,
+        gridSource:
+          entry.workingGrid && entry.crop
+            ? {
+                ...entry.crop.source,
+                maskGeometry: asset.maskGeometry
+                  ? { ...asset.maskGeometry, crop: undefined }
+                  : undefined,
+              }
+            : undefined,
         detailSource: entry.detailSource ? structuredClone(entry.detailSource) : undefined,
         backend: entry.diagnostics?.backend,
         fallback: entry.diagnostics?.fallback,

@@ -16,7 +16,9 @@ import { inspectionContext } from '../src/main/agent/inspection-source'
 for (const managed of [false, true])
   test(`${managed ? 'managed Console' : 'editing MCP'} discovers output sharpening, proofs and exports frozen settings with existing authorization`, async () => {
     const rendered: ExportRenderJob[] = []
+    const size = { width: 1700, height: 1100 }
     const f = await proofFixture({
+        size,
         exportRender: async (job) => {
           rendered.push(structuredClone(job))
           const geometry = exportGeometry(
@@ -113,7 +115,7 @@ for (const managed of [false, true])
       const options = {
         ...f.request().options,
         outputSharpening: 'standard',
-        size: { mode: 'longest', edge: 1400, allowEnlargement: true, method: 'lanczos3' },
+        size: { mode: 'longest', edge: 1400, method: 'lanczos3' },
       }
       const args = {
         preparationId,
@@ -164,7 +166,7 @@ for (const managed of [false, true])
       expect(legacy.isError, JSON.stringify(legacy.content)).not.toBe(true)
       expect(legacy.structuredContent).toMatchObject({ outputSharpening: 'off' })
       const sourceLease = f.library.exports.acquireProofSource(preparationId, f.photos[0].id)
-      const previewContext = inspectionContext(sourceLease.source, { width: 17, height: 11 })
+      const previewContext = inspectionContext(sourceLease.source, size)
       sourceLease.release()
       const inspection = await call('irodori_get_output_proof', {
         ...args,

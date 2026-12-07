@@ -51,6 +51,7 @@ export function workingAsset(bytes: Buffer, width: number, height: number): HdrW
 export async function exportFixture(
   count = 2,
   metadataProcessor?: Pick<PreviewProcess, 'inspect' | 'close'>,
+  size = { width: 17, height: 11 },
 ) {
   const root = await mkdtemp(join(tmpdir(), 'irodori-export-'))
   await mkdir(join(root, 'trash'))
@@ -74,8 +75,7 @@ export async function exportFixture(
   for (let i = 0; i < count; i++) {
     const bytes = await sharp({
       create: {
-        width: 17,
-        height: 11,
+        ...size,
         channels: 4,
         background: { r: i % 255, g: Math.floor(i / 255), b: 80, alpha: 1 },
       },
@@ -87,8 +87,7 @@ export async function exportFixture(
       id,
       filename: `Photo-${i}.png`,
       format: 'PNG',
-      width: 17,
-      height: 11,
+      ...size,
       bytes: bytes.length,
       importedAt: new Date(1700000000000 + i).toISOString(),
       previewSource: 'image',

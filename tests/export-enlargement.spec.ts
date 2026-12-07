@@ -108,17 +108,18 @@ test('real queued enlargement freezes options across later edits, foreground ret
     return worker.render(job, signal, progress)
   }
   f.library.cropAdmission = async () => cropAdmission()
+  f.library.fullPreviews.installCropAdmission(f.library.cropAdmission)
   const options = {
     ...defaultExportOptions,
     metadata: 'none' as const,
     size: {
       mode: 'longest' as const,
       edge: 34,
-      allowEnlargement: true,
       method: 'lanczos3' as const,
     },
   }
   try {
+    await f.library.updateEdits(id, { upscaling: { version: 1, method: 'lanczos3', scale: 2 } }, 0)
     const preparation = await f.library.prepareExport([id]),
       grant = await f.library.exports.store.authorize(f.destination),
       jobId = await f.library.startExport({
@@ -128,9 +129,8 @@ test('real queued enlargement freezes options across later edits, foreground ret
         options,
       })
     options.size.edge = 99
-    options.size.allowEnlargement = false
     await expect.poll(() => attempts.length).toBe(1)
-    await f.library.updateEdits(id, { exposureEv: 2 }, 0)
+    await f.library.undoEdit(id, 1)
     release()
     await expect
       .poll(() => f.library.listTasks().find((task) => task.id === jobId)?.finishedAt)
@@ -142,10 +142,10 @@ test('real queued enlargement freezes options across later edits, foreground ret
       expect(attempt.options.size).toEqual({
         mode: 'longest',
         edge: 34,
-        allowEnlargement: true,
         method: 'lanczos3',
       })
-      expect(attempt.source.processing.revision).toBe(0)
+      expect(attempt.source.processing.revision).toBe(1)
+      expect(attempt.source.processing.upscaling?.scale).toBe(2)
       expect(attempt.resizePolicy).toEqual(exportResizePolicy)
       expect(attempt.resizeAdmission).toBeDefined()
     }
@@ -222,8 +222,8 @@ test('crop-aware enlargement keeps authored HDR and primary independent through 
         .toBuffer({ resolveWithObject: true })
     expect([ordinary.info.width, ordinary.info.height]).toEqual([10, 15])
     expect([gain.info.width, gain.info.height]).toEqual([10, 15])
-    expect(result.diagnostics!.resize).toEqual({
-      renderer: 'cpu',
+    expect(result.diagnostics!.resize).toMatchObject({
+      renderer: 'gpu',
       policy: exportResizePolicy,
       input: { width: 4, height: 6 },
       output: { width: 10, height: 15 },
@@ -262,12 +262,19 @@ test('enlargement refuses missing policy, resource admission and insufficient bu
     )
     return worker.render(job, signal)
   }
-  f.library.cropAdmission = async () => {
-    const a = cropAdmission()
-    Object.assign(a.policy.ram, { effectiveBytes: 0 })
-    return a
-  }
+  f.library.cropAdmission = async () => cropAdmission()
+  f.library.fullPreviews.installCropAdmission(f.library.cropAdmission)
   try {
+    await f.library.updateEdits(
+      f.photos[0].id,
+      { upscaling: { version: 1, method: 'lanczos3', scale: 2 } },
+      0,
+    )
+    f.library.cropAdmission = async () => {
+      const a = cropAdmission()
+      Object.assign(a.policy.ram, { effectiveBytes: 0 })
+      return a
+    }
     const preparation = await f.library.prepareExport([f.photos[0].id]),
       grant = await f.library.exports.store.authorize(f.destination),
       jobId = await f.library.startExport({
@@ -277,7 +284,7 @@ test('enlargement refuses missing policy, resource admission and insufficient bu
         options: {
           ...defaultExportOptions,
           metadata: 'none',
-          size: { mode: 'longest', edge: 34, allowEnlargement: true },
+          size: { mode: 'longest', edge: 34 },
         },
       })
     await expect

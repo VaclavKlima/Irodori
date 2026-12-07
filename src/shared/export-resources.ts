@@ -58,10 +58,13 @@ function allocation(admission: ExportAdmission, ramBytes: number, vramBytes = 0)
       total.vramBytes <= admission.policy.vram.effectiveBytes,
   })
 }
-export function requireExportAllocation(plan: ExportAllocation): void {
+export function requireExportAllocation(
+  plan: ExportAllocation,
+  operation: 'Export' | 'Upscaling' = 'Export',
+): void {
   if (!plan.accepted)
     throw new ExportResourceError(
-      'Export exceeds the frozen managed image budgets. Choose smaller dimensions or increase the memory budget.',
+      `${operation} exceeds the frozen managed image budgets. Choose smaller dimensions or increase the memory budget.`,
     )
 }
 function pixels(width: number, height: number): number {
@@ -151,7 +154,7 @@ export function exportResizeBytes(
 ): number {
   pixels(width, height)
   pixels(outWidth, outHeight)
-  if (![3, 6].includes(channels)) throw new Error('Invalid export resize channels.')
+  if (![3, 4, 6].includes(channels)) throw new Error('Invalid export resize channels.')
   if (width === outWidth && height === outHeight) return 0
   const taps = Math.ceil(
       6 * Math.max(width, outWidth) +

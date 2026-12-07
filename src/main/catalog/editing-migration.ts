@@ -21,7 +21,9 @@ import {
 
 import { validateRetouchStack } from '../../shared/retouch-validation'
 
-export const CATALOG_VERSION = 32
+import { nativeUpscaling, validateUpscaling } from '../../shared/upscaling'
+
+export const CATALOG_VERSION = 33
 
 /** Validate the entire library before startup permits any migration or recovery write. */
 export function supportsEditingSettings(
@@ -41,7 +43,7 @@ export function supportsEditingSettings(
     return false
   const legacy = settings.version === 7
   if (
-    ![7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, SETTINGS_VERSION].includes(
+    ![7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, SETTINGS_VERSION].includes(
       settings.version as number,
     )
   )
@@ -64,8 +66,9 @@ export function supportsEditingSettings(
           27: 17,
           28: 18,
           29: 19,
-          30: SETTINGS_VERSION,
-          31: SETTINGS_VERSION,
+          30: 20,
+          31: 20,
+          32: 20,
           [CATALOG_VERSION]: SETTINGS_VERSION,
         } as Record<number, number>
       )[catalogVersion]
@@ -78,13 +81,15 @@ export function supportsEditingSettings(
   )
     return false
   try {
+    if ((settings.version as number) >= 21) validateUpscaling(settings.upscaling)
+    else if ('upscaling' in settings) return false
     if ('depthBlur' in settings) {
-      if (settings.version !== SETTINGS_VERSION) return false
+      if ((settings.version as number) < 20) return false
       validateDepthEdit(settings.depthBlur as DepthEdit)
     }
     if ('retouch' in settings) {
       if (
-        settings.version !== SETTINGS_VERSION ||
+        (settings.version as number) < 20 ||
         (catalogVersion !== undefined && catalogVersion < 31)
       )
         return false
@@ -170,6 +175,7 @@ export function migrateEditingSettings(settings: Record<string, unknown>) {
   return {
     ...settings,
     version: SETTINGS_VERSION,
+    upscaling: { ...nativeUpscaling },
     ...(settings.version === 7 ? { saturation: 0, vibrance: 0 } : {}),
     crop: (settings.version as number) >= 9 ? settings.crop : { ...identityCrop },
     colorMixer:

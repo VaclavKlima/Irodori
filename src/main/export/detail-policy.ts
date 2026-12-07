@@ -44,6 +44,7 @@ export function matchesExportWorkingAsset(
   const hdr = source.hdr && !primary,
     upstream = workingSourceIdentity(source.photo.id, source.processing, hdr),
     controls = resolveDetailSettings(source.processing)
+  if (lease.gridSource) return false
   if (Boolean(lease.asset.hdr) !== hdr) return false
   if (!hdr) {
     const transform = lease.asset.transform

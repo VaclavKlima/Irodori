@@ -61,11 +61,19 @@ import {
   detailCapabilities,
 } from './detail-controls'
 
-export const SETTINGS_VERSION = 20
+import {
+  nativeUpscaling,
+  upscalingCapabilities,
+  validateUpscaling,
+  type UpscalingSettings,
+} from './upscaling'
+
+export const SETTINGS_VERSION = 21
 export const editCapabilities = {
   settingsVersion: SETTINGS_VERSION,
   objectSelection: objectSelectionCapabilities,
   masks: maskCapabilities,
+  upscaling: upscalingCapabilities,
   editTransfer: editTransferCapabilities,
   curves: toneCurveCapabilities,
   ...creativeColorCapabilities,
@@ -84,6 +92,7 @@ export interface EditSettings extends Omit<AdjustmentParameters, 'localMasks' | 
   detailSharpening: DetailSharpeningSettings
   colorMixer: ColorMixerSettings
   colorGrading: ColorGradingSettings
+  upscaling: UpscalingSettings
   crop: CropSettings
   processing: ProcessingIdentity
   whiteBalance: WhiteBalance
@@ -100,6 +109,7 @@ export interface EditPatch extends Partial<
   colorGrading?: ColorGradingPatch
   noiseReduction?: NoiseReductionPatch
   detailSharpening?: DetailSharpeningPatch
+  upscaling?: UpscalingSettings
   crop?: CropSettings
   lens?: Partial<LensSettings>
 }
@@ -130,6 +140,7 @@ export function initialSettings(lens = automaticLensSettings): EditSettings {
     maskStack: [],
     curves: structuredClone(identityToneCurves),
     crop: { ...identityCrop },
+    upscaling: { ...nativeUpscaling },
     noiseReduction: { ...neutralNoiseReduction },
     detailSharpening: { ...neutralDetailSharpening },
     processing: 'display-referred-v1',
@@ -180,7 +191,7 @@ function validateFields(value: unknown, creative: 'patch' | 'full'): asserts val
       (key) =>
         ![
           ...(creative === 'patch'
-            ? ['noiseReduction', 'detailSharpening']
+            ? ['noiseReduction', 'detailSharpening', 'upscaling']
             : ['localMasks', 'maskGeometry']),
           'exposureEv',
           'contrast',
@@ -219,6 +230,7 @@ function validateFields(value: unknown, creative: 'patch' | 'full'): asserts val
     if (creative === 'full') validateColorGrading(patch.colorGrading)
     else validateColorGradingPatch(patch.colorGrading)
   }
+  if ('upscaling' in patch) validateUpscaling(patch.upscaling)
   if ('crop' in patch) validateCrop(patch.crop)
   if ('whiteBalance' in patch) validateWhiteBalance(patch.whiteBalance)
   if (

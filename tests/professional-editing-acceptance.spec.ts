@@ -131,7 +131,15 @@ test('real Sony, photographic raster and decoded ISO input preserve combined Goa
       ({ id, patch }) => window.irodori.updateEdits(id, patch, 0),
       {
         id: photo.id,
-        patch: index === 0 ? { ...patch, crop } : { crop },
+        patch: {
+          ...(index === 0 ? patch : {}),
+          crop,
+          upscaling: {
+            version: 1 as const,
+            method: 'lanczos3' as const,
+            scale: 194 / Math.max(width, height),
+          },
+        },
       },
     )
     expect(updated.revision).toBe(1)
@@ -215,7 +223,6 @@ test('real Sony, photographic raster and decoded ISO input preserve combined Goa
       size: {
         mode: 'longest' as const,
         edge: 194,
-        allowEnlargement: true,
         method: 'lanczos3' as const,
       },
       names: { mode: 'sequence' as const, prefix: 'reference-' },
@@ -281,8 +288,8 @@ test('real Sony, photographic raster and decoded ISO input preserve combined Goa
         Math.round(size.height * scale),
       ),
     )
-    expect(result.diagnostics?.resize).toMatchObject({ input: size, enlarged: true })
-    expect(result.diagnostics?.detail).toBeDefined()
+    expect(result.diagnostics?.workingGrid).toMatchObject({ input: size, scale })
+    expect(result.diagnostics?.resize).toBeUndefined()
     await copyFile(path, join(retainedExports, result.outputName!))
   }
   expect(await managedOriginalHashes(irodori.userDataDir, ordered)).toEqual(originals)
@@ -566,7 +573,12 @@ test('genuine Sony v4 review and publication retain a durable master through glo
     }
   expect(masterInitial.referenceWhiteBalance).toBe(true)
   await page.evaluate(
-    ({ id, revision, crop }) => window.irodori.updateEdits(id, { crop }, revision),
+    ({ id, revision, crop }) =>
+      window.irodori.updateEdits(
+        id,
+        { crop, upscaling: { version: 1, method: 'lanczos3', scale: 2 } },
+        revision,
+      ),
     { id: masterId, revision: masterInitial.revision, crop },
   )
   const framed = await page.evaluate((id) => window.irodori.getCropContext(id, 1), masterId)
@@ -690,7 +702,6 @@ test('genuine Sony v4 review and publication retain a durable master through glo
         size: {
           mode: 'longest' as const,
           edge: 290,
-          allowEnlargement: true,
           method: 'lanczos3' as const,
         },
         names: { mode: 'sequence' as const, prefix },
@@ -704,11 +715,10 @@ test('genuine Sony v4 review and publication retain a durable master through glo
       file = accepted.files[0],
       path = join(destination, file.outputName!)
     expect(file.status).toBe('exported')
-    expect(file.diagnostics?.sourcePreparation).toBe('managed')
-    expect(file.diagnostics?.resize).toMatchObject({
+    expect(file.diagnostics?.workingGrid).toMatchObject({
       input: { width: 145, height: 97 },
       output: { width: 290, height: 194 },
-      enlarged: true,
+      scale: 2,
     })
     expect(accepted.manifest.sources[0].processing.metadata.mergeMaster?.asset.sha256).toBe(
       reviewed.linear,

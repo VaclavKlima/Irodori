@@ -708,6 +708,9 @@ const definitions: Suite[] = [
   { file: 'export-model', group: 'node', scopes: ['library'] },
   { file: 'export-enlargement-model', group: 'node', scopes: ['library', 'adjustments'] },
   { file: 'export-enlargement-gpu', group: 'raw-gpu', scopes: ['library', 'adjustments'] },
+  { file: 'upscaling-model', group: 'node', scopes: ['adjustments'] },
+  { file: 'upscaling-native', group: 'electron', scopes: [], exclusive: true },
+  { file: 'upscaling-working-gpu', group: 'raw-gpu', scopes: ['adjustments'] },
   { file: 'export-resize-gpu', group: 'raw-gpu', scopes: ['library', 'adjustments'] },
   { file: 'professional-enlargement-fullsize', group: 'raw-gpu', scopes: [], exclusive: true },
   {

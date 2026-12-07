@@ -134,7 +134,6 @@ for (const source of ['raster', 'raw', 'authored-hdr'] as const) {
             size: {
               mode: 'longest' as const,
               edge: 1024,
-              allowEnlargement: false,
               method: 'lanczos3' as const,
             },
           },

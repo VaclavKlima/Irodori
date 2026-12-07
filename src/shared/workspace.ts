@@ -41,6 +41,7 @@ export const inspectorGroups = [
   'blur',
   'detail',
   'geometry',
+  'upscaling',
   'presets',
   'versions',
   'info',

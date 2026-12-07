@@ -15,7 +15,7 @@ export const EXPORT_MAX_PIXELS = MAX_FRAME_BYTES / 16
 export const exportResizeCapabilities = {
   methods: ['lanczos3'],
   defaultMethod: 'lanczos3',
-  defaultAllowEnlargement: false,
+  sizing: 'maximum-within-working-size',
   maxDimension: EXPORT_MAX_DIMENSION,
   maxPixels: EXPORT_MAX_PIXELS,
   version: EXPORT_RESIZE_VERSION,
@@ -177,6 +177,21 @@ export function validateExportOptions(value: unknown): ExportOptions {
   const options = structuredClone(value) as unknown as ExportOptions
   return { ...options, outputSharpening: outputSharpeningMode(options) }
 }
+export function validateCurrentExportOptions(value: unknown): ExportOptions {
+  const options = validateExportOptions(value)
+  if (options.size.mode !== 'original' && 'allowEnlargement' in options.size)
+    throw new Error(
+      'Set the photo’s working scale in Editor → Upscaling. Remove allowEnlargement from the export request.',
+    )
+  return options
+}
+
+export function migrateLastCustom(value: unknown): ExportOptions {
+  const options = validateExportOptions(value)
+  if (options.size.mode !== 'original') delete options.size.allowEnlargement
+  return options
+}
+
 function validateSize(size: unknown): asserts size is ExportOptions['size'] {
   keys(size, ['mode', 'edge', 'width', 'height', 'allowEnlargement', 'method'])
   if (size.mode === 'original') keys(size, ['mode'])

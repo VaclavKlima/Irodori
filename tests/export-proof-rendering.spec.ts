@@ -1,4 +1,5 @@
 /* eslint-disable no-empty-pattern -- Playwright requires destructured fixture arguments. */
+import { nativeUpscaling } from '../src/shared/upscaling'
 import { expect, test } from '@playwright/test'
 import { lstat, mkdir, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -171,8 +172,10 @@ test('committed raster proof agrees with independent exports through crop, quali
     [100, { mode: 'original' }],
     [80, { mode: 'longest', edge: 120 }],
     [37, { mode: 'fit', width: 100, height: 90 }],
-    [90, { mode: 'longest', edge: 2000, allowEnlargement: true, method: 'lanczos3' }],
+    [90, { mode: 'longest', edge: 2000, method: 'lanczos3' }],
   ] as [number, ExportOptions['size']][]) {
+    if (size.mode === 'longest' && size.edge >= 401)
+      source.processing.upscaling = { ...nativeUpscaling, scale: 2 }
     const proof = await compare(
       source,
       { ...defaultExportOptions, output: 'sdr', quality, size },
@@ -196,8 +199,10 @@ test('authored HDR JPEG keeps the independent SDR primary and HDR reconstruction
   const { defaultExportOptions } = await import('../src/shared/export')
   for (const size of [
     { mode: 'original' },
-    { mode: 'longest', edge: 401, method: 'lanczos3', allowEnlargement: true },
+    { mode: 'longest', edge: 401, method: 'lanczos3' },
   ] as ExportOptions['size'][]) {
+    if (size.mode === 'longest' && size.edge >= 401)
+      source.processing.upscaling = { ...nativeUpscaling, scale: 2 }
     const proof = await compare(
       source,
       { ...defaultExportOptions, output: 'hdr', metadata: 'none', size, quality: 100 },
@@ -218,6 +223,7 @@ test('real Sony RAW original-size SDR proof and bounded HDR enlargement preserve
     info.outputPath('raw'),
   )
   expect(proof).toMatchObject({ width: 5422, height: 3622, resizeMethod: 'original' })
+  source.processing.upscaling = { ...nativeUpscaling, scale: 1.5 }
   source.processing.crop = { ...identityCrop, width: 0.04, height: 0.04 }
   await compare(
     source,
@@ -226,7 +232,7 @@ test('real Sony RAW original-size SDR proof and bounded HDR enlargement preserve
       output: 'hdr',
       quality: 90,
       metadata: 'none',
-      size: { mode: 'longest', edge: 272, method: 'lanczos3', allowEnlargement: true },
+      size: { mode: 'longest', edge: 272, method: 'lanczos3' },
     },
     info.outputPath('raw'),
   )
@@ -258,6 +264,7 @@ test('existing v4 merge fixture follows the same proof/export stages', async ({}
         mergeMaster: { asset, recipe: merge.result.recipe },
       },
       workingAsset: { ...asset, path, hdr: asset, transform: srgbTransform },
+      upscaling: { ...nativeUpscaling, scale: 1.5 },
     }
     const { defaultExportOptions } = await import('../src/shared/export')
     await compare(
@@ -266,7 +273,7 @@ test('existing v4 merge fixture follows the same proof/export stages', async ({}
         ...defaultExportOptions,
         output: 'hdr',
         metadata: 'none',
-        size: { mode: 'longest', edge: 200, allowEnlargement: true, method: 'lanczos3' },
+        size: { mode: 'longest', edge: 200, method: 'lanczos3' },
       },
       info.outputPath('merge'),
     )
@@ -329,6 +336,7 @@ test('active output sharpening agrees across authored HDR, bounded Sony RAW and 
           adjustments: neutralAdjustments,
           revision: 3,
           workingAsset: { ...asset, path, hdr: asset, transform: srgbTransform },
+          upscaling: { ...nativeUpscaling, scale: 1.5 },
         },
       }
     await compare(
@@ -336,7 +344,7 @@ test('active output sharpening agrees across authored HDR, bounded Sony RAW and 
       {
         ...options,
         outputSharpening: 'high',
-        size: { mode: 'longest', edge: 200, allowEnlargement: true, method: 'lanczos3' },
+        size: { mode: 'longest', edge: 200, method: 'lanczos3' },
       },
       directory,
       true,

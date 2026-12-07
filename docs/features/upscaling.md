@@ -1,6 +1,125 @@
-# Standard export enlargement
+# Editor Upscaling
 
-## Status
+## Working size
+
+Open **Editor → Upscaling** after Geometry. Enter a scale of at least 1×, or enter
+the desired width or height. The other dimension follows the committed, oriented,
+lens-corrected crop with its aspect ratio locked. **Apply** prepares the proposed
+image. A failed or cancelled preparation keeps the previous revision. **Reset
+to 1×**, Undo, Redo and Versions use the photo's ordinary edit history. The
+scale follows later crop changes. Copy/paste can apply it to other photographs
+when **Upscaling** is selected.
+
+At 100%, one working pixel occupies one CSS pixel. Before/After keeps the same
+geometry. For enlargement, noise reduction runs on native pixels, then the crop
+and GPU Lanczos3 resampling produce a linear floating-point image. Detail
+sharpening uses pixels of that enlarged image. Alpha is filtered with premultiplied
+color and converted back to straight alpha. Signed and above-white light stay
+available for later edits. Authored HDR and its SDR primary each follow this
+sequence. At 1× the existing native processing order applies.
+
+Full working size exports and proofs use the committed dimensions. Longest edge
+and Fit within are per-photo maxima. An existing Last custom setting retains its
+quality, dimensions, metadata, naming and collision settings. Its old enlargement
+flag is discarded. Jobs accepted under the earlier policy retain their frozen
+sizing. The edge limit is 32,768 pixels and the image limit is 33,554,432 pixels.
+Available memory and codec limits also apply.
+
+The raster Editor has a 512 MiB GPU preview budget. Before saving an enlargement,
+Irodori checks the floating-point image and its mipmaps, the display surface and
+the current masks. Masked Texture also needs its filtered pixels, coverage and
+temporary textures. If the proposed size exceeds the budget, the panel reports
+the estimated MiB and keeps the current preview and history. For a size already
+saved by an earlier build, use **Undo** or **Reset to 1×**. Reset works even
+while the panel is waiting for crop dimensions.
+
+The editing MCP exposes the same scale in edit capabilities and confirmed
+settings. Send `upscaling: { version: 1, method: "lanczos3", scale: 1.25 }` to
+`irodori_update_edits` at the photo's expected revision. The preview context
+reports the resulting working grid for region inspection.
+
+## Bazzite verification, December 1, 2026
+
+The Radeon RX 7900 XTX and the Ryzen 9 7900X3D integrated Radeon passed the
+independent pixel checks for transparent edges, signed and above-white light
+and sharpening after enlargement. Painted brush strokes and a radial gradient
+matched the independent coverage reference at 1× and 1.375× across lens
+correction, all eight orientation flips, quarter-turns and straightening.
+
+On the RX 7900 XTX, the uncropped 5496 × 3672 Sony RAW produced 6870 × 4590
+SDR and HDR JPEGs at 1.25×. Independent reconstruction of the HDR JPEG checked
+189,199,800 channel values at two display headrooms. Requesting 2× exceeded the
+pixel cap and preserved the edit history. Separate checks covered cancellation,
+retry, Undo/Redo, selective paste and restoring a named Version. Older portable
+folder settings, snapshots and Versions migrated to 1×.
+
+Output previews were compared with separately exported JPEGs for raster, Sony
+RAW, authored HDR JPEG and v4 merge inputs. The mixed-source edit/export tests
+also reopened the saved edits after restart. Editor split comparison and paired
+MCP inspection used the same enlarged coordinates at 100%. The ten focused
+background targets, including their fast checks, passed 1,188 cases in 119.5 s
+with zero skips. A separate native keyboard test applied and reset the scale
+with Console open at 1100 × 700.
+
+The implementation is tracked in [#142](https://github.com/VaclavKlima/Irodori/issues/142).
+Apple Silicon verification is tracked in [#160](https://github.com/VaclavKlima/Irodori/issues/160).
+
+## Raster preview recovery on Bazzite, December 2, 2026
+
+In an isolated Editor, a generated 3440 × 1440 JPEG was cropped to 2820 × 1440
+with two masks, including Texture at −60. At 2×, the source and Texture textures
+alone require about 764 MiB. Apply refused 5640 × 2880 and preserved the
+displayed image and history. At 1.5×, the Editor displayed 4230 × 2160 with both
+masks, then reset to native size while the dimension read was unavailable.
+These cases passed on the RX 7900 XTX and the integrated Ryzen 9 7900X3D Radeon.
+On the RX 7900 XTX, opening portable settings with an existing over-budget 2×
+edit reproduced the GPU refusal. One toolbar Undo restored the masked preview,
+retained Redo and preserved the JPEG bytes.
+
+Seven focused background targets and their fast checks passed 1,163 cases in
+112.6 seconds with zero skips, including simultaneous foreground preview and
+crop-dimension requests for the same photograph. The portable-settings recovery
+case passed separately in 22.6 seconds.
+
+## Default-branch integration, December 7, 2026
+
+Reviewed against `6dd9aba` on Bazzite 45.20261205, RX 7900 XTX (RADV, Mesa
+26.3.1), Node 24.20.0 and Electron 44.3.0. A retained version-20 paste job
+must not prevent the catalog from opening: past jobs now use the shared
+settings validator and retain their original bytes. Catalog 32 migrates
+current edits and both history branches to 1×. The portable writer keeps
+`main`’s existing 50 ms lock wait, and cancellable Apply uses the same edit
+reply as other adjustments. A saved scale beyond the pixel cap now shows
+the size error in Upscaling and can be reset without losing the prior history.
+
+Across six focused verification invocations (931.3 s including earlier
+attempts), all **1,226 distinct cases** passed after the fixes and reruns.
+This includes the fast checks and these 17 targets:
+
+- `catalog-migration`, `portable-edits`, `edit-transfer-journal`, `upscaling-model`
+- `crop-preview-cache`, `upscaling-working-gpu`, `mask-gradients-gpu`
+- `export-enlargement`, `export-enlargement-ui`, `export-proof-rendering`,
+  `inspection-proof`, `export-proof-mcp`
+- `professional-editing-acceptance`, `professional-enlargement-fullsize`,
+  `status-bar-ui`, `sunflower-fidelity`, `upscaling-native`
+
+A separate brush-history startup case verified Redo and byte-preserving
+refusal of a future working-size field in a version-20 snapshot. The final
+photographic run used the pinned libturbojpeg 3.2.0 reference and the current
+native Q100 codec; the system’s 3.2.1 library was not substituted. The full
+6870 × 4590 SDR/HDR exports, independent HDR reconstruction and mixed-source
+restart passed. The hidden footer check used hit-tested pointer positions
+after a Wayland resize; no application hover behavior changed.
+
+Sunflower layout passed on the host desktop. Host keyboard attempts lost or
+could not acquire native focus and were stopped. Apply and Reset then passed
+in a dedicated foreground Mutter 51.1 Wayland session at 1100 × 700 with Console
+open, native window and web-contents focus guards intact. This is Electron
+keyboard delivery, not a physical keyboard or HDR display measurement.
+Apple Silicon remains [#160](https://github.com/VaclavKlima/Irodori/issues/160);
+no comprehensive suite or performance benchmark was run.
+
+## Historical export-only checkpoints
 
 **Implemented; focused real-source and full-size functional checks pass.** This is
 Goal 1 slice 5 in [professional editing](professional-editing.md). The

@@ -329,6 +329,7 @@ test('settings 17 migration preserves brush/object/gradient histories, revision/
     const immutableBefore = db.prepare('SELECT * FROM mask_content ORDER BY hash').all()
     const basesBefore = db.prepare('SELECT * FROM mask_base_content ORDER BY hash').all()
     const settings = { ...initialSettings(), version: 17, maskStack: created.stack }
+    Reflect.deleteProperty(settings, 'upscaling')
     for (const node of settings.maskStack) {
       delete (node as Partial<typeof node>).texture
       delete node.operands
@@ -361,6 +362,7 @@ test('settings 17 migration preserves brush/object/gradient histories, revision/
       settings: {
         ...settings,
         version: SETTINGS_VERSION,
+        upscaling: initialSettings().upscaling,
         maskStack: settings.maskStack.map((mask) => ({
           ...mask,
           texture: 0,
@@ -373,6 +375,7 @@ test('settings 17 migration preserves brush/object/gradient histories, revision/
         settings: {
           ...snapshot.settings,
           version: SETTINGS_VERSION,
+          upscaling: initialSettings().upscaling,
           maskStack: snapshot.settings.maskStack.map((mask) => ({
             ...mask,
             texture: 0,

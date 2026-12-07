@@ -14,7 +14,7 @@ export async function resizeLinearGpu(
   height: number,
   outWidth: number,
   outHeight: number,
-  channels: 3 | 6,
+  channels: 3 | 4 | 6,
   row: (data: Float32Array, y: number) => void | Promise<void>,
   admission: ExportAdmission,
   signal = new AbortController().signal,

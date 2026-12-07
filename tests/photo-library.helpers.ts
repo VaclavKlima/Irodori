@@ -1,3 +1,4 @@
+import { PreviewProcess } from '../src/main/preview-process'
 import { PhotoLibrary as ProductionPhotoLibrary } from '../src/main/library'
 import { CatalogWriter } from '../src/main/catalog/writer'
 import { mkdir } from 'node:fs/promises'
@@ -13,6 +14,7 @@ export class PhotoLibrary extends ProductionPhotoLibrary {
       (owner.value = create
         ? create(path)
         : new CatalogWriter(path, undefined, resolve('out/main/catalog-worker.js')))
+    args[16] ??= new PreviewProcess(resolve('out/main/preview-worker.js'))
     super(...args)
     this.catalogOwner = owner
   }

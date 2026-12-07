@@ -9,6 +9,7 @@ import {
 } from '../src/shared/export'
 import { exportResizePolicy, validateExportResizePolicy } from '../src/main/export/resize-policy'
 import type { ExportRenderJob } from '../src/main/export/types'
+import { nativeUpscaling } from '../src/shared/upscaling'
 
 test('GPU resize policy refuses incompatible frozen jobs while legacy export options stay readable', () => {
   const legacy = {
@@ -16,8 +17,12 @@ test('GPU resize policy refuses incompatible frozen jobs while legacy export opt
       size: { mode: 'longest' as const, edge: 9 },
     },
     options = validateExportOptions(JSON.parse(JSON.stringify(legacy))),
-    // Policy validation does not read source files or render pixels.
-    job = { options, resizePolicy: { ...exportResizePolicy } } as ExportRenderJob
+    // Frozen jobs from before Editor Upscaling have a processing snapshot without a scale.
+    job = {
+      options,
+      source: { processing: {} },
+      resizePolicy: { ...exportResizePolicy },
+    } as ExportRenderJob
   expect(exportResizeCapabilities.version).toBe(exportResizePolicy.filter)
   expect(() => validateExportResizePolicy(job)).not.toThrow()
   expect(() =>
@@ -28,6 +33,19 @@ test('GPU resize policy refuses incompatible frozen jobs while legacy export opt
   ).toThrow('This export resize policy is unsupported. Its files were preserved.')
   expect(validateExportOptions(options)).toEqual(legacy)
   expect(() => validateExportResizePolicy({ ...job, resizePolicy: undefined })).not.toThrow()
+  const enlarged = {
+    ...job,
+    source: {
+      ...job.source,
+      processing: { ...job.source.processing, upscaling: { ...nativeUpscaling, scale: 1.25 } },
+    },
+  }
+  expect(() => validateExportResizePolicy({ ...enlarged, resizePolicy: undefined })).toThrow(
+    'Enlargement requires a frozen resize policy.',
+  )
+  expect(() => validateExportResizePolicy(enlarged)).toThrow(
+    'Enlargement requires frozen resource admission.',
+  )
   expect(options).toEqual(legacy)
   expect(exportAllowsEnlargement(options.size)).toBe(false)
   expect(defaultExportOptions.size).toEqual({ mode: 'original' })
@@ -54,7 +72,7 @@ test('explicit Lanczos3 enlargement preserves legacy options and rejects ambiguo
   expect(exportAllowsEnlargement(owned.size)).toBe(true)
   expect(exportResizeCapabilities).toMatchObject({
     methods: ['lanczos3'],
-    defaultAllowEnlargement: false,
+    sizing: 'maximum-within-working-size',
     maxPixels: 33554432,
   })
   for (const size of [

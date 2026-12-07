@@ -1,3 +1,4 @@
+import { workingSize } from '../../shared/upscaling'
 import {
   resolveInspection,
   validateInspectionOptions,
@@ -40,6 +41,7 @@ const freezeLease = (lease?: WorkingAssetLease) =>
         backend: lease.backend,
         fallback: lease.fallback,
         detailSource: lease.detailSource,
+        gridSource: lease.gridSource,
       })
     : undefined
 
@@ -243,7 +245,6 @@ export class AgentPhotoPreviews {
                 mode: 'fit',
                 width: resolved.width,
                 height: resolved.height,
-                allowEnlargement: false,
                 method: 'lanczos3',
               },
             },
@@ -456,7 +457,7 @@ export class AgentPhotoPreviews {
                 output: 'sdr',
                 metadata: 'none',
                 quality: 80,
-                size: { mode: 'longest', edge: 1024, allowEnlargement: false, method: 'lanczos3' },
+                size: { mode: 'longest', edge: 1024, method: 'lanczos3' },
               },
               hdr: false,
               directory,
@@ -494,7 +495,10 @@ export class AgentPhotoPreviews {
           )
             throw new Error('Invalid compact preview dimensions.')
           if (asset) {
-            const cropped = cropGeometry(asset, source.processing.crop ?? identityCrop)
+            const cropped = workingSize(
+              cropGeometry(working?.gridSource ?? asset, source.processing.crop ?? identityCrop),
+              source.processing.upscaling,
+            )
             if (geometry.width > cropped.width || geometry.height > cropped.height)
               throw new Error('A photo preview cannot enlarge its source.')
           }

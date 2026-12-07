@@ -1,3 +1,5 @@
+import { exportResizeGpuAllocation, requireExportAllocation } from '../shared/export-resources'
+import { isUpscaled } from '../shared/upscaling'
 import { DepthBlurService } from './depth-blur/service'
 import { activeDepth, type DepthEdit } from '../shared/depth-blur'
 import { readDepthBase } from './depth-blur/store'
@@ -146,7 +148,11 @@ import {
 } from './camera-recognition'
 import type { CatalogCommand, CatalogOperation, CatalogOutput } from './catalog/contracts'
 import { CatalogMutations } from './catalog/domain'
-import { CATALOG_VERSION, supportsEditingSettings } from './catalog/editing-migration'
+import {
+  CATALOG_VERSION,
+  migrateEditingHistory,
+  supportsEditingSettings,
+} from './catalog/editing-migration'
 import { CatalogWriter, CatalogWriterFailure } from './catalog/writer'
 import { copyOriginal } from './copy-original'
 import { DeviceDirectoryVisibility } from './device-directory-visibility'
@@ -573,7 +579,7 @@ export class PhotoLibrary {
     const fresh =
       version.user_version === 0 &&
       !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get()
-    if (!fresh && version.user_version !== CATALOG_VERSION)
+    if (!fresh && ![32, CATALOG_VERSION].includes(version.user_version))
       throw new Error(
         version.user_version > CATALOG_VERSION
           ? 'This library requires a newer version of Irodori.'
@@ -648,6 +654,7 @@ export class PhotoLibrary {
         this.workspace.initialize()
         new ExportReadStore(this.db).initialize()
       } else {
+        if (version.user_version === 32) migrateEditingHistory(this.db)
         this.cameraRecognition.prepare()
       }
       this.folderSources.initialize()
@@ -1542,6 +1549,7 @@ export class PhotoLibrary {
         : {}),
       processing: edits.settings.processing,
       crop: edits.settings.crop,
+      upscaling: edits.settings.upscaling,
       noiseReduction: edits.settings.noiseReduction,
       detailSharpening: edits.settings.detailSharpening,
       settings: edits.settings.lens,
@@ -1815,9 +1823,16 @@ export class PhotoLibrary {
       const settings = structuredClone(checkpoint.settings)
       const unchanged = JSON.stringify(settings) === JSON.stringify(history.settings)
       if (!unchanged) {
+        await this.prepareWorkingSizeEdit(
+          request.photoId,
+          request.expectedRevision,
+          history.settings,
+          settings,
+        )
         if (
-          JSON.stringify(settings.crop) !== JSON.stringify(history.settings.crop) ||
-          JSON.stringify(settings.lens) !== JSON.stringify(history.settings.lens)
+          !isUpscaled(settings.upscaling) &&
+          (JSON.stringify(settings.crop) !== JSON.stringify(history.settings.crop) ||
+            JSON.stringify(settings.lens) !== JSON.stringify(history.settings.lens))
         )
           await this.fullPreviews.validateCropEdit(
             request.photoId,
@@ -1831,7 +1846,7 @@ export class PhotoLibrary {
             request.photoId,
             request.expectedRevision,
             resolved,
-            { crop: settings.crop, lens: settings.lens },
+            { crop: settings.crop, lens: settings.lens, upscaling: settings.upscaling },
           )
         history.settings = settings
         history.snapshots = history.snapshots.slice(0, history.cursor + 1)
@@ -2493,14 +2508,101 @@ export class PhotoLibrary {
     })
   }
 
-  updateEdits(id: string, patch: EditPatch, expectedRevision: number): Promise<EditState> {
-    return this.admission.run(() => this.updateConfirmedEdits(id, patch, expectedRevision))
+  private upscaleRequests = new Map<string, { photoId: string; controller: AbortController }>()
+
+  cancelUpscaling(photoId: string, token: string): void {
+    const request = this.upscaleRequests.get(token)
+    if (request?.photoId === photoId) request.controller.abort(new Error('Upscaling cancelled.'))
   }
+
+  updateEdits(
+    id: string,
+    patch: EditPatch,
+    expectedRevision: number,
+    token?: string,
+  ): Promise<EditState> {
+    if (token === undefined)
+      return this.admission.run(() => this.updateConfirmedEdits(id, patch, expectedRevision))
+    if (
+      typeof token !== 'string' ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(token) ||
+      this.upscaleRequests.has(token) ||
+      (!patch?.upscaling && !patch?.crop)
+    )
+      throw new Error('Invalid working size preparation.')
+    const controller = new AbortController()
+    this.upscaleRequests.set(token, { photoId: id, controller })
+    return this.admission
+      .run(() =>
+        this.updateConfirmedEdits(id, patch, expectedRevision, undefined, controller.signal),
+      )
+      .finally(() => this.upscaleRequests.delete(token))
+  }
+
+  private async prepareWorkingSizeEdit(
+    id: string,
+    revision: number,
+    before: EditSettings,
+    next: EditSettings,
+    signal?: AbortSignal,
+  ) {
+    if (
+      !isUpscaled(next.upscaling) ||
+      (JSON.stringify(before.upscaling) === JSON.stringify(next.upscaling) &&
+        JSON.stringify(before.crop) === JSON.stringify(next.crop) &&
+        JSON.stringify(before.lens) === JSON.stringify(next.lens))
+    )
+      return
+    signal?.throwIfAborted()
+    const { native, working: size } = await this.fullPreviews.validateWorkingGeometry(
+      id,
+      revision,
+      this.resolvedMasks(id, next.maskStack),
+      next,
+      signal,
+    )
+    if (!this.cropAdmission) throw new Error('Working image resource admission is unavailable.')
+    const admission = await this.cropAdmission(signal ?? new AbortController().signal)
+    requireExportAllocation(
+      exportResizeGpuAllocation(native.width, native.height, size.width, size.height, 4, admission),
+      'Upscaling',
+    )
+    const options = this.readProcessing(id, next, revision)!
+    const renditions: ('hdr' | 'sdr')[] =
+      options.processing === 'hdr-v1'
+        ? options.metadata.hdrJpeg
+          ? ['hdr', 'sdr']
+          : ['hdr']
+        : ['sdr']
+    for (const rendition of renditions) {
+      signal?.throwIfAborted()
+      const token = randomUUID()
+      try {
+        const preview = await this.fullPreviews.requestFrozen(
+          id,
+          token,
+          options,
+          rendition,
+          undefined,
+          signal,
+        )
+        if (preview.width !== size.width || preview.height !== size.height)
+          throw new Error('Prepared working dimensions changed. Retry Upscaling.')
+      } finally {
+        await this.fullPreviews.release(token)
+      }
+    }
+    signal?.throwIfAborted()
+    if (this.readEdits(id).revision !== revision)
+      throw new Error('Edit conflict: reload the confirmed settings and try again.')
+  }
+
   private async updateConfirmedEdits(
     id: string,
     patch: EditPatch,
     expectedRevision: number,
     application?: ApplicationCommit,
+    signal?: AbortSignal,
   ): Promise<EditState> {
     patch = structuredClone(patch)
     validatePatch(patch)
@@ -2535,9 +2637,11 @@ export class PhotoLibrary {
         )
       return this.editState(history)
     }
+    await this.prepareWorkingSizeEdit(id, expectedRevision, history.settings, settings, signal)
     if (
-      patch.crop ||
-      (patch.lens && (settings.crop.aspectRatio !== null || !isUncropped(settings.crop)))
+      !isUpscaled(settings.upscaling) &&
+      (patch.crop ||
+        (patch.lens && (settings.crop.aspectRatio !== null || !isUncropped(settings.crop))))
     )
       await this.fullPreviews.validateCropEdit(id, expectedRevision, settings.crop, settings.lens)
     history.settings = settings
@@ -2546,6 +2650,7 @@ export class PhotoLibrary {
     history.cursor++
     return this.scheduler.run('interactive', () =>
       this.scheduler.mutate(async () => {
+        signal?.throwIfAborted()
         if (!this.find(id)) throw new Error('This photo is unavailable.')
         return this.publishEdit(history, expectedRevision, application)
       }),
@@ -2569,6 +2674,12 @@ export class PhotoLibrary {
     const cursor = history.cursor + direction
     if (cursor < 0 || cursor >= history.snapshots.length)
       throw new Error('No edit history in that direction.')
+    await this.prepareWorkingSizeEdit(
+      id,
+      expectedRevision,
+      history.settings,
+      history.snapshots[cursor].settings,
+    )
     history.cursor = cursor
     history.settings = history.snapshots[cursor].settings
     return this.scheduler.run('interactive', () =>

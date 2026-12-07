@@ -214,7 +214,12 @@ const exportOptionsSchema = schema(
           {
             mode: { const: 'longest' },
             edge: { type: 'integer', minimum: 1, maximum: 32768 },
-            allowEnlargement: { type: 'boolean', default: false },
+            allowEnlargement: {
+              type: 'boolean',
+              deprecated: true,
+              description:
+                'Obsolete. Omit this field and use Editor Upscaling via irodori_update_edits.',
+            },
             method: { const: 'lanczos3', default: 'lanczos3' },
           },
           ['mode', 'edge'],
@@ -224,7 +229,12 @@ const exportOptionsSchema = schema(
             mode: { const: 'fit' },
             width: { type: 'integer', minimum: 1, maximum: 32768 },
             height: { type: 'integer', minimum: 1, maximum: 32768 },
-            allowEnlargement: { type: 'boolean', default: false },
+            allowEnlargement: {
+              type: 'boolean',
+              deprecated: true,
+              description:
+                'Obsolete. Omit this field and use Editor Upscaling via irodori_update_edits.',
+            },
             method: { const: 'lanczos3', default: 'lanczos3' },
           },
           ['mode', 'width', 'height'],
@@ -312,13 +322,13 @@ let tools = [
   {
     name: 'irodori_get_preview_context',
     description:
-      'Read authoritative oriented, lens-corrected, cropped photo dimensions and grid identity, inspection formats, payload limits and HDR availability. Coordinates are independent of screen zoom/pan. Read before requesting a region.',
+      'Read authoritative oriented, lens-corrected, cropped and upscaled working dimensions and grid identity, inspection formats, payload limits and HDR availability. Coordinates are independent of screen zoom/pan. Read before requesting a region.',
     inputSchema: schema({ photoId, expectedRevision }),
   },
   {
     name: 'irodori_get_photo_preview',
     description:
-      'Inspect the complete photograph or a grid-bound pixel/normalized region. Optional inspection controls resolutionPercent independently from JPEG quality or lossless SDR PNG, comparison after/before/pair, and strict HDR. 100 percent is photo-native; omitted resolution fits the selected extent within 1024 pixels without enlargement. Before is a neutral rendition of the confirmed revision with current crop/lens geometry, not a historical revision. Extended payload limits are 8 MiB per image and 16 MiB per pair; oversized requests fail without reducing quality/resolution. HDR delivery requires a qualified client; SDR images cannot establish physical HDR luminance. Omit inspection for legacy whole-image SDR JPEG 1024/q80/1 MiB.',
+      'Inspect the complete photograph or a grid-bound pixel/normalized region. Optional inspection controls resolutionPercent independently from JPEG quality or lossless SDR PNG, comparison after/before/pair, and strict HDR. 100 percent is photo-native; omitted resolution fits the selected extent within 1024 pixels without enlargement. Before is a neutral rendition of the confirmed revision with current crop, lens and working size, not a historical revision. Extended payload limits are 8 MiB per image and 16 MiB per pair; oversized requests fail without reducing quality/resolution. HDR delivery requires a qualified client; SDR images cannot establish physical HDR luminance. Omit inspection for legacy whole-image SDR JPEG 1024/q80/1 MiB.',
     inputSchema: schema({ photoId, expectedRevision, inspection }, ['photoId', 'expectedRevision']),
   },
   {
@@ -351,7 +361,7 @@ let tools = [
   {
     name: 'irodori_prepare_paste_edits',
     description:
-      'Freeze the complete destination selection, revisions and explicit groups. Defaults in the UI exclude crop, white balance and lens. Reports incompatible targets without silently dropping them. No photograph is changed.',
+      'Freeze the complete destination selection, revisions and explicit groups. Defaults in the UI exclude Upscaling, crop, white balance and lens. Reports incompatible targets without silently dropping them. No photograph is changed.',
     inputSchema: schema({
       pasteRequest: schema({
         clipboardId: { type: 'string' },
@@ -369,6 +379,7 @@ let tools = [
               'grading',
               'noise',
               'sharpening',
+              'upscaling',
               'crop',
               'white-balance',
               'lens',
@@ -996,7 +1007,7 @@ let tools = [
   {
     name: 'irodori_mutate_masks',
     description:
-      "Commit bounded mask operations as one photo-wide Undo step. Top-first list order applies bottom-to-top. Partial color updates accept relative temperature, tint and saturation, each integer -100 to +100 with 0 neutral. Positive temperature warms and positive tint adds magenta; these are relative units, not Kelvin or camera white balance. Each mask applies Texture, color balance, Light, then saturation and blends coverage once. Root texture accepts an integer -100 to +100, neutral 0; negative softens fine detail, positive enhances it. Texture runs on the native cropped grid and does not recover missing detail. Texture belongs to roots, never coverage components. Global white balance is unchanged. Geometry is normalized to the oriented uncorrected source, radius is a fraction of its shorter dimension. Whole-mask edge updates accept featherPx (0–64 in half-pixel steps) and shiftPx (-16–16 integer canonical source pixels); positive shift grows the affected region after inversion. Coverage order at every node is primary base/gradient and primary strokes, ordered child operands, result corrections, inversion, shift, then feather. Add uses max(A,B), Subtract A*(1-B), Intersect A*B. Disabled operands are skipped. component-add/copy/update/duplicate/remove/reorder manage owned editable groups, preserving the fixed starting coverage. Copies share immutable content without live dependencies or source Light/Color. Limits include disabled parts: 32 nodes per root, 256 per photograph, depth 8. Untargeted strokes address the root result; componentId and strokeTarget explicitly target primary or result corrections. These controls do not recover missing fine detail. Read current masks and revision with irodori_get_edits. Use the separate object-selection tools for AI proposals. Color/luminance range sources use range:{version:1,kind:color,samples:[{a,b}],range,softness} or range:{version:1,kind:luminance,lower,upper,softness}; kind values are strings. Color samples are brightness-normalized Oklab a/L,b/L returned by irodori_sample_mask_range, not RGB or ordinary Oklab. One to five samples form a union; Range/Softness are integer 0–100. Luminance bounds use source-white percent, 100=white and upper:null means all brighter values. Selection stays tied to the neutral source before edits, independently of display mode. Range replaces the whole source record; changing an existing source kind requires replacePrimary:true, preserving manual corrections, operands and adjustments. Only one generated, gradient or range source may occupy each node. Optional gradient on create atomically creates a neutral linear/radial mask; gradient on update replaces its entire geometry. One gradient per coverage node, mutually exclusive with that node's generated object base. Linear coverage fades from full-strength start to zero-strength end; radial selects inside. Coordinates and radii use normalized oriented source axes; rotations use degrees, Feather integer percent. Endpoint separation and both semiaxes require at least one source pixel.",
+      "Commit bounded mask operations as one photo-wide Undo step. Top-first list order applies bottom-to-top. Partial color updates accept relative temperature, tint and saturation, each integer -100 to +100 with 0 neutral. Positive temperature warms and positive tint adds magenta; these are relative units, not Kelvin or camera white balance. Each mask applies Texture, color balance, Light, then saturation and blends coverage once. Root texture accepts an integer -100 to +100, neutral 0; negative softens fine detail, positive enhances it. Texture runs on the cropped working grid and does not recover missing detail. Texture belongs to roots, never coverage components. Global white balance is unchanged. Geometry is normalized to the oriented uncorrected source, radius is a fraction of its shorter dimension. Whole-mask edge updates accept featherPx (0–64 in half-pixel steps) and shiftPx (-16–16 integer canonical source pixels); positive shift grows the affected region after inversion. Coverage order at every node is primary base/gradient and primary strokes, ordered child operands, result corrections, inversion, shift, then feather. Add uses max(A,B), Subtract A*(1-B), Intersect A*B. Disabled operands are skipped. component-add/copy/update/duplicate/remove/reorder manage owned editable groups, preserving the fixed starting coverage. Copies share immutable content without live dependencies or source Light/Color. Limits include disabled parts: 32 nodes per root, 256 per photograph, depth 8. Untargeted strokes address the root result; componentId and strokeTarget explicitly target primary or result corrections. These controls do not recover missing fine detail. Read current masks and revision with irodori_get_edits. Use the separate object-selection tools for AI proposals. Color/luminance range sources use range:{version:1,kind:color,samples:[{a,b}],range,softness} or range:{version:1,kind:luminance,lower,upper,softness}; kind values are strings. Color samples are brightness-normalized Oklab a/L,b/L returned by irodori_sample_mask_range, not RGB or ordinary Oklab. One to five samples form a union; Range/Softness are integer 0–100. Luminance bounds use source-white percent, 100=white and upper:null means all brighter values. Selection stays tied to the neutral source before edits, independently of display mode. Range replaces the whole source record; changing an existing source kind requires replacePrimary:true, preserving manual corrections, operands and adjustments. Only one generated, gradient or range source may occupy each node. Optional gradient on create atomically creates a neutral linear/radial mask; gradient on update replaces its entire geometry. One gradient per coverage node, mutually exclusive with that node's generated object base. Linear coverage fades from full-strength start to zero-strength end; radial selects inside. Coordinates and radii use normalized oriented source axes; rotations use degrees, Feather integer percent. Endpoint separation and both semiaxes require at least one source pixel.",
     inputSchema: schema({
       photoId,
       expectedRevision,
@@ -1204,7 +1215,7 @@ let tools = [
                 minimum: 0.5,
                 maximum: 3,
                 multipleOf: 0.1,
-                description: 'Gaussian radius in prepared source pixels, before crop and resize.',
+                description: 'Gaussian radius in working pixels. At 1× sharpening precedes crop.',
               },
               threshold: { type: 'integer', minimum: 0, maximum: 100 },
             },
@@ -1238,6 +1249,17 @@ let tools = [
             },
             [],
           ),
+          upscaling: schema({
+            version: { const: 1 },
+            method: { const: 'lanczos3' },
+            scale: {
+              type: 'number',
+              minimum: 1,
+              maximum: 32768,
+              description:
+                'Multiplier of the committed crop, limited by working image dimensions and memory.',
+            },
+          }),
           crop: schema({
             version: { const: 1 },
             quarterTurns: { type: 'integer', enum: [0, 1, 2, 3] },
@@ -1305,7 +1327,7 @@ const presetAppearance = {
 const presetGroups = {
   type: 'array',
   minItems: 1,
-  maxItems: 10,
+  maxItems: 11,
   uniqueItems: true,
   items: {
     enum: [
@@ -1316,6 +1338,7 @@ const presetGroups = {
       'grading',
       'noise',
       'sharpening',
+      'upscaling',
       'crop',
       'white-balance',
       'lens',
@@ -1374,7 +1397,7 @@ const presetSource = {
       mode: { type: 'string', enum: ['photo', 'explicit'] },
       photoId,
       groups: presetGroups,
-      settingsVersion: { type: 'integer', enum: [12, 13, 14, 15, 16, 17, 18, 19, 20] },
+      settingsVersion: { type: 'integer', enum: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21] },
       values: {
         ...schema(presetFields, []),
         description:
@@ -1385,7 +1408,7 @@ const presetSource = {
     ['mode', 'groups'],
   ),
   description:
-    'Photo capture: {mode:"photo",photoId,groups}. Explicit look: {mode:"explicit",settingsVersion:20,groups,values}; referencePhotoId is required for white-balance/lens. No photo is changed. All included groups must be complete.',
+    'Photo capture: {mode:"photo",photoId,groups}. Explicit look: {mode:"explicit",settingsVersion:21,groups,values}; referencePhotoId is required for white-balance/lens. No photo is changed. All included groups must be complete.',
   allOf: [
     {
       if: { properties: { mode: { const: 'photo' } } },
@@ -1443,7 +1466,7 @@ tools.push(
   {
     name: 'irodori_create_preset',
     description:
-      'Save a unique trimmed name from confirmed photo edits or a complete explicit look. Use source.mode="photo" with photoId/groups, or source.mode="explicit" with settingsVersion:20, groups and values. For example, groups:["color"] needs values:{saturation:5,vibrance:22}. Choose appearance:{icon,color} to match the requested intent when creating a look, such as sunset/amber for Golden Hour. No photo or clipboard changes. Camera-dependent explicit groups require a verified referencePhotoId. Store no calibration tables or paths.',
+      'Save a unique trimmed name from confirmed photo edits or a complete explicit look. Use source.mode="photo" with photoId/groups, or source.mode="explicit" with settingsVersion:21, groups and values. For example, groups:["color"] needs values:{saturation:5,vibrance:22}. Choose appearance:{icon,color} to match the requested intent when creating a look, such as sunset/amber for Golden Hour. No photo or clipboard changes. Camera-dependent explicit groups require a verified referencePhotoId. Store no calibration tables or paths.',
     inputSchema: schema({
       presetRequest: schema(
         {
@@ -1458,7 +1481,7 @@ tools.push(
   {
     name: 'irodori_update_preset',
     description:
-      'Edit a preset name, appearance or definition at expectedPresetRevision. Appearance accepts a partial {icon,color}; omitted fields retain their current values. Preserve the marker unless the user asks to change it. Replacement source uses mode="photo" with photoId/groups or mode="explicit" with settingsVersion:20, groups and complete values. Preset revisions are independent of photo-edit revisions. No photo/history changes; accepted jobs keep the old frozen definition.',
+      'Edit a preset name, appearance or definition at expectedPresetRevision. Appearance accepts a partial {icon,color}; omitted fields retain their current values. Preserve the marker unless the user asks to change it. Replacement source uses mode="photo" with photoId/groups or mode="explicit" with settingsVersion:21, groups and complete values. Preset revisions are independent of photo-edit revisions. No photo/history changes; accepted jobs keep the old frozen definition.',
     inputSchema: schema({
       presetRequest: schema(
         {

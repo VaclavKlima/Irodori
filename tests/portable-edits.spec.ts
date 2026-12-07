@@ -488,3 +488,50 @@ test('settings migration validates every saved revision and named version and le
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('opening a version 20 folder migrates every snapshot and named version to native working size', () => {
+  const root = mkdtempSync(join(tmpdir(), 'irodori-folder-upscaling-'))
+  const owner = profile()
+  try {
+    const binding = newBinding(join(root, 'photos'))
+    const id = bind(owner, binding)
+    const h = owner.readEdits(id)
+    h.settings = { ...h.settings, contrast: 12 }
+    h.snapshots.push({ settings: h.settings, createdAt: at })
+    h.cursor++
+    owner.execute({ operation: 'edits.commit', payload: { history: h, expectedRevision: 0 } })
+    version(owner, id, 'Native')
+    const file = join(binding.directory, PORTABLE_SETTINGS_FILE)
+    const old = new DatabaseSync(file)
+    try {
+      old.exec(`UPDATE folder SET settings_version=20;
+        UPDATE edits SET data=json_remove(json_set(data,'$.settings.version',20,'$.snapshots[0].settings.version',20,'$.snapshots[1].settings.version',20),'$.settings.upscaling','$.snapshots[0].settings.upscaling','$.snapshots[1].settings.upscaling');
+        UPDATE edit_checkpoints SET data=json_remove(json_set(data,'$.settings.version',20),'$.settings.upscaling');`)
+    } finally {
+      old.close()
+    }
+    const original = digest(file)
+    const { db } = openPortableFolder(binding.directory, true)
+    try {
+      const current = JSON.parse(String(db.prepare('SELECT data FROM edits').get()!.data))
+      expect(current.revision).toBe(1)
+      expect(current.cursor).toBe(1)
+      expect(current.settings.contrast).toBe(12)
+      for (const row of current.snapshots)
+        expect(row.settings).toMatchObject({
+          version: 21,
+          upscaling: { version: 1, method: 'lanczos3', scale: 1 },
+        })
+      const saved = JSON.parse(String(db.prepare('SELECT data FROM edit_checkpoints').get()!.data))
+      expect(saved).toMatchObject({ name: 'Native', settings: current.settings })
+      const backups = readdirSync(binding.directory).filter((name) => name.endsWith('.bak'))
+      expect(backups).toHaveLength(1)
+      expect(digest(join(binding.directory, backups[0]))).toBe(original)
+    } finally {
+      db.close()
+    }
+  } finally {
+    owner.db.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

@@ -157,6 +157,9 @@ export function transferPatch(
       case 'sharpening':
         patch.detailSharpening = s.detailSharpening
         break
+      case 'upscaling':
+        patch.upscaling = s.upscaling
+        break
       case 'crop':
         patch.crop = s.crop
         break

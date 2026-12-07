@@ -1,16 +1,220 @@
 import { registeredFixtureSource } from './folder-storage.helpers'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import sharp from 'sharp'
 import { test, expect } from './electron.fixture'
+import type { ElectronApplication, Page } from '@playwright/test'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { activateButton } from './button.helpers'
+import { openPreviewOptions } from './preview-options.helpers'
 import { importPhotos } from './import.helpers'
 import { identityCrop } from '../src/shared/crop'
+import { initialSettings, type EditHistory } from '../src/shared/edits'
+import { noLensSettings } from '../src/shared/lens'
+import { neutralMaskColor, neutralMaskEdge, neutralMaskLight } from '../src/shared/masks'
+import {
+  inspectPortableFolder,
+  newPortablePhotoId,
+  openPortableFolder,
+} from '../src/main/portable-folder'
 import { defaultExportOptions, type ExportPreparation } from '../src/shared/export'
 
-test('Custom enlargement is keyboard-accessible, crop-aware and shared with MCP while legacy sizes and quick presets stay unchanged', async ({
+async function openOversizedFolder(app: ElectronApplication, page: Page, scale: number) {
+  const directory = test.info().outputPath('previous-build'),
+    filename = 'masked.jpg'
+  await mkdir(directory, { recursive: true })
+  const source = join(directory, filename)
+  await sharp({ create: { width: 3440, height: 1440, channels: 3, background: '#70859a' } })
+    .jpeg()
+    .toFile(source)
+  const original = await readFile(source)
+  const native = initialSettings(noLensSettings)
+  native.crop = { ...identityCrop, width: 0.82, centerX: 0.59 }
+  native.maskStack = [
+    {
+      id: randomUUID(),
+      name: 'Surface',
+      enabled: true,
+      inverted: true,
+      head: null,
+      edge: neutralMaskEdge,
+      light: neutralMaskLight,
+      color: neutralMaskColor,
+      texture: -60,
+    },
+  ]
+  const oversized = { ...native, upscaling: { ...native.upscaling, scale } }
+  const photoId = newPortablePhotoId()
+  const history: EditHistory = {
+    photoId,
+    settings: oversized,
+    revision: 1,
+    cursor: 1,
+    canUndo: true,
+    canRedo: false,
+    snapshots: [native, oversized].map((settings) => ({
+      settings,
+      createdAt: new Date().toISOString(),
+    })),
+  }
+  // A structurally valid saved scale can exceed the current device or working-grid limits.
+  inspectPortableFolder(directory, true)
+  const { db } = openPortableFolder(directory, true)
+  try {
+    db.prepare(
+      'INSERT INTO photos (id, filename, source_hash, generation, revision_token) VALUES (?,?,?,?,?)',
+    ).run(
+      photoId,
+      filename,
+      createHash('sha256').update(original).digest('hex'),
+      2,
+      newPortablePhotoId(),
+    )
+    db.prepare('INSERT INTO edits (id, data) VALUES (?,?)').run(photoId, JSON.stringify(history))
+  } finally {
+    db.close()
+  }
+  await app.evaluate(({ dialog }, directory) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] })
+  }, directory)
+  await activateButton(
+    page.getByTestId('empty-library').getByRole('button', { name: 'Open Folder' }),
+  )
+  return { source, original, native }
+}
+
+test('Undo recovers a previously saved oversized JPEG on opening its folder', async ({
+  irodori: { app, page },
+}) => {
+  test.setTimeout(90000)
+  const { source, original, native } = await openOversizedFolder(app, page, 2)
+  const failure = page.getByTestId('preview-gpu-error')
+  await expect(failure).toContainText(/5640 × 2880 preview with masked Texture.*512 MiB/, {
+    timeout: 60000,
+  })
+  await activateButton(page.getByRole('tab', { name: 'Upscaling' }))
+  const panel = page.getByRole('tabpanel', { name: 'Upscaling' })
+  await expect(panel.getByLabel('Width (px)')).toHaveValue('5640')
+  await activateButton(page.getByRole('button', { name: 'Undo', exact: true }))
+  const canvas = page.getByTestId('main-preview')
+  await expect(canvas).toHaveAttribute('data-prepared-mask-state', 'ready', { timeout: 60000 })
+  await expect(page.getByTestId('preview-viewport')).toHaveAttribute('data-image-width', '2820')
+  await expect(failure).toHaveCount(0)
+  await expect(panel.getByLabel('Scale (×)')).toHaveValue('1')
+  const recovered = await page.evaluate(async () => {
+    const [photo] = (await window.irodori.listPhotos()).photos
+    return window.irodori.getEditHistory(photo.id)
+  })
+  expect(recovered.settings).toEqual(native)
+  expect(recovered.snapshots).toHaveLength(2)
+  expect(recovered.canRedo).toBe(true)
+  expect(await readFile(source)).toEqual(original)
+})
+
+test('a saved scale beyond the pixel cap leaves the panel available to reset', async ({
+  irodori: { app, page },
+}) => {
+  const { native } = await openOversizedFolder(app, page, 4)
+  await activateButton(page.getByRole('tab', { name: 'Upscaling' }))
+  const panel = page.getByRole('tabpanel', { name: 'Upscaling' })
+  await expect(panel.getByRole('alert')).toContainText('33,554,432-pixel')
+  await expect(panel.getByRole('button', { name: 'Apply' })).toBeDisabled()
+  await activateButton(panel.getByRole('button', { name: 'Reset to 1×' }))
+  await expect(page.getByTestId('preview-viewport')).toHaveAttribute('data-image-width', '2820')
+  const history = await page.evaluate(async () => {
+    const [photo] = (await window.irodori.listPhotos()).photos
+    return window.irodori.getEditHistory(photo.id)
+  })
+  expect(history.settings).toEqual(native)
+  expect(history.snapshots.map((s) => s.settings.upscaling.scale)).toEqual([1, 4, 1])
+})
+
+test('a cropped JPEG keeps its preview after an oversized masked Texture edit and can reset without crop dimensions', async ({
+  irodori: { app, page },
+}) => {
+  test.setTimeout(120000)
+  const source = test.info().outputPath('masked-crop.jpg')
+  await sharp({ create: { width: 3440, height: 1440, channels: 3, background: '#8c7953' } })
+    .jpeg()
+    .toFile(source)
+  await importPhotos(app, page, [source], true, 'keyboard')
+  const id = await page.evaluate(
+    async (crop) => {
+      const photo = (await window.irodori.listPhotos()).photos[0]
+      const edited = await window.irodori.updateEdits(photo.id, { crop }, 0)
+      const texture = crypto.randomUUID(),
+        light = crypto.randomUUID()
+      await window.irodori.mutateMasks(photo.id, edited.revision, {
+        operations: [
+          {
+            kind: 'create',
+            id: texture,
+            name: 'Texture',
+            gradient: { kind: 'linear', start: { x: 0, y: 0 }, end: { x: 1, y: 1 } },
+          },
+          { kind: 'update', id: texture, texture: -60 },
+          {
+            kind: 'create',
+            id: light,
+            name: 'Light',
+            gradient: { kind: 'linear', start: { x: 0, y: 1 }, end: { x: 1, y: 0 } },
+          },
+          { kind: 'update', id: light, light: { exposureEv: 0.2 } },
+        ],
+      })
+      return photo.id
+    },
+    { ...identityCrop, width: 0.82, centerX: 0.59 },
+  )
+  await activateButton(page.getByRole('tab', { name: 'Upscaling' }))
+  const panel = page.getByRole('tabpanel', { name: 'Upscaling' })
+  const scale = panel.getByLabel('Scale (×)')
+  const canvas = page.getByTestId('main-preview')
+  const viewport = page.getByTestId('preview-viewport')
+  await expect(scale).toBeEnabled()
+  await expect(canvas).toHaveAttribute('data-prepared-mask-state', 'ready', { timeout: 60000 })
+  const history = () => page.evaluate((id) => window.irodori.getEditHistory(id), id)
+  const before = await history()
+  await scale.fill('2')
+  await activateButton(panel.getByRole('button', { name: 'Apply' }))
+  await expect(panel.getByRole('alert')).toContainText(
+    /5640 × 2880 preview with masked Texture.*512 MiB/,
+  )
+  expect(await history()).toEqual(before)
+  await expect(viewport).toHaveAttribute('data-image-width', '2820')
+  await expect(viewport).toHaveAttribute('data-resolution', 'full')
+  await expect(page.getByTestId('preview-gpu-error')).toHaveCount(0)
+  await scale.fill('1.5')
+  // The next revision's dimensions read fails after the working-size edit succeeds.
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('crop:context')
+    ipcMain.handle('crop:context', () => ({ error: 'Crop dimensions unavailable for this check.' }))
+  })
+  await activateButton(panel.getByRole('button', { name: 'Apply' }))
+  await expect(panel.getByRole('alert')).toContainText('Crop dimensions unavailable', {
+    timeout: 60000,
+  })
+  await expect(viewport).toHaveAttribute('data-image-width', '4230', { timeout: 60000 })
+  await expect(viewport).toHaveAttribute('data-image-height', '2160')
+  await expect(canvas).toHaveAttribute('data-prepared-mask-state', 'ready', { timeout: 60000 })
+  await expect(viewport).toHaveAttribute('data-resolution', 'full')
+  await expect(page.getByTestId('preview-gpu-error')).toHaveCount(0)
+  await activateButton(panel.getByRole('button', { name: 'Reset to 1×' }))
+  await expect(viewport).toHaveAttribute('data-image-width', '2820', { timeout: 60000 })
+  await expect(canvas).toHaveAttribute('data-prepared-mask-state', 'ready', { timeout: 60000 })
+  const reset = await history()
+  expect(
+    reset.snapshots
+      .slice(before.snapshots.length)
+      .map((snapshot) => snapshot.settings.upscaling.scale),
+  ).toEqual([1.5, 1])
+  expect(reset.settings.maskStack).toEqual(before.settings.maskStack)
+})
+
+test('Editor working size is keyboard-accessible and shared with Custom maxima, quick presets and MCP through restart', async ({
   irodori,
 }) => {
   test.setTimeout(60000)
@@ -33,20 +237,49 @@ test('Custom enlargement is keyboard-accessible, crop-aware and shared with MCP 
     id,
     crop: { ...identityCrop, width: 9 / 11, height: 15 / 17 },
   })
-  const before = await page.evaluate((id) => window.irodori.getEditHistory(id), id),
-    destination = join(irodori.userDataDir, 'exports')
+  const destination = join(irodori.userDataDir, 'exports')
   await mkdir(destination)
   await app.evaluate(({ dialog }, path) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
   }, destination)
-  await (
-    await app.browserWindow(page)
-  ).evaluate((window) => {
-    window.unmaximize()
-    window.setContentSize(1100, 700)
-  })
-  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1100, 700])
+  await setEditorContentSize(app, page, 1100, 700)
   await activateButton(page.getByTestId('console-toggle'))
+  const rail = page.getByRole('tablist', { name: 'Editing groups' })
+  const geometryTab = rail.getByRole('tab', { name: 'Geometry' })
+  await geometryTab.focus()
+  await geometryTab.press('ArrowDown')
+  const upscale = page.getByRole('tabpanel', { name: 'Upscaling' })
+  const widthInput = upscale.getByLabel('Width (px)')
+  await expect(widthInput).toBeEnabled()
+  await widthInput.fill('18')
+  await expect(upscale.getByLabel('Height (px)')).toHaveValue('30')
+  await expect(upscale.getByLabel('Scale (×)')).toHaveValue('2')
+  await widthInput.press('Enter')
+  await expect
+    .poll(() =>
+      page.evaluate(async (id) => (await window.irodori.getEdits(id)).settings.upscaling.scale, id),
+    )
+    .toBe(2)
+  await expect(page.getByTestId('preview-viewport')).toHaveAttribute('data-image-width', '18')
+  const viewport = page.getByTestId('preview-viewport')
+  const canvas = page.getByTestId('main-preview')
+  await page.getByRole('combobox', { name: 'Preview zoom' }).selectOption('1')
+  await expect(viewport).toHaveAttribute('data-scale', '1')
+  await expect(viewport).toHaveAttribute('data-image-height', '30')
+  await expect(canvas).toHaveAttribute('data-editing', 'ready')
+  const compare = page.getByRole('button', { name: 'Compare before and after', exact: true })
+  await openPreviewOptions(page)
+  await activateButton(compare)
+  await expect(compare).toHaveAttribute('aria-pressed', 'true')
+  await expect(canvas).toHaveAttribute('data-comparison', 'split')
+  await expect(canvas).toHaveAttribute('data-comparison-loading', 'false')
+  await expect(viewport).toHaveAttribute('data-image-width', '18')
+  await openPreviewOptions(page)
+  await activateButton(compare)
+  await expect(canvas).toHaveAttribute('data-comparison', 'after')
+  const tab = rail.getByRole('tab', { name: 'Upscaling' })
+  expect(await tab.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
+  const before = await page.evaluate((id) => window.irodori.getEditHistory(id), id)
   async function custom() {
     await activateButton(page.getByRole('button', { name: 'Export photo', exact: true }))
     await activateButton(page.getByRole('button', { name: /Custom…/ }))
@@ -54,35 +287,20 @@ test('Custom enlargement is keyboard-accessible, crop-aware and shared with MCP 
   }
   let dialog = await custom()
   await dialog.getByRole('combobox', { name: 'Size', exact: true }).selectOption('longest')
-  await dialog.getByLabel('Longest edge (px)').fill('30')
-  const enlargement = dialog.getByRole('checkbox', { name: 'Allow enlargement', exact: true })
-  await expect(enlargement).not.toBeChecked()
-  await enlargement.focus()
-  await enlargement.press('Space')
-  await dialog.getByLabel('Longest edge (px)').fill('32')
-  await expect(enlargement).toBeChecked()
+  await dialog.getByLabel('Maximum longest edge (px)').fill('30')
+  await expect(dialog.getByRole('checkbox', { name: 'Allow enlargement' })).toHaveCount(0)
   await dialog.getByRole('combobox', { name: 'Size', exact: true }).selectOption('fit')
-  await expect(enlargement).toBeChecked()
   await dialog.getByLabel('Width (px)', { exact: true }).fill('20')
   await dialog.getByLabel('Height (px)', { exact: true }).fill('30')
-  await expect(dialog).toContainText('Lanczos3')
   await activateButton(dialog.getByRole('button', { name: 'Cancel', exact: true }))
   expect((await page.evaluate(() => window.irodori.getExportPreferences())).lastCustom).toBeNull()
   dialog = await custom()
   await expect(dialog.getByRole('combobox', { name: 'Size', exact: true })).toHaveValue('original')
   await expect(dialog.getByRole('checkbox', { name: 'Allow enlargement' })).toHaveCount(0)
   await dialog.getByRole('combobox', { name: 'Size', exact: true }).selectOption('longest')
-  await dialog.getByLabel('Longest edge (px)').fill('30')
-  await dialog.getByRole('checkbox', { name: 'Allow enlargement' }).focus()
-  await dialog.getByRole('checkbox', { name: 'Allow enlargement' }).press('Space')
+  await dialog.getByLabel('Maximum longest edge (px)').fill('30')
   await dialog.getByLabel('Optional suffix', { exact: true }).fill('-enlarged')
   await dialog.getByRole('combobox', { name: 'Metadata', exact: true }).selectOption('none')
-  await enlargement.evaluate((element) => element.scrollIntoView({ block: 'center' }))
-  const checkbox = (await enlargement.boundingBox())!,
-    bounds = (await dialog.boundingBox())!
-  expect(bounds.height).toBeLessThanOrEqual(660)
-  expect(checkbox.y).toBeGreaterThan(bounds.y)
-  expect(checkbox.y + checkbox.height).toBeLessThan(bounds.y + bounds.height)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await activateButton(dialog.getByRole('button', { name: 'Export', exact: true }))
   await expect(dialog).toHaveCount(0)
@@ -103,7 +321,6 @@ test('Custom enlargement is keyboard-accessible, crop-aware and shared with MCP 
     mode: 'longest',
     edge: 30,
     method: 'lanczos3',
-    allowEnlargement: true,
   })
   expect(await sharp(join(destination, 'portrait-enlarged.jpg')).metadata()).toMatchObject({
     width: 18,
@@ -119,10 +336,45 @@ test('Custom enlargement is keyboard-accessible, crop-aware and shared with MCP 
     client = new Client({ name: 'enlargement-test', version: '1' })
   try {
     await client.connect(transport)
+    const context = await client.callTool({
+      name: 'irodori_get_preview_context',
+      arguments: { photoId: id, expectedRevision: before.revision },
+    })
+    expect(context.isError, JSON.stringify(context.content)).not.toBe(true)
+    expect(context.structuredContent).toMatchObject({ width: 18, height: 30 })
+    const preview = await client.callTool({
+      name: 'irodori_get_photo_preview',
+      arguments: {
+        photoId: id,
+        expectedRevision: before.revision,
+        inspection: {
+          region: {
+            units: 'pixels',
+            gridIdentity: (context.structuredContent as { gridIdentity: string }).gridIdentity,
+            x: 11,
+            y: 17,
+            width: 4,
+            height: 5,
+          },
+          resolutionPercent: 100,
+          comparison: 'pair',
+          encoding: { format: 'png' },
+        },
+      },
+    })
+    expect(preview.isError, JSON.stringify(preview.content).slice(0, 600)).not.toBe(true)
+    const members = (
+      preview.structuredContent as {
+        members: { nativeGrid: { width: number; height: number }; width: number; height: number }[]
+      }
+    ).members
+    expect(members).toHaveLength(2)
+    for (const member of members)
+      expect(member).toMatchObject({ nativeGrid: { width: 18, height: 30 }, width: 4, height: 5 })
     const caps = await client.callTool({ name: 'irodori_get_export_capabilities', arguments: {} })
     expect(caps.isError).not.toBe(true)
     expect(caps.structuredContent).toMatchObject({
-      resize: { methods: ['lanczos3'], defaultAllowEnlargement: false },
+      resize: { methods: ['lanczos3'], sizing: 'maximum-within-working-size' },
     })
     for (const action of ['last-custom', 'custom', 'high'] as const) {
       const prepared = await client.callTool({
@@ -167,14 +419,14 @@ test('Custom enlargement is keyboard-accessible, crop-aware and shared with MCP 
     })
     for (const name of ['portrait-legacy.jpg', 'portrait.jpg'])
       expect(await sharp(join(destination, name)).metadata()).toMatchObject({
-        width: 9,
-        height: 15,
+        width: 18,
+        height: 30,
       })
     expect(
       (await page.evaluate(() => window.irodori.getExportPreferences())).lastCustom!.size,
     ).toEqual({ mode: 'longest', edge: 30 })
     dialog = await custom()
-    await expect(dialog.getByRole('checkbox', { name: 'Allow enlargement' })).not.toBeChecked()
+    await expect(dialog.getByRole('checkbox', { name: 'Allow enlargement' })).toHaveCount(0)
     await activateButton(dialog.getByRole('button', { name: 'Cancel', exact: true }))
     expect(await page.evaluate((id) => window.irodori.getEditHistory(id), id)).toEqual(before)
     expect(await readFile(source)).toEqual(originalBytes)

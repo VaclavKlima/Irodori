@@ -1,3 +1,4 @@
+import { workingSize, isUpscaled } from '../../shared/upscaling'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readFile, rm, type FileHandle } from 'node:fs/promises'
@@ -79,6 +80,7 @@ const frozenLease = (lease?: WorkingAssetLease) =>
         backend: lease.backend,
         fallback: lease.fallback,
         detailSource: lease.detailSource,
+        gridSource: lease.gridSource,
       })
     : undefined
 
@@ -201,14 +203,24 @@ export class OutputProofs {
         (await hashFile(source.path)) !== (source.photo.sourceSha256 ?? source.photo.id)
       )
         throw new Error('The output preview original is damaged.')
-      const dimensions = source.processing.metadata.mergeMaster?.asset ?? source.photo
+      if (isUpscaled(source.processing.upscaling) || !source.processing.metadata.mergeMaster) {
+        working = await this.acquireWorking(source, signal)
+        if (source.hdr && source.processing.metadata.hdrJpeg)
+          primary = await this.acquireWorking(source, signal, 'primary')
+      }
+      const dimensions =
+        working?.gridSource ??
+        working?.asset ??
+        source.processing.metadata.mergeMaster?.asset ??
+        source.photo
       if (!dimensions.width || !dimensions.height)
         throw new Error('Output preview source dimensions are unavailable.')
       const input = cropGeometry(
         { width: dimensions.width, height: dimensions.height },
         source.processing.crop ?? identityCrop,
       )
-      const estimate = exportGeometry(input.width, input.height, request.options.size)
+      const grid = workingSize(input, source.processing.upscaling)
+      const estimate = exportGeometry(grid.width, grid.height, request.options.size)
       // Reserve source preparation, spatial intermediates, output planes and bounded compressed bytes.
       releaseDisk = await this.reserveDisk(
         dimensions.width * dimensions.height * 32 +
@@ -220,11 +232,6 @@ export class OutputProofs {
       )
       await mkdir(join(directory, 'render'), { recursive: true })
       await mkdir(join(directory, 'decoded'))
-      if (!source.processing.metadata.mergeMaster) {
-        working = await this.acquireWorking(source, signal)
-        if (source.hdr && source.processing.metadata.hdrJpeg)
-          primary = await this.acquireWorking(source, signal, 'primary')
-      }
       const admission = await this.admission(signal)
       const result = await this.renderer.render(
         {
@@ -374,7 +381,7 @@ export class OutputProofs {
           ? result.diagnostics.resize
             ? 'lanczos3'
             : 'original'
-          : decoded.width === input.width && decoded.height === input.height
+          : decoded.width === grid.width && decoded.height === grid.height
             ? 'original'
             : 'lanczos3',
         pixelKey,

@@ -1,3 +1,4 @@
+import { isUpscaled } from '../../shared/upscaling'
 import { EXPORT_RESIZE_VERSION, exportAllowsEnlargement } from '../../shared/export'
 import { validateExportAdmission } from '../../shared/export-resources'
 import type { ExportRenderJob, ExportResizePolicy } from './types'
@@ -14,7 +15,7 @@ export function validateExportResizePolicy(job: ExportRenderJob): void {
     (Object.keys(policy).join(',') !== 'filter' || policy.filter !== exportResizePolicy.filter)
   )
     throw new Error('This export resize policy is unsupported. Its files were preserved.')
-  if (exportAllowsEnlargement(job.options.size)) {
+  if (exportAllowsEnlargement(job.options.size) || isUpscaled(job.source.processing.upscaling)) {
     if (!policy) throw new Error('Enlargement requires a frozen resize policy.')
     if (!job.resizeAdmission) throw new Error('Enlargement requires frozen resource admission.')
   }

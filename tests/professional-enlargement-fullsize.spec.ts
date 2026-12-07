@@ -52,6 +52,8 @@ test('full uncropped real Sony RAW refuses 2x above its fixed pixel cap and publ
       'src/main/export/render.ts',
       'src/main/export/renditions.ts',
       'src/main/export/resize.ts',
+      'src/main/processing/upscaled-asset.ts',
+      'src/main/export/working-grid.ts',
       'src/main/gpu/export-resize.ts',
       'src/shared/export.ts',
       'src/shared/export-resources.ts',
@@ -113,15 +115,15 @@ test('full uncropped real Sony RAW refuses 2x above its fixed pixel cap and publ
         lens: noLensSettings,
         crop: identityCrop,
       },
-      frozenSettings = await page.evaluate(
+      nativeState = await page.evaluate(
         ({ id, patch, revision }) => window.irodori.updateEdits(id, patch, revision),
         { id: source.id, patch, revision: initial.revision },
       )
-    expect(frozenSettings.revision).toBe(initial.revision + 1)
-    expect(frozenSettings.settings).toMatchObject({ ...patch })
+    expect(nativeState.revision).toBe(initial.revision + 1)
+    expect(nativeState.settings).toMatchObject({ ...patch })
     const context = await page.evaluate(
       ({ id, revision }) => window.irodori.getCropContext(id, revision),
-      { id: source.id, revision: frozenSettings.revision },
+      { id: source.id, revision: nativeState.revision },
     )
     expect(context.source).toEqual({ width: 5496, height: 3672 })
     expect(context.settings).toEqual(identityCrop)
@@ -163,7 +165,6 @@ test('full uncropped real Sony RAW refuses 2x above its fixed pixel cap and publ
             mode: 'fit' as const,
             width,
             height,
-            allowEnlargement: true,
             method: 'lanczos3' as const,
           },
           names: { mode: 'sequence' as const, prefix },
@@ -171,39 +172,23 @@ test('full uncropped real Sony RAW refuses 2x above its fixed pixel cap and publ
       })
     }
 
-    const requested2x = { width: context.source.width * 2, height: context.source.height * 2 },
-      rejectedId = await startExport(requested2x.width, requested2x.height, 'over-cap-2x-'),
-      rejectedTask = await completedTask(page, rejectedId),
-      rejected = acceptedExport(irodori.userDataDir, rejectedId)
-    expect(requested2x.width * requested2x.height).toBe(80_725_248)
-    expect(requested2x.width * requested2x.height).toBeGreaterThan(EXPORT_MAX_PIXELS)
-    expect(rejectedTask).toMatchObject({
-      status: 'failed',
-      errorCount: 1,
-      export: { failed: 1, exported: 0 },
-    })
-    expect(rejected.files).toHaveLength(1)
-    expect(rejected.files[0]).toMatchObject({
-      status: 'failed',
-      message: 'Export exceeds the floating-point image limit. Choose smaller dimensions.',
-    })
-    expect(rejected.files[0].sha256).toBeUndefined()
-    expect(await readdir(destination)).toEqual([])
-    expect((await page.evaluate((id) => window.irodori.getEdits(id), source.id)).settings).toEqual(
-      frozenSettings.settings,
+    const beforeRefusal = await page.evaluate((id) => window.irodori.getEditHistory(id), source.id)
+    const applyScale = (scale: number) =>
+      page.evaluate(
+        ({ id, revision, scale }) =>
+          window.irodori.updateEdits(
+            id,
+            { upscaling: { version: 1, method: 'lanczos3', scale } },
+            revision,
+          ),
+        { id: source.id, revision: nativeState.revision, scale },
+      )
+    await expect(applyScale(2)).rejects.toThrow('33,554,432')
+    expect(await page.evaluate((id) => window.irodori.getEditHistory(id), source.id)).toEqual(
+      beforeRefusal,
     )
-    await json(join(root, 'two-times-capability.json'), {
-      source: context,
-      requested: { ...requested2x, pixels: requested2x.width * requested2x.height, scale: 2 },
-      fixedMaxPixels: EXPORT_MAX_PIXELS,
-      publicCapabilities: capabilities,
-      acceptedFailedJob: rejected,
-      task: rejectedTask,
-      publishedFiles: [],
-      boundary:
-        'The real task is accepted, then fails in authoritative worker geometry validation. This is not a preflight refusal or successful 2x export.',
-    })
-
+    expect(await readdir(destination)).toEqual([])
+    const frozenSettings = await applyScale(1.25)
     const actual = { width: 6870, height: 4590 },
       historyBeforeExport = await page.evaluate(
         (id) => window.irodori.getEditHistory(id),
@@ -217,7 +202,7 @@ test('full uncropped real Sony RAW refuses 2x above its fixed pixel cap and publ
     expect(accepted.manifest.options).toMatchObject({
       output: 'sdr',
       quality: 100,
-      size: { ...actual, mode: 'fit', method: 'lanczos3', allowEnlargement: true },
+      size: { ...actual, mode: 'fit', method: 'lanczos3' },
     })
     expect(accepted.manifest.rendering).toBe(EXPORT_RENDERING_VERSION)
     expect(accepted.manifest.pipeline.resize?.filter).toBe(EXPORT_RESIZE_VERSION)
@@ -263,8 +248,7 @@ test('full uncropped real Sony RAW refuses 2x above its fixed pixel cap and publ
       metadata = await sharp(jpeg).metadata(),
       bytes = (await stat(jpeg)).size,
       render = file.diagnostics?.memory?.render,
-      encoder = file.diagnostics?.memory?.sdr,
-      resize = file.diagnostics?.resize
+      encoder = file.diagnostics?.memory?.sdr
     expect(file.status).toBe('exported')
     expect(file.sha256).toBe(evidence.sha256)
     expect(metadata).toMatchObject({
@@ -276,33 +260,27 @@ test('full uncropped real Sony RAW refuses 2x above its fixed pixel cap and publ
     expect(file.diagnostics).toMatchObject({
       renderer: 'gpu',
       encoder: 'sdr',
-      resize: {
-        renderer: 'gpu',
+      workingGrid: {
+        method: 'lanczos3',
+        scale: 1.25,
         input: context.source,
         output: actual,
-        enlarged: true,
-        policy: { filter: EXPORT_RESIZE_VERSION },
+        sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
       },
     })
     expect(file.diagnostics?.rendererFallback).toBeUndefined()
-    expect(file.diagnostics?.detail?.working).toBeDefined()
-    expect(file.diagnostics?.detail?.working?.key).toMatch(/^[a-f0-9]{64}$/)
-    expect(file.diagnostics?.detail?.working?.sourceSha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(file.diagnostics?.resize).toBeUndefined()
     expect(file.diagnostics?.crop).toBeUndefined()
     expect(render?.cpu.accepted).toBe(true)
     expect(render?.gpu.accepted).toBe(true)
     expect(render?.gpuAccepted).toBe(true)
     expect(render?.outputs).toBe(actual.width * actual.height * 3)
-    expect(render?.resizeBytes).toBeGreaterThan(0)
+    expect(render?.resizeBytes).toBe(0)
     expect(encoder?.accepted).toBe(true)
-    if (!render || !encoder || !resize)
+    if (!render || !encoder)
       throw new Error('The actual export did not retain admitted resource plans.')
-    expect(resize.adapter).toBeTruthy()
-    expect(resize.adapter).not.toMatch(/llvmpipe|swiftshader|software/i)
-    expect(resize.gpuMemoryBytes).toBeGreaterThan(0)
-    expect(resize.gpuMemoryBytes!).toBeLessThanOrEqual(render.resizeGpu.bytes.vramBytes)
-    expect(resize.peakCachedRows).toBeGreaterThan(0)
-    expect(resize.peakCachedRows!).toBeLessThanOrEqual(render.resizeGpu.rowCapacity)
+    expect(file.diagnostics?.adapter).toBeTruthy()
+    expect(file.diagnostics?.adapter).not.toMatch(/llvmpipe|swiftshader|software/i)
     expect(render.resizeGpu.accepted).toBe(true)
     for (const allocation of [render.cpu, render.gpu, render.resizeGpu, encoder]) {
       expect(allocation.total.ramBytes).toBeLessThanOrEqual(resourcePolicy.ram.effectiveBytes)
@@ -350,7 +328,7 @@ test('full uncropped real Sony RAW refuses 2x above its fixed pixel cap and publ
       laterEdit: later,
       historyAfter,
       limitations: [
-        '2x from this full 20 MP source exceeds the unchanged 33,554,432-pixel cap and is a retained failed job.',
+        '2x from this full 20 MP source exceeds the unchanged 33,554,432-pixel cap and leaves the original edit history intact.',
         'Success covers one full-native uncropped 1.25x SDR JPEG, not full-native 2x or HDR enlargement.',
         'Lanczos3 may improve resampling but does not recover new captured detail.',
         'Resource plans are frozen managed accounting, not measured process RSS or physical VRAM peaks.',
@@ -363,7 +341,6 @@ test('full uncropped real Sony RAW refuses 2x above its fixed pixel cap and publ
       historyAfter,
     )
     expect(acceptedExport(irodori.userDataDir, exportId)).toEqual(completed)
-    expect(acceptedExport(irodori.userDataDir, rejectedId)).toEqual(rejected)
     expect((await page.evaluate(() => window.irodori.getResourceSettings())).settings).toEqual(
       resources.settings,
     )
@@ -372,7 +349,6 @@ test('full uncropped real Sony RAW refuses 2x above its fixed pixel cap and publ
     await json(join(root, 'restart.json'), {
       succeeded: true,
       exportId,
-      rejectedId,
       outputSha256: await acceptanceHash(jpeg),
       retainedHistoryRevision: historyAfter.revision,
     })
@@ -418,6 +394,8 @@ test('full uncropped reviewed Sony RAW publishes a frozen 1.25x HDR enlargement 
       'src/main/export/render.ts',
       'src/main/export/renditions.ts',
       'src/main/export/resize.ts',
+      'src/main/processing/upscaled-asset.ts',
+      'src/main/export/working-grid.ts',
       'src/main/gpu/export-resize.ts',
       'src/main/export/encoder.ts',
       'src/main/export/codec.ts',
@@ -461,6 +439,16 @@ test('full uncropped reviewed Sony RAW publishes a frozen 1.25x HDR enlargement 
       initial = await page.evaluate((id) => window.irodori.getEditHistory(id), source.id)
     expect(originals[0].sha256).toBe(fullsizeFixture.sha256)
     expect(initial.settings.processing).toBe('hdr-v1')
+    // This is a separate public preference, not an increased pixel or codec cap.
+    const resources = await page.evaluate(() =>
+        window.irodori.setResourceSettings({ version: 1, ramMiB: 3072, vramMiB: 2048 }),
+      ),
+      policy = await page.evaluate(() => window.irodori.getResourcePolicy(null)),
+      capabilities = await page.evaluate(() => window.irodori.getExportCapabilities())
+    expect(resources.settings).toEqual({ version: 1, ramMiB: 3072, vramMiB: 2048 })
+    expect(policy.ram.effectiveBytes).toBe(3 * 1024 ** 3)
+    expect(policy.vram.effectiveBytes).toBe(2 * 1024 ** 3)
+    expect(capabilities.resize.maxPixels).toBe(EXPORT_MAX_PIXELS)
     const patch: EditPatch = {
         exposureEv: 0.35,
         contrast: 14,
@@ -484,6 +472,7 @@ test('full uncropped reviewed Sony RAW publishes a frozen 1.25x HDR enlargement 
         detailSharpening: { amount: 25, radius: 1.2, threshold: 50 },
         lens: noLensSettings,
         crop: identityCrop,
+        upscaling: { version: 1, method: 'lanczos3', scale: 1.25 },
       },
       frozen = await page.evaluate(
         ({ id, patch, revision }) => window.irodori.updateEdits(id, patch, revision),
@@ -506,16 +495,6 @@ test('full uncropped reviewed Sony RAW publishes a frozen 1.25x HDR enlargement 
     expect(pixels).toBeLessThan(EXPORT_MAX_PIXELS)
     expect(EXPORT_ENCODER_LIMIT_BYTES).toBe(2 * 1024 ** 3)
 
-    // This is a separate public preference, not an increased pixel or codec cap.
-    const resources = await page.evaluate(() =>
-        window.irodori.setResourceSettings({ version: 1, ramMiB: 3072, vramMiB: 2048 }),
-      ),
-      policy = await page.evaluate(() => window.irodori.getResourcePolicy(null)),
-      capabilities = await page.evaluate(() => window.irodori.getExportCapabilities())
-    expect(resources.settings).toEqual({ version: 1, ramMiB: 3072, vramMiB: 2048 })
-    expect(policy.ram.effectiveBytes).toBe(3 * 1024 ** 3)
-    expect(policy.vram.effectiveBytes).toBe(2 * 1024 ** 3)
-    expect(capabilities.resize.maxPixels).toBe(EXPORT_MAX_PIXELS)
     await app.evaluate(({ dialog }, path) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
     }, destination)
@@ -538,7 +517,6 @@ test('full uncropped reviewed Sony RAW publishes a frozen 1.25x HDR enlargement 
           size: {
             mode: 'fit' as const,
             ...actual,
-            allowEnlargement: true,
             method: 'lanczos3' as const,
           },
           names: { mode: 'sequence' as const, prefix: 'full-native-hdr-1p25x-' },
@@ -548,7 +526,7 @@ test('full uncropped reviewed Sony RAW publishes a frozen 1.25x HDR enlargement 
     expect(accepted.manifest.options).toMatchObject({
       output: 'hdr',
       quality: 100,
-      size: { ...actual, mode: 'fit', allowEnlargement: true, method: 'lanczos3' },
+      size: { ...actual, mode: 'fit', method: 'lanczos3' },
     })
     expect(accepted.manifest.rendering).toBe(EXPORT_RENDERING_VERSION)
     expect(accepted.manifest.pipeline.resize?.filter).toBe(EXPORT_RESIZE_VERSION)
@@ -594,18 +572,17 @@ test('full uncropped reviewed Sony RAW publishes a frozen 1.25x HDR enlargement 
     const jpeg = join(destination, file.outputName!),
       render = file.diagnostics?.memory?.render,
       sdr = file.diagnostics?.memory?.sdr,
-      hdr = file.diagnostics?.memory?.hdr,
-      resize = file.diagnostics?.resize
+      hdr = file.diagnostics?.memory?.hdr
     expect(file.diagnostics).toMatchObject({
       renderer: 'gpu',
       encoder: 'native',
       encoderMemory: { kind: 'process-rss' },
-      resize: {
-        renderer: 'gpu',
+      workingGrid: {
+        method: 'lanczos3',
+        scale: 1.25,
         input: context.source,
         output: actual,
-        enlarged: true,
-        policy: { filter: EXPORT_RESIZE_VERSION },
+        sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
       },
     })
     expect(file.diagnostics?.rendererFallback).toBeUndefined()
@@ -614,19 +591,15 @@ test('full uncropped reviewed Sony RAW publishes a frozen 1.25x HDR enlargement 
     expect(file.diagnostics?.encoderMemory?.peakBytes).toBeLessThanOrEqual(
       EXPORT_ENCODER_LIMIT_BYTES,
     )
-    expect(file.diagnostics?.detail?.working?.sourceSha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(file.diagnostics?.resize).toBeUndefined()
     expect(file.diagnostics?.crop).toBeUndefined()
-    if (!render || !sdr || !hdr || !resize)
+    if (!render || !sdr || !hdr)
       throw new Error('Full-size HDR export has no complete admitted memory plans.')
-    expect(resize.adapter).toBeTruthy()
-    expect(resize.adapter).not.toMatch(/llvmpipe|swiftshader|software/i)
-    expect(resize.gpuMemoryBytes).toBeGreaterThan(0)
-    expect(resize.gpuMemoryBytes!).toBeLessThanOrEqual(render.resizeGpu.bytes.vramBytes)
-    expect(resize.peakCachedRows).toBeGreaterThan(0)
-    expect(resize.peakCachedRows!).toBeLessThanOrEqual(render.resizeGpu.rowCapacity)
+    expect(file.diagnostics?.adapter).toBeTruthy()
+    expect(file.diagnostics?.adapter).not.toMatch(/llvmpipe|swiftshader|software/i)
     expect(render.gpuAccepted).toBe(true)
     expect(render.outputs).toBe(pixels * 11)
-    expect(render.resizeBytes).toBeGreaterThan(0)
+    expect(render.resizeBytes).toBe(0)
     for (const allocation of [render.cpu, render.gpu, render.resizeGpu, sdr, hdr]) {
       expect(allocation.accepted).toBe(true)
       expect(allocation.total.ramBytes).toBeLessThanOrEqual(policy.ram.effectiveBytes)

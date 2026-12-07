@@ -332,7 +332,6 @@ test('a cold fractional crop and sharpening variant retains matching pixels and 
         size: {
           mode: 'longest' as const,
           edge: 512,
-          allowEnlargement: false,
           method: 'lanczos3' as const,
         },
         names: { mode: 'sequence' as const, prefix: 'contended-' },

@@ -279,7 +279,7 @@ test('raster comparison aliases allocate once, invalid sources preserve the fram
     expect(retiring.retiringBeforeBytes).toBe(Math.ceil((width * height * 16 * 4) / 3))
     expect(retiring.owner.vramBytes).toBeGreaterThan(resident.owner.vramBytes)
     await act(frame, 'limit', true)
-    await expect(act(frame, 'before', pixels(5))).rejects.toThrow(/GPU allocation budget/)
+    await expect(act(frame, 'before', pixels(5))).rejects.toThrow(/1-pixel texture limit/)
     expect((await snapshot(frame)).uploads).toBe(retiring.uploads)
     compare((await snapshot(frame)).pixels, reference(3))
     await act(frame, 'limit', false)

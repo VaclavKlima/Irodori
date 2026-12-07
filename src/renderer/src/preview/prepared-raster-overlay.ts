@@ -1,5 +1,6 @@
 import type { DisplayTransform, WorkingFrame } from '../../../shared/adjustments'
 import type { PreparedMaskPresentation } from '../../../shared/hdr'
+import { rasterOverlayBytes } from '../../../shared/raster-preview-resources'
 import { readPreparedMaskStrips, validatePreparedMaskPresentation } from './prepared-mask-upload'
 import { pixelGridGlsl } from './pixel-grid'
 import type { Size, View } from './geometry'
@@ -106,27 +107,6 @@ function program(gl: WebGL2RenderingContext, fragment: string) {
   } catch (error) {
     gl.deleteProgram(p)
     throw error
-  }
-}
-export function rasterOverlayBytes(width: number, height: number) {
-  let w = width,
-    h = height,
-    pixels = 0,
-    scratch = 0,
-    levels = 0
-  while (true) {
-    pixels += w * h
-    levels++
-    if (w === 1 && h === 1) break
-    w = Math.max(1, Math.floor(w / 2))
-    h = Math.max(1, Math.floor(h / 2))
-    scratch += w * h * 4
-  }
-  return {
-    levels,
-    active: pixels * 20 + 4096,
-    pending: pixels * 20 + scratch + 8192,
-    ram: width * Math.min(64, height) * 48 + 2 * 1024 ** 2,
   }
 }
 export function rasterOverlayCompletion(gl: WebGL2RenderingContext) {

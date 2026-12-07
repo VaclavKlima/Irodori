@@ -6,6 +6,17 @@ algorithm/owner for a stage on macOS and Bazzite. Host language and execution
 hardware are independent. Historical masters, recipes, caches and receipts remain
 readable data; keeping them does not keep their retired executors available.
 
+## Editor working resolution
+
+The Editor uses the shared GPU Lanczos3 row filter for linear RGBA upscaling.
+It filters coverage and premultiplied color before recovering straight RGB.
+Noise reduction precedes the crop and working resize. Detail sharpening, local
+texture, color and output rendering consume working pixels. The native 1× path
+keeps its existing order. Export and Output preview can reuse a matching
+prepared working image and apply a final reduction for the requested maximum
+size. Sizing, lineage and device verification are recorded in [Editor
+Upscaling](features/upscaling.md).
+
 ## Owners and removal checkpoints — 2026-11-03
 
 | Stage                                       | Production owner and domains                                                                                                                                                                                      | Capability and resource contract                                                                                                                                                               | References and remaining checkpoint                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |

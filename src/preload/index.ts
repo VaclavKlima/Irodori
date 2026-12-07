@@ -376,8 +376,9 @@ const api: IrodoriApi = {
   },
   mutateMasks: (id, revision, mutation) =>
     editTransferResult(ipcRenderer.invoke('masks:mutate', id, revision, mutation)),
-  updateEdits: (id, patch, revision) =>
-    editTransferResult(ipcRenderer.invoke('edits:update', id, patch, revision)),
+  cancelUpscaling: (id, token) => ipcRenderer.invoke('edits:cancel-upscaling', id, token),
+  updateEdits: (id, patch, revision, token) =>
+    editTransferResult(ipcRenderer.invoke('edits:update', id, patch, revision, token)),
   getEditHistory: (id) => ipcRenderer.invoke('edits:history', id),
   undoEdit: (id, revision) => editTransferResult(ipcRenderer.invoke('edits:undo', id, revision)),
   redoEdit: (id, revision) => editTransferResult(ipcRenderer.invoke('edits:redo', id, revision)),

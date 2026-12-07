@@ -5,7 +5,7 @@ import {
   defaultExportOptions,
   exportCounts,
   exportPresets,
-  validateExportOptions,
+  validateCurrentExportOptions,
   type ExportAction,
   type ExportDestination,
   type ExportOptions,
@@ -117,7 +117,7 @@ export function ExportDialog({
   }, [ids])
   let validation = ''
   try {
-    validateExportOptions(options)
+    validateCurrentExportOptions(options)
   } catch (error) {
     validation = (error as Error).message
   }
@@ -167,7 +167,6 @@ export function ExportDialog({
   const size = (value: ExportOptions['size']) => setOptions((o) => ({ ...o, size: value }))
   const resizeChoice = {
     method: 'lanczos3' as const,
-    allowEnlargement: options.size.mode !== 'original' && !!options.size.allowEnlargement,
   }
   return (
     <dialog
@@ -219,7 +218,7 @@ export function ExportDialog({
                     onClick={() => void start(preset.id)}
                   >
                     <strong>{preset.label}</strong>
-                    <span>JPEG quality {preset.quality} · Original size · Auto</span>
+                    <span>JPEG quality {preset.quality} · Full working size · Auto</span>
                   </Button>
                 ))}
                 <Button
@@ -316,14 +315,14 @@ export function ExportDialog({
                     )
                   }
                 >
-                  <option value="original">Original</option>
+                  <option value="original">Full working size</option>
                   <option value="longest">Longest edge</option>
                   <option value="fit">Fit within width / height</option>
                 </select>
               </label>
               {options.size.mode === 'longest' && (
                 <label>
-                  Longest edge (px)
+                  Maximum longest edge (px)
                   <input
                     type="number"
                     min={1}
@@ -370,27 +369,6 @@ export function ExportDialog({
                     </label>
                   ))}
                 </div>
-              )}
-              {options.size.mode !== 'original' && (
-                <label className={styles.checkbox}>
-                  <input
-                    type="checkbox"
-                    checked={!!options.size.allowEnlargement}
-                    disabled={busy}
-                    aria-describedby="export-size-help"
-                    onChange={(event) => {
-                      const allowEnlargement = event.target.checked
-                      setOptions((o) => ({
-                        ...o,
-                        size:
-                          o.size.mode === 'original'
-                            ? o.size
-                            : { ...o.size, allowEnlargement, method: 'lanczos3' },
-                      }))
-                    }}
-                  />
-                  Allow enlargement
-                </label>
               )}
               <p id="export-size-help">
                 Aspect ratio is preserved. Resizing uses Lanczos3. Both HDR renditions use identical

@@ -1,3 +1,4 @@
+import { isUpscaled } from '../../shared/upscaling'
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { link, lstat, mkdir, open, rm } from 'node:fs/promises'
@@ -7,7 +8,7 @@ import {
   defaultExportOptions,
   exportFilename,
   exportPresets,
-  validateExportOptions,
+  validateCurrentExportOptions,
   validateExportPhotoIds,
   type ExportPreparation,
   type ExportStart,
@@ -49,6 +50,7 @@ const frozenWorkingAsset = (lease: WorkingAssetLease | undefined) =>
         backend: lease.backend,
         fallback: lease.fallback,
         detailSource: lease.detailSource,
+        gridSource: lease.gridSource,
       })
     : undefined
 export type ExportBoundary = 'partial' | 'ready' | 'publishing' | 'published' | 'recorded'
@@ -208,7 +210,7 @@ export class ExportJobs {
       throw new Error('Invalid export action.')
     if (request.action !== 'custom' && request.options !== undefined)
       throw new Error('Quick export settings cannot be overridden.')
-    const options = validateExportOptions(
+    const options = validateCurrentExportOptions(
       preset
         ? { ...defaultExportOptions, quality: preset.quality }
         : request.action === 'custom'
@@ -348,7 +350,10 @@ export class ExportJobs {
                   (await hashFile(source.path)) !== (source.photo.sourceSha256 ?? source.photo.id)
                 )
                   throw new Error('The original photograph is damaged.')
-                if (!source.processing.metadata.mergeMaster) {
+                if (
+                  isUpscaled(source.processing.upscaling) ||
+                  !source.processing.metadata.mergeMaster
+                ) {
                   workingAsset ??= await this.acquireWorkingAsset?.(source, signal)
                   if (source.hdr && source.processing.metadata.hdrJpeg)
                     primaryWorkingAsset ??= await this.acquireWorkingAsset?.(
@@ -362,7 +367,9 @@ export class ExportJobs {
                   retouchActive = Boolean(source.processing.retouch?.length),
                   textureActive = hasMaskedTexture(source.processing.adjustments ?? {}),
                   cropActive = source.processing.crop && !isUncropped(source.processing.crop),
-                  resizeActive = manifest.options.size.mode !== 'original',
+                  resizeActive =
+                    manifest.options.size.mode !== 'original' ||
+                    isUpscaled(source.processing.upscaling),
                   outputSharpeningActive = outputSharpeningMode(manifest.options) !== 'off',
                   admission =
                     cropActive ||

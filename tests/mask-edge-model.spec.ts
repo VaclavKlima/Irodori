@@ -149,6 +149,7 @@ test('settings 14 history gains neutral edges without changing revisions, cursor
       ...legacy.snapshots.map((snapshot: { settings: unknown }) => snapshot.settings),
     ]) {
       value.version = 14
+      Reflect.deleteProperty(value, 'upscaling')
       for (const mask of value.maskStack) {
         delete mask.edge
         delete mask.color
@@ -231,6 +232,7 @@ test('settings 15 adds neutral Color to all history while preserving authored ed
       ...legacy.snapshots.map((snapshot: { settings: unknown }) => snapshot.settings),
     ]) {
       settings.version = 15
+      Reflect.deleteProperty(settings, 'upscaling')
       for (const mask of settings.maskStack) {
         delete mask.color
         delete mask.texture

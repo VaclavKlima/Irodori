@@ -11,8 +11,8 @@ committed and shares Undo/Redo, MCP and frozen export settings. Focused real
 RAW/HDR edit/export/restart, whole-source CPU/GPU agreement, native keyboard and
 minimum-size checks pass. Resource refusal/cancellation and full-size 1.25× SDR
 export also pass. Strong-noise quality and remaining performance acceptance stay
-open. Custom export now offers explicit Lanczos3
-enlargement. Selective copy/paste and bounded batch edits share normal photo history,
+open. **Editor → Upscaling** sets the working size using GPU Lanczos3.
+The scale is stored with each photo and follows its crop. Selective copy/paste and bounded batch edits share normal photo history,
 conflict checks and retained task results; the clipboard clears on application restart.
 Master/Red/Green/Blue curves now share preview, history, MCP and frozen export.
 See [curve controls and acceptance limits](docs/features/tone-curves.md), including
@@ -110,7 +110,7 @@ The [scrolling and recovery standard](docs/scrolling-design.md) covers continuou
 
 Select photos in Editor or Library and click **Export**, or use the shared photo Actions/context menu. Export includes unloaded and filtered-out selections. With no selection it uses the active Editor or focused Library photo.
 
-Choose a destination once; it is remembered across restarts. **Maximum quality**, **High quality** and **Smaller file** use JPEG quality 100, 90 and 80 at original size. Auto produces HDR JPEG for verified HDR RAWs, merge results and supported HDR JPEGs, and SDR JPEG for other raster inputs. Quality 100 remains lossy. **Custom…** configures output, dimensions, optional Lanczos3 enlargement, names, metadata and collision handling; **Last custom** reuses the last accepted Custom settings. Existing files are renamed or skipped and never replaced.
+Choose a destination once; it is remembered across restarts. **Maximum quality**, **High quality** and **Smaller file** use JPEG quality 100, 90 and 80 at each photo’s full working size. Auto produces HDR JPEG for verified HDR RAWs, merge results and supported HDR JPEGs, and SDR JPEG for other raster inputs. Quality 100 remains lossy. **Custom…** configures output, optional maximum dimensions, names, metadata and collision handling; **Last custom** reuses the last accepted Custom settings. Existing files are renamed or skipped and never replaced.
 
 For smooth HDR skies, choose **Maximum quality** or a **Custom** HDR JPEG at quality **100**. Both use the same quality-first gain map. File size depends on the photograph and dimensions; this does not change the SDR image, RAW preview or photo edits.
 

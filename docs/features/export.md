@@ -12,17 +12,17 @@ Use **Export** in Editor or Library, or **Export this photo…** / **Export sele
 
 The chooser displays the photo count, expected HDR/SDR counts and remembered destination. Choose a destination the first time. Later quick exports start immediately in the displayed folder. **Change folder…** replaces that grant; cancelling the picker preserves the previous one. Missing, inaccessible or replaced folders require another explicit choice and never redirect automatically.
 
-| Action          |                JPEG quality | Size         | Output         |
-| --------------- | --------------------------: | ------------ | -------------- |
-| Maximum quality |                         100 | Original     | Auto per photo |
-| High quality    |                          90 | Original     | Auto per photo |
-| Smaller file    |                          80 | Original     | Auto per photo |
-| Last custom     |                       Saved | Saved        | Saved          |
-| Custom…         | Integer 1–100; initially 90 | Configurable | Configurable   |
+| Action          |               JPEG quality | Size              | Output         |
+| --------------- | -------------------------: | ----------------- | -------------- |
+| Maximum quality |                        100 | Full working size | Auto per photo |
+| High quality    |                         90 | Full working size | Auto per photo |
+| Smaller file    |                         80 | Full working size | Auto per photo |
+| Last custom     |                      Saved | Saved             | Saved          |
+| Custom…         | Integer 1–100 (default 90) | Configurable      | Configurable   |
 
 JPEG quality 100 is lossy. Quick presets retain original basenames, rename collisions automatically, and keep camera/copyright metadata without location or private camera identifiers. Last custom is saved atomically with acceptance of a Custom job; cancelling the dialog or picker and using quick presets do not replace it.
 
-Custom offers Auto, SDR JPEG, or HDR JPEG (gain map); Original, Longest edge, or Fit within width/height; original names with an optional suffix, or a prefix with a sequence starting at 1 in frozen target order; Camera and copyright, Copyright only, or None; and Rename automatically or Skip. Aspect ratio is preserved. Longest edge and Fit within offer **Allow enlargement**, initially off, using linear-light Lanczos3. Sizing uses the committed oriented/lens-corrected crop. Older saved settings keep enlargement off; quick presets keep original cropped dimensions. Explicit HDR refuses a selection containing unsupported sources with a counted explanation. Existing files are never replaced.
+Custom offers Auto, SDR JPEG, or HDR JPEG (gain map). **Full working size** uses each photo's committed dimensions. **Longest edge** and **Fit within** reduce larger working images and preserve the aspect ratio. Set the working resolution in **Editor → Upscaling**. Last custom retains its sizing maxima and other preferences when opening settings from an older release. The accepted manifest freezes each photo's working settings and final size policy. Names, metadata and collision options apply to the entire selection. Explicit HDR reports how many selected sources are unsupported.
 
 Progress and retained results use Background tasks: exported, skipped, failed and cancelled counts, per-file errors, cancellation, dismissal and **Show in folder**. Accepted jobs protect their sources from Trash until each file finishes. Editing, browsing, organization and background import remain available. Cancelling preserves completed output and waits for publication in progress. Quit uses the existing task confirmation and cleanup.
 

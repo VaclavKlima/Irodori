@@ -252,7 +252,7 @@ function ProofPhoto({
             <p data-testid="output-proof-metadata">
               {proof.output === 'hdr' ? 'HDR JPEG' : 'SDR JPEG'} · Quality {proof.quality} ·{' '}
               {proof.width} × {proof.height} ·{' '}
-              {proof.resizeMethod === 'original' ? 'Original size' : 'Lanczos3'} · Output
+              {proof.resizeMethod === 'original' ? 'Full working size' : 'Lanczos3'} · Output
               sharpening: {outputSharpeningLabels[proof.outputSharpening]}
             </p>
           )}
