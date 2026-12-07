@@ -145,6 +145,7 @@ test('new default-enabled features are disabled in the dedicated configuration i
     expect(configProbe).toBeTruthy()
     const generated = await agentConfigOverrides(home)
     for (const args of [...probes, configProbe]) {
+      expect(args).toContain('--no-daemon')
       expect(args).not.toContain('--profile')
     }
     const overrides = (args: string[]) => args.filter((_, i) => args[i - 1] === '-c')
@@ -328,6 +329,48 @@ test('a mandatory unified-exec backend is accepted only while shell execution an
   }
 })
 
+test('machine-managed daemon update reporting cannot enable in-app updates or change the strict session policy', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'irodori-agent-daemon-updates-'))
+  try {
+    const home = join(root, 'codex'),
+      workspace = join(root, 'workspace')
+    const env = agentEnvironment(
+      home,
+      workspace,
+      JSON.stringify({ port: 1, token: 'a'.repeat(64) }),
+    )
+    const cases = [
+      'managed',
+      'updates-enabled',
+      'missing-update-control',
+      'changed-stage',
+      'strict-config-enabled',
+    ] as const
+    for (const scenario of cases) {
+      await prepareAgentConfig(home, workspace, true, resolve('out/main'))
+      const executable = await agentCliFixture(
+        root,
+        '0.174.0',
+        scenario === 'strict-config-enabled' ? { 'features.daemon_updates': true } : {},
+        {
+          featureDefaults: { daemon_updates: true, in_app_updates: true },
+          ignoredFeatures:
+            scenario === 'updates-enabled'
+              ? ['daemon_updates', 'in_app_updates']
+              : ['daemon_updates'],
+          omitFeatures: scenario === 'missing-update-control' ? ['in_app_updates'] : [],
+          featureStages: scenario === 'changed-stage' ? { daemon_updates: 'experimental' } : {},
+        },
+      )
+      const validation = verifyAgentConfig(executable, workspace, env, resolve('out/main'))
+      if (scenario === 'managed') await validation
+      else await expect(validation).rejects.toThrow(/feature|restrictions/)
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('installed Codex accepts the strict photo configuration without sign-in or model calls', async () => {
   const root = await mkdtemp(join(tmpdir(), 'irodori-agent-config-'))
   try {
@@ -467,6 +510,7 @@ test('PTY input, paste, resize, interrupt, output pressure, resume choice and ow
       (args) =>
         !args.includes('--version') && !args.includes('features') && !args.includes('app-server'),
     )!
+    expect(terminalArgs).toContain('--no-daemon')
     expect(terminalArgs).not.toContain('--profile')
     const terminalOverrides = terminalArgs.filter((_, i) => terminalArgs[i - 1] === '-c')
     const inspected = invocations.find((args) => args.includes('app-server'))!

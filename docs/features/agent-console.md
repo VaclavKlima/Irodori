@@ -107,7 +107,9 @@ inventory again.
 New tool flags therefore start disabled. Removed aliases are ignored at runtime;
 the execution-engine selector `unified_exec`, forced on by newer CLIs, is permitted
 only while the independently checked `shell_tool` and `unified_exec_tty` capabilities
-are disabled.
+are disabled. A stable machine-managed `daemon_updates` flag may remain on in
+the feature inventory only for the daemonless session with `in_app_updates`
+off. Neither update is requested by Irodori.
 Irodori writes its restrictions to `irodori-policy.toml` and applies
 the same session overrides to strict preflight and terminal startup. Codex keeps normal hook-trust state in its base
 `config.toml`; reconnect and New conversation preserve it. Only the enumerated
@@ -354,9 +356,9 @@ unrecognized active feature flags must be disabled successfully.
 
 Codex 0.168.0's [managed feature policy](https://github.com/openai/codex/blob/rust-v0.168.0/codex-rs/core/src/config/managed_features.rs#L203-L211)
 forces the execution-engine selector on. Its [tool registration](https://github.com/openai/codex/blob/rust-v0.168.0/codex-rs/core/src/tools/spec_plan.rs#L1275-L1305)
-returns before creating shell tools when `shell_tool` is disabled. This specific
-inert selector is the only runtime exception beyond hooks and required tool-host
-infrastructure; unknown enabled features still refuse startup.
+returns before creating shell tools when `shell_tool` is disabled. This was the
+only runtime-inventory exception under 0.168.0; unknown enabled features still
+refuse startup.
 
 Feature overrides use one TOML table so literal dotted feature names survive the
 CLI's override parser. Inspection and terminal use the same dedicated `CODEX_HOME`
@@ -369,6 +371,17 @@ plugin defaults, project-instruction suppression and login-shell restrictions.
 Automatic preflight establishes these runtime restrictions, not universal future
 CLI or authenticated-model acceptance. Other-device qualification remains tracked
 in [#109](https://github.com/VaclavKlima/Irodori/issues/109).
+
+**Codex 0.174.0 (December 7).** Its [features reader](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/features/src/lib.rs#L1084-L1088)
+ignores a session override for `daemon_updates`, which is controlled by local
+managed requirements. [`--no-daemon` excludes daemon startup](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/tui/src/daemon_startup.rs#L62-L71);
+Irodori uses it for both inventory probes, strict `config/read` and the real
+terminal. It neither requests an update nor changes the machine policy. The
+stable inventory value may stay true only if `in_app_updates` exists and is
+disabled. Strict session configuration must still report both overrides
+false; changed stages, unknown enabled features and enabled tools still fail
+closed. Local acceptance used an isolated actual CLI preflight and offline
+PTY fixtures, not a sign-in or model turn.
 
 Local Bazzite/Linux x64 acceptance with **codex-cli 0.168.0** and bundled Node 24.20.0
 passes `agent-session` and `agent-policy` plus the runner's cheap checks:

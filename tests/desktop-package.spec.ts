@@ -375,7 +375,15 @@ test(
       })
       await captureWindow(app, page, info.outputPath('packaged-minimum.png'))
       // Start the packaged PTY worker with a local stand-in, never a user's CLI or account.
-      const fixture = await agentCliFixture(profile)
+      const fixture = await agentCliFixture(
+        profile,
+        '0.174.0',
+        {},
+        {
+          featureDefaults: { daemon_updates: true, in_app_updates: true },
+          ignoredFeatures: ['daemon_updates'],
+        },
+      )
       await app.evaluate(({ dialog }, path) => {
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
       }, fixture)
