@@ -1027,6 +1027,13 @@ const definitions: Suite[] = [
   },
   { file: 'sunflower-fidelity', group: 'electron', scopes: ['ui'], exclusive: true },
   { file: 'desktop-package', group: 'raw-gpu', scopes: [], exclusive: true },
+  {
+    file: 'desktop-worker-upgrade',
+    group: 'raw-gpu',
+    scopes: [],
+    exclusive: true,
+    explicitOnly: true,
+  },
   { file: 'desktop-integration', group: 'node', scopes: ['ui'] },
   { file: 'mixed-collection-ui', group: 'electron', scopes: ['ui', 'library'] },
   { file: 'gallery-layout', group: 'node', scopes: ['ui', 'library'] },
