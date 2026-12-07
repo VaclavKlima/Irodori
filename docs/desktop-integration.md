@@ -228,10 +228,39 @@ neither event. The saved history and generated source bytes were unchanged
 after cancelling the crop draft. The 44.3.0-only workaround remained off.
 Three earlier probes stopped on focus loss and are not counted.
 
-**Physical SDR → HDR → SDR is the only remaining Bazzite device check**
-([#173](https://github.com/VaclavKlima/Irodori/issues/173)). Both monitors
-stayed in SDR. Simulated headroom can exercise the application's response,
-but cannot verify a physical monitor transition or the frame presented on it.
+#### Physical display transition: MSI signal passed; Editor HDR failed
+
+The owner confirmed the packaged Editor **opened on the MSI MAG342CQR**.
+Wayland independently identified its toplevel surface entering `DP-2` at
+startup and re-entering that same connector after each mode switch. The
+maximized window had a 3440-pixel-wide content area. Earlier placement
+attempts relied on Electron's `ScreenDetails.currentScreen`; its LG label
+was **not** evidence that the window was on the LG.
+
+On the [tested revision](https://github.com/VaclavKlima/Irodori/commit/cd054886db1cdd66039765e75202cc77e837d020),
+an owner-authorized, temporary Mutter configuration switched only the MSI
+(3440 × 1440 at 144 Hz). A read-only DRM connector check confirmed actual
+HDR output metadata, not simulated headroom. The LG stayed in SDR throughout.
+
+| Observation                | Initial SDR | MSI HDR         | Restored SDR |
+| -------------------------- | ----------- | --------------- | ------------ |
+| MSI compositor / connector | SDR / none  | BT.2100 / PQ    | SDR / none   |
+| Electron's current screen  | LG, 0 stops | LG, 0 stops     | LG, 0 stops  |
+| Editor's presented frame   | SDR, gen. 2 | **SDR**, gen. 4 | SDR, gen. 4  |
+
+During HDR, Electron enumerated **5.622 stops** on the MSI but still marked
+the LG as current. On Auto, Irodori kept the `rgba16float` WebGPU canvas in
+**standard** tone mapping; no generation-matched HDR frame appeared. The
+same copied Sony RAW, +0.25 EV edit, source identity, history and Automatic
+resource preferences survived the test. The complete original display
+configuration was restored, the rollback timer was disarmed, and the test
+window closed. No absolute luminance was measured.
+
+[#173](https://github.com/VaclavKlima/Irodori/issues/173) is blocked on
+correctly identifying the active Wayland output on this mixed-monitor setup,
+not on finding HDR hardware or moving the window. Verify the corrected
+candidate with a real generation-matched SDR → HDR → SDR presentation;
+do not select whichever monitor reports the most headroom.
 
 ## Electron 44.12.1 on Bazzite — December 6, 2026
 
