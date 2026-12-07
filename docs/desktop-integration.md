@@ -112,7 +112,7 @@ saves an exposure edit with the old package. The new package must keep the
 same ID, unchanged original and saved history, and be able to undo and redo
 the edit in the same isolated profile. Neither case opens a personal library.
 
-**Mac package, M4 Pro / macOS 27.2.1.** At `cbc065c` the offline app contained
+**Mac package, M4 Pro / macOS 27.2.1.** At `92e748e` the offline app contained
 136 host production module paths and versions matching the lockfile. Its
 worker reported v24.23.0; the packaged ExifTool executable reported 13.59
 and read the tracked ZV-1 original without modifying it. Both Q100 actions
@@ -122,7 +122,7 @@ SDR primary, original, edit history and reopened HDR content passed. A
 separate clean profile edited with `8da96f9` + v3 / worker v24.20.0 reopened
 with v24.23.0; Undo and Redo preserved the photo and settings. The two
 foreground targets passed; the invocation reported 1,112 passed, no failures,
-34 Linux-only skips in 101.42 s (incomplete, exit 2). Both npm audits had
+34 Linux-only skips in 99.51 s (incomplete, exit 2). Both npm audits had
 zero findings.
 
 The initial packaged Console check reproduced `posix_spawnp failed` with
@@ -138,6 +138,16 @@ still requires the strict session overrides, in-app updates off and the
 original photo-tool restrictions. No sign-in or model turn is part of these
 checks.
 
+**Final worker, GPU and MCP checks.** The 17 background targets listed below
+(with `mcp-import` run separately) had 1,214 passes, 0 failures and 37 Linux-only
+skips in 264.93 s (exit 2). Both real photographic native mask mip chains
+matched the renderer exactly. The edited 5422 × 3622 Sony native Q100 JPEG
+also retained its earlier hash (`1d4930a9…`); full-map source error was
+1.27824 ΔE_ITP native versus 1.27807 WASM, with independent sampled error
+below 0.004082. `npm run mcp:test` passed the isolated import using the new
+Playwright MCP in 68.82 s (exit 0). Counts overlap; this was not a comprehensive
+checkpoint or a physical display test.
+
 ### Bazzite handoff
 
 Use the **current PR head**, not `main` or the previously tested `8da96f9`
@@ -147,6 +157,8 @@ Wayland session on the Radeon workstation and the independent libjpeg-turbo
 **3.2.0** test reader. From the PR checkout:
 
 ```sh
+gh pr checkout 167 --repo VaclavKlima/Irodori
+git rev-parse HEAD # Compare with the candidate SHA in the PR.
 npm ci --include=optional
 npm run setup:electron
 npm run build:cpu-native
@@ -167,6 +179,10 @@ npm run verify -- --target agent-session --target catalog-migration --target imp
   --target export-rendering --target export-resources-encoder \
   --target hdr-jpeg --target editor-mcp --target camera-control-mcp --target mcp-import
 ```
+
+If the earlier package is unavailable, run `desktop-package --foreground`
+alone and report the two-package check as outstanding. Do not pass two
+copies of the current application as an upgrade.
 
 Post the commit, worker and installed Codex versions, actual GPU/driver/compositor, monitor mode,
 test counts/skips and packaged export result in
