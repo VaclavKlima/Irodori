@@ -32,6 +32,7 @@ import { validatePhotoDiagnosticsRequest } from '../shared/photo-diagnostics'
 import { configureAppIdentity } from './app-identity'
 import { configureDesktopIdentity, desktopIcon } from './desktop-identity'
 import { DisplayState } from './display-state'
+import { MutterOutputModes, usesMutterOutputModes } from './mutter-output-mode'
 import { connectDevelopmentSupervisor } from './development-lifecycle'
 import { startEditorEndpoint } from './editor-endpoint'
 import { AgentSessions } from './agent/sessions'
@@ -567,19 +568,46 @@ app
       }
     })
 
+    const outputModes = usesMutterOutputModes(
+      process.platform,
+      app.commandLine.getSwitchValue('ozone-platform'),
+      process.env.XDG_CURRENT_DESKTOP,
+    )
+      ? new MutterOutputModes(() => displayState.compositorChanged())
+      : undefined
+    const refreshDisplay = () => {
+      void outputModes?.refresh()
+      mainWindow?.webContents.send('display:refresh')
+    }
     displayState = new DisplayState(
       app.getPath('userData'),
       (state) => {
-        if (mainWindow && !mainWindow.isDestroyed())
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())
           mainWindow.webContents.send('display:state', state)
       },
-      () => mainWindow?.webContents.send('display:refresh'),
+      refreshDisplay,
+      outputModes?.forMonitor,
     )
     await displayState.open()
+    if (outputModes) {
+      // Ozone notifies Electron on new Wayland output image descriptions. Subscribe
+      // before the initial read, even when Electron's changed-metrics list is empty.
+      const readModes = () => void outputModes.refresh()
+      screen.on('display-added', readModes)
+      screen.on('display-removed', readModes)
+      screen.on('display-metrics-changed', readModes)
+      app.once('will-quit', () => {
+        screen.off('display-added', readModes)
+        screen.off('display-removed', readModes)
+        screen.off('display-metrics-changed', readModes)
+        outputModes.dispose()
+      })
+      readModes()
+    }
     powerMonitor.on('suspend', () => library?.releaseForegroundActivities())
     powerMonitor.on('resume', () => {
       displayState.invalidate('Rechecking display after resume.')
-      mainWindow?.webContents.send('display:refresh')
+      refreshDisplay()
     })
     handleLibraryRequest('preview:diagnostics', (event) => {
       trusted(event)

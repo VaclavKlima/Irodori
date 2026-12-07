@@ -976,6 +976,7 @@ const definitions: Suite[] = [
   { file: 'hdr-editor-ui', group: 'raw-gpu', scopes: ['ui', 'preview', 'adjustments', 'mcp'] },
   { file: 'hdr-interaction-benchmark', group: 'benchmark', scopes: [], family: 'hdr' },
   { file: 'hdr-display', group: 'node', scopes: ['preview'] },
+  { file: 'mutter-output-mode', group: 'node', scopes: ['preview'] },
   { file: 'wayland-display', group: 'node', scopes: ['ui', 'preview'] },
   { file: 'pan-drag', group: 'node', scopes: ['ui', 'preview'] },
   { file: 'middle-pan', group: 'electron', scopes: ['ui', 'preview'], exclusive: true },

@@ -77,8 +77,12 @@ export function hdrSourceVersion(source: HdrSource) {
       ? HDR_RAW_SOURCE_VERSION
       : HDR_SOURCE_VERSION
 }
+export type CompositorOutputMode = 'sdr' | 'hdr' | 'unknown'
+
 export interface DisplayTarget {
   capabilities?: DisplayCapabilities
+  /** Native output mode when available from a separate compositor authority. Not a luminance measurement. */
+  compositorMode?: CompositorOutputMode
   presentation?: import('./preview-diagnostics').PreviewPresentation
   generation: number
   requested: PreviewPreference

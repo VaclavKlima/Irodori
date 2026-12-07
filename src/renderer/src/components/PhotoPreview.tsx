@@ -449,6 +449,7 @@ function CurrentPhotoPreview({
     ? JSON.stringify(displayTarget.capabilities.monitor)
     : null
   const headroomStops = displayTarget.capabilities?.headroomStops
+  const compositorSdr = displayTarget.compositorMode === 'sdr'
   const gpuCapabilityFailure = [
     'device-lost',
     'adapter-unavailable',
@@ -461,6 +462,7 @@ function CurrentPhotoPreview({
     authoredHdrDemand.headroomStops > 0 &&
     typeof headroomStops === 'number' &&
     headroomStops > 0 &&
+    !compositorSdr &&
     displayTarget.requested !== 'sdr' &&
     gpuCapabilityFailure,
   )
@@ -469,18 +471,20 @@ function CurrentPhotoPreview({
       !authoredHdrDemand ||
       (hdrJpeg &&
         displayTarget.requested !== 'sdr' &&
+        !compositorSdr &&
         monitorIdentity === authoredHdrDemand.monitor &&
         !(
           displayTarget.capabilities?.hardware &&
           displayTarget.capabilities.extended &&
-          !(typeof headroomStops === 'number' && headroomStops > 0)
+          (displayTarget.compositorMode === 'unknown' ||
+            !(typeof headroomStops === 'number' && headroomStops > 0))
         ))
     )
       return
     // A real display/source choice releases the interrupted HDR demand.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setAuthoredHdrDemand(null)
-  }, [authoredHdrDemand, hdrJpeg, displayTarget, monitorIdentity, headroomStops])
+  }, [authoredHdrDemand, hdrJpeg, displayTarget, monitorIdentity, headroomStops, compositorSdr])
   const firstSurfaceRequest = useMemo<HdrFirstSurfaceRequest | undefined>(() => {
     if (
       !photo ||

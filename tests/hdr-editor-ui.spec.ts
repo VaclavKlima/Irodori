@@ -679,6 +679,12 @@ test('monitor tracking survives pending GPU probes and missed compositor events'
   irodori,
 }) => {
   const { page } = irodori
+  // These synthetic labels have no matching Mutter output. Tracking must still follow
+  // their events, but a renderer-only report cannot authorize an actual GNOME HDR target.
+  const syntheticHdr =
+    (await page.evaluate(() => window.irodori.getDisplayState())).compositorMode === undefined
+      ? { mode: 'hdr' }
+      : { mode: 'sdr', compositorMode: 'unknown' }
   await page.addInitScript(() => {
     const sdr = Object.assign(new EventTarget(), {
       label: 'SDR monitor',
@@ -746,7 +752,7 @@ test('monitor tracking survives pending GPU probes and missed compositor events'
   await expect
     .poll(() => page.evaluate(() => window.irodori.getDisplayState()))
     .toMatchObject({
-      mode: 'hdr',
+      ...syntheticHdr,
       capabilities: { monitor: { label: 'HDR monitor', scale: 1.25 }, headroomStops: 3 },
     })
   await page.evaluate(() =>
@@ -767,7 +773,10 @@ test('monitor tracking survives pending GPU probes and missed compositor events'
   )
   await expect
     .poll(() => page.evaluate(() => window.irodori.getDisplayState()))
-    .toMatchObject({ mode: 'hdr' })
+    .toMatchObject({
+      ...syntheticHdr,
+      capabilities: { monitor: { label: 'HDR monitor' }, headroomStops: 3 },
+    })
   await page.evaluate(() =>
     (window as unknown as { monitorTest: { zeroHeadroom(): void } }).monitorTest.zeroHeadroom(),
   )

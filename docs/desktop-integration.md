@@ -295,6 +295,25 @@ it checks focus, terminal and field input, held pan, and screen metadata
 after a renderer reload. This is not a pass of the entire `hdr-editor-ui`
 file or a physical HDR check.
 
+**Reported headroom is not the compositor mode.** The next physical run on
+`8208404` identified the MSI correctly, but stopped at its initial SDR
+baseline. Mutter was in default mode, the DRM connector had no HDR metadata,
+and Wayland reported gamma 2.2, maximum luminance 80 and reference white 77.
+Chromium reports `log2(80/77)` (about 0.055 stops) even in this SDR mode;
+the LG reported `log2(80/80)`. No HDR switch was issued in that run.
+Chromium's [`SupportsHDR`](https://github.com/chromium/chromium/blob/152.0.7977.169/ui/gfx/display_color_spaces.cc#L158-L162)
+also accepts this ratio, so the CSS dynamic-range query is not independent confirmation.
+
+On GNOME Wayland, main reads Mutter's active `color-mode` via the system's
+read-only `busctl --user … GetCurrentState`. It never sets a mode. The table
+is refreshed on native output configuration notifications, resume and explicit
+re-probe, not on every frame or idle tick. Match the already selected
+`currentScreen` to its unique named logical output; a mirrored, unrecognized
+or unavailable result cannot authorize HDR. Only BT.2100 plus positive
+reported headroom, hardware and an extended canvas can select HDR. Keep the
+raw headroom for diagnostics without rounding it to zero. Other platforms
+retain their existing capability policy; this is not a new rendering backend.
+
 **Attended packaged check:** build the candidate, agree on a foreground
 session with the owner, and start with both displays in SDR. Use the actual
 labels reported by ScreenDetails. On this workstation:
