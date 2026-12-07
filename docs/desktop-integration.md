@@ -213,15 +213,25 @@ opened it. The original check incorrectly required the old settings version.
 Across v20 → v21, only the version and the new native-size (1×) upscaling
 setting may differ. The corrected check compares every setting and snapshot,
 the cursor and revision, the original's bytes, and the settings after Undo and Redo.
+On [`540e440`](https://github.com/VaclavKlima/Irodori/commit/540e4402109c1e35836ce80ad949d4f8bc14e0f4),
+`desktop-package` and `desktop-worker-upgrade --foreground` passed:
+**1,150 passed, 0 failed or skipped in 127.26 s**. Counts overlap the background run.
 
-**Native input is not qualified.** The real zoom popup opened, but the
-packaged window lost native focus during the 3.3-second hold with both
-keyboard and mouse opening. The probe stopped without sending a dismissal;
-none of the six zoom/crop cases counts as passed on this candidate. Retry
-with the isolated window kept active in an attended Wayland session. Both
-monitors remained in SDR; physical SDR → HDR → SDR is still deferred.
-[#173](https://github.com/VaclavKlima/Irodori/issues/173) records the final
-foreground results and the remaining device checks.
+**Native Wayland pickers: 6/6 passed** in an attended session on the same
+`540e440` package. The isolated Editor kept focus throughout. For both
+**Preview zoom** and crop's **Aspect ratio**, each popup stayed open for
+3.353–3.354 s (209 samples per case); the Wayland trace confirmed creation,
+configuration and destruction of each `xdg_popup`. Choosing 200% zoom or
+1:1 crop emitted one trusted `input` and one `change`. Alt+Down then Escape
+and mouse-open then outside click left the value unchanged and emitted
+neither event. The saved history and generated source bytes were unchanged
+after cancelling the crop draft. The 44.3.0-only workaround remained off.
+Three earlier probes stopped on focus loss and are not counted.
+
+**Physical SDR → HDR → SDR is the only remaining Bazzite device check**
+([#173](https://github.com/VaclavKlima/Irodori/issues/173)). Both monitors
+stayed in SDR. Simulated headroom can exercise the application's response,
+but cannot verify a physical monitor transition or the frame presented on it.
 
 ## Electron 44.12.1 on Bazzite — December 6, 2026
 
