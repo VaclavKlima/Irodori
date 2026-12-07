@@ -95,6 +95,17 @@ async function fixture() {
     photos,
     originals,
     preserved,
+    retainPublication: () =>
+      db
+        .prepare(
+          'INSERT INTO merge_publications(id,manifest_sha256,destination,filename) VALUES (?, ?, ?, ?)',
+        )
+        .run(
+          'c'.repeat(64),
+          'd'.repeat(64),
+          join(root, 'merge-publications'),
+          'unpublished.irodori',
+        ),
     make: () => (library = new PhotoLibrary(root, processor, () => {})),
     closeLibrary: () => library.close(),
     assertFiles: async (files = preserved) => {
@@ -186,9 +197,7 @@ test('an empty unversioned catalog beside managed originals rejects before orpha
 test('every older managed catalog, nonempty unversioned and future catalogs reject before catalog writes or recovery cleanup', async () => {
   const f = await fixture()
   try {
-    f.db
-      .prepare('INSERT INTO merge_publications(id,manifest_sha256) VALUES (?, ?)')
-      .run('c'.repeat(64), 'd'.repeat(64))
+    f.retainPublication()
     f.db.prepare('INSERT INTO removals VALUES (?, ?)').run(f.photos[0].id, 'retained-removal')
     for (const version of [
       -1,
@@ -210,9 +219,7 @@ test('every older managed catalog, nonempty unversioned and future catalogs reje
 test('current catalogs reject older and unknown settings without rewriting any snapshot, source or journal', async () => {
   const f = await fixture()
   try {
-    f.db
-      .prepare('INSERT INTO merge_publications(id,manifest_sha256) VALUES (?, ?)')
-      .run('c'.repeat(64), 'd'.repeat(64))
+    f.retainPublication()
     const id = f.photos[0].id
     const original = JSON.parse(
       (f.db.prepare('SELECT data FROM edits WHERE id = ?').get(id) as { data: string }).data,
