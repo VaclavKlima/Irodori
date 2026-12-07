@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { access, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import sharp from 'sharp'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -34,6 +34,18 @@ const executable =
       ? `dist/Irodori-darwin-${process.arch}/Irodori.app/Contents/MacOS/Irodori`
       : `dist/Irodori-linux-${process.arch}/irodori`,
   )
+
+function productionModules(directory: string) {
+  return execFileSync('npm', ['ls', '--omit=dev', '--all', '--parseable'], {
+    cwd: directory,
+    encoding: 'utf8',
+  })
+    .trim()
+    .split('\n')
+    .map((path) => relative(directory, path))
+    .filter(Boolean)
+    .sort()
+}
 
 test(
   'unsigned packaged application starts offline, imports RAW, exports mask edits and reopens its Maximum quality HDR JPEG after restart',
@@ -125,11 +137,14 @@ test(
           await readFile(join(runtime.root, 'node_modules/onnxruntime-node/package.json'), 'utf8'),
         ).version,
       ).toBe('1.31.1')
-      for (const name of ['sharp', '@modelcontextprotocol/sdk']) {
-        const path = join('node_modules', name, 'package.json')
-        expect(JSON.parse(await readFile(join(runtime.root, path), 'utf8')).version).toBe(
-          JSON.parse(await readFile(path, 'utf8')).version,
-        )
+      const lock = JSON.parse(await readFile('package-lock.json', 'utf8'))
+      const shipped = productionModules(runtime.root)
+      expect(shipped).toEqual(productionModules(process.cwd()))
+      for (const path of shipped) {
+        expect(
+          JSON.parse(await readFile(join(runtime.root, path, 'package.json'), 'utf8')).version,
+          path,
+        ).toBe(lock.packages[path].version)
       }
       const nativeHost =
         (process.platform === 'linux' && process.arch === 'x64') ||
@@ -362,10 +377,8 @@ test(
       const platform = process.platform === 'win32' ? 'win' : process.platform
       const nodePackage = `node_modules/node-${platform}-${process.arch}`
       const binary = join(runtime.root, nodePackage, 'bin/node')
-      const lock = JSON.parse(await readFile('package-lock.json', 'utf8'))
-      expect(execFileSync(binary, ['--version'], { encoding: 'utf8' }).trim()).toBe(
-        `v${lock.packages[nodePackage].version}`,
-      )
+      const workerNode = execFileSync(binary, ['--version'], { encoding: 'utf8' }).trim()
+      expect(workerNode).toBe(`v${lock.packages[nodePackage].version}`)
       const output = info.outputPath('fallback')
       await mkdir(output, { recursive: true })
       const child = fork(join(runtime.root, 'out/main/preview-worker.js'), [], {
@@ -510,6 +523,8 @@ test(
       await info.attach('packaged-maximum-quality', {
         contentType: 'application/json',
         body: JSON.stringify({
+          workerNode,
+          productionModuleCount: shipped.length,
           bytes: maximumBytes.length,
           fingerprint,
           metadata,

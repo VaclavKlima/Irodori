@@ -59,12 +59,12 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
-    "exiftool-vendored": "^38.0.1",
-    "lucide-react": "1.46.0",
+    "exiftool-vendored": "^38.3.0",
+    "lucide-react": "1.88.0",
     "node-pty": "1.1.0",
     "onnxruntime-node": "1.31.1",
-    "react": "19.3.0",
-    "react-dom": "19.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "sharp": "^0.35.6"
   },
   "devDependencies": {
@@ -73,10 +73,10 @@
     "@playwright/mcp": "0.0.81",
     "@playwright/test": "1.63.0",
     "@types/node": "^24.19.4",
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "^5.0.0",
-    "@webgpu/types": "0.1.72",
+    "@webgpu/types": "0.1.74",
     "electron": "44.12.1",
     "electron-vite": "5.0.0",
     "esbuild": "0.25.12",
@@ -97,6 +97,6 @@
     "node-linux-x64": "24.23.0",
     "node-win-arm64": "24.23.0",
     "node-win-x64": "24.23.0",
-    "webgpu": "^0.6.1"
+    "webgpu": "^0.6.2"
   }
 }
