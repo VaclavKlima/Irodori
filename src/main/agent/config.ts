@@ -305,9 +305,9 @@ async function restrictAgentFeatures(
           effective.get('shell_tool')?.enabled !== false ||
           effective.get('unified_exec_tty')?.enabled !== false
         )
-      // Codex 0.174's stable daemon update setting belongs to machine policy, not
-      // the session. No daemon is used. Keep requesting false in config/read and
-      // independently require that the CLI's in-app update capability is off.
+      // Codex 0.174 reports machine policy here. --no-daemon prevents automatic
+      // startup, not a user-confirmed daemon update. Require in_app_updates off
+      // here and both session overrides false in strict config/read.
       if (
         name === 'daemon_updates' &&
         actual.stage === 'stable' &&

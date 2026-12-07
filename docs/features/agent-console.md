@@ -102,14 +102,19 @@ an authenticated isolated client is unavailable; see the preset brief.
 Each startup checks the CLI version, strict configuration parsing and effective
 configuration. It inventories the installed CLI's feature flags, keeps required
 hooks, `code_mode_host` execution infrastructure and `code_mode_interrupt`
-cancellation enabled, disables other active flags, then checks the effective
-inventory again.
+cancellation enabled, requests that other active flags be disabled, then checks
+the effective inventory again.
 New tool flags therefore start disabled. Removed aliases are ignored at runtime;
 the execution-engine selector `unified_exec`, forced on by newer CLIs, is permitted
 only while the independently checked `shell_tool` and `unified_exec_tty` capabilities
-are disabled. A stable machine-managed `daemon_updates` flag may remain on in
-the feature inventory only for the daemonless session with `in_app_updates`
-off. Neither update is requested by Irodori.
+are disabled.
+
+Irodori starts the photo session with `--no-daemon` and disables in-app
+updates. The photo agent has no shell or update tool. If machine policy permits
+a daemon update, the local Codex CLI can still offer it to the person using
+the Console and [requires explicit confirmation](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/tui/src/app/daemon_menu.rs#L172-L208).
+Irodori does not initiate or approve that update.
+
 Irodori writes its restrictions to `irodori-policy.toml` and applies
 the same session overrides to strict preflight and terminal startup. Codex keeps normal hook-trust state in its base
 `config.toml`; reconnect and New conversation preserve it. Only the enumerated
@@ -373,15 +378,16 @@ CLI or authenticated-model acceptance. Other-device qualification remains tracke
 in [#109](https://github.com/VaclavKlima/Irodori/issues/109).
 
 **Codex 0.174.0 (December 7).** Its [features reader](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/features/src/lib.rs#L1084-L1088)
-ignores a session override for `daemon_updates`, which is controlled by local
-managed requirements. [`--no-daemon` excludes daemon startup](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/tui/src/daemon_startup.rs#L62-L71);
+ignores a session override for `daemon_updates`. The [daemon updater reads local managed requirements](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/app-server-daemon/src/update_policy.rs#L22-L40).
+[`--no-daemon` prevents automatic daemon startup](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/tui/src/daemon_startup.rs#L62-L71);
 Irodori uses it for both inventory probes, strict `config/read` and the real
-terminal. It neither requests an update nor changes the machine policy. The
-stable inventory value may stay true only if `in_app_updates` exists and is
-disabled. Strict session configuration must still report both overrides
-false; changed stages, unknown enabled features and enabled tools still fail
-closed. Local acceptance used an isolated actual CLI preflight and offline
-PTY fixtures, not a sign-in or model turn.
+terminal. A stable `daemon_updates` inventory value may remain true only if
+`in_app_updates` exists and is disabled. Strict `config/read` must still report
+both session overrides as false; that does not establish a machine-wide ban
+on maintenance. Irodori does not change machine policy. Changed stages,
+unknown enabled features and enabled tools still fail closed. Local acceptance
+used an isolated actual CLI preflight and offline PTY fixtures, not a sign-in
+or model turn.
 
 Local Bazzite/Linux x64 acceptance with **codex-cli 0.168.0** and bundled Node 24.20.0
 passes `agent-session` and `agent-policy` plus the runner's cheap checks:
