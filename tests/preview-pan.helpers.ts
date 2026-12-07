@@ -1,6 +1,7 @@
 import type { ElectronApplication, Locator, Page } from '@playwright/test'
 import { expect } from '@playwright/test'
 import { testUiMode } from '../scripts/test-ui-mode.mjs'
+import { expectsWaylandDisplayRefresh } from './wayland-display.helpers'
 
 export async function focusPreviewWindow(app: ElectronApplication, page: Page) {
   if (testUiMode() !== 'foreground')
@@ -35,46 +36,45 @@ export async function verifyLockedPan(
 ) {
   await zoom.selectOption('8')
   await focusPreviewWindow(app, page)
-  const refresh = await app.evaluateHandle(({ BrowserWindow }) => {
-    const window = BrowserWindow.getAllWindows()[0]
-    const contents = window.webContents as Electron.WebContents & {
-      setEmbedder: (embedder: Electron.WebContents) => void
-    }
-    const enabled =
-      process.platform === 'linux' &&
-      Boolean(process.env.WAYLAND_DISPLAY) &&
-      process.versions.electron === '44.3.0'
-    let count = 0
-    const events: string[] = []
-    const focusState = () => `${window.isFocused()}:${contents.isFocused()}`
-    const mouse = (_event: Electron.Event, input: Electron.MouseInputEvent) => {
-      if (input.type !== 'mouseMove') events.push(`${input.type}:${input.button}:${focusState()}`)
-    }
-    const blur = () => events.push(`contents:blur:${focusState()}`)
-    const windowBlur = () => events.push(`window:blur:${focusState()}`)
-    const original = contents.setEmbedder
-    if (enabled) {
-      contents.on('before-mouse-event', mouse)
-      contents.on('blur', blur)
-      window.on('blur', windowBlur)
-      contents.setEmbedder = (embedder) => {
-        count++
-        events.push(`refresh:${focusState()}`)
-        original.call(contents, embedder)
+  const refresh = await app.evaluateHandle(
+    ({ BrowserWindow }, enabled) => {
+      const window = BrowserWindow.getAllWindows()[0]
+      const contents = window.webContents as Electron.WebContents & {
+        setEmbedder: (embedder: Electron.WebContents) => void
       }
-    }
-    return {
-      enabled,
-      read: () => ({ count, events, focus: focusState() }),
-      restore: () => {
-        if (!enabled) return
-        contents.setEmbedder = original
-        contents.off('before-mouse-event', mouse)
-        contents.off('blur', blur)
-        window.off('blur', windowBlur)
-      },
-    }
-  })
+      let count = 0
+      const events: string[] = []
+      const focusState = () => `${window.isFocused()}:${contents.isFocused()}`
+      const mouse = (_event: Electron.Event, input: Electron.MouseInputEvent) => {
+        if (input.type !== 'mouseMove') events.push(`${input.type}:${input.button}:${focusState()}`)
+      }
+      const blur = () => events.push(`contents:blur:${focusState()}`)
+      const windowBlur = () => events.push(`window:blur:${focusState()}`)
+      const original = contents.setEmbedder
+      if (enabled) {
+        contents.on('before-mouse-event', mouse)
+        contents.on('blur', blur)
+        window.on('blur', windowBlur)
+        contents.setEmbedder = (embedder) => {
+          count++
+          events.push(`refresh:${focusState()}`)
+          original.call(contents, embedder)
+        }
+      }
+      return {
+        enabled,
+        read: () => ({ count, events, focus: focusState() }),
+        restore: () => {
+          if (!enabled) return
+          contents.setEmbedder = original
+          contents.off('before-mouse-event', mouse)
+          contents.off('blur', blur)
+          window.off('blur', windowBlur)
+        },
+      }
+    },
+    await expectsWaylandDisplayRefresh(app),
+  )
   const nativeRefresh = await refresh.evaluate((control) => control.enabled)
   const refreshCount = () => refresh.evaluate((control) => control.read().count)
   const geometry = () =>

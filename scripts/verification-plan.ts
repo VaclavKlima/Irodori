@@ -1031,6 +1031,13 @@ const definitions: Suite[] = [
   { file: 'sunflower-fidelity', group: 'electron', scopes: ['ui'], exclusive: true },
   { file: 'desktop-package', group: 'raw-gpu', scopes: [], exclusive: true },
   {
+    file: 'desktop-wayland-hdr',
+    group: 'raw-gpu',
+    scopes: [],
+    exclusive: true,
+    explicitOnly: true,
+  },
+  {
     file: 'desktop-worker-upgrade',
     group: 'raw-gpu',
     scopes: [],

@@ -7,6 +7,7 @@ import { foregroundTest } from './foreground'
 import { assertHdrMemory, readHdrMemory } from './hdr-memory-policy.helpers'
 import { importPhotos } from './import.helpers'
 import { openPreviewOptions } from './preview-options.helpers'
+import { expectsWaylandDisplayRefresh } from './wayland-display.helpers'
 test.use({ hdrDisplay: true })
 
 test(
@@ -16,13 +17,8 @@ test(
     test.setTimeout(120000)
     const { app, page } = irodori
     test.skip(
-      !(await app.evaluate(
-        () =>
-          process.platform === 'linux' &&
-          Boolean(process.env.WAYLAND_DISPLAY) &&
-          process.versions.electron === '44.3.0',
-      )),
-      'The native workaround is specific to Electron 44.3.0 on Wayland.',
+      !(await expectsWaylandDisplayRefresh(app)),
+      'Requires a pinned Electron runtime with the native Wayland display refresh.',
     )
     await importPhotos(app, page, ['tests/fixtures/sony-zv1.ARW'], false)
     const preview = page.getByTestId('main-preview')
@@ -112,9 +108,7 @@ test(
     await pressNativeKey('Tab')
     await expect(preview).not.toBeFocused()
     await page.getByTestId('console-toggle').click()
-    const consoleInput = page.getByRole('textbox', {
-      name: 'Agent console output, disconnected and read only',
-    })
+    const consoleInput = page.getByRole('textbox', { name: 'Codex terminal', exact: true })
     await consoleInput.focus()
     const beforeConsole = await calls.evaluate((value) => value.count)
     await expect

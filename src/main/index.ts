@@ -388,7 +388,7 @@ function createWindow(): void {
     },
   })
   mainWindow = window
-  installWaylandDisplayRefresh(window)
+  installWaylandDisplayRefresh(window, app.commandLine.getSwitchValue('ozone-platform'))
   const releasePreview = () => {
     void library?.outputProofs?.disposeOwner('dialog').catch(() => undefined)
     void nativeCpu?.reset().catch((error: unknown) => console.warn('CPU preview cleanup:', error))

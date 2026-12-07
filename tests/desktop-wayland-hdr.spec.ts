@@ -1,0 +1,206 @@
+import { expect, test, type Page } from '@playwright/test'
+import { createHash } from 'node:crypto'
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  assertTestWindowPolicy,
+  launchPackagedTestElectron,
+} from '../scripts/electron-test-launch.mjs'
+import { activateButton } from './button.helpers'
+import { foregroundTest, requiresForeground } from './foreground'
+
+async function observeFrame(page: Page, hdrMonitor: string) {
+  return page.evaluate(async (hdrLabel) => {
+    const [target, screens] = await Promise.all([
+      window.irodori.getDisplayState(),
+      window.getScreenDetails!(),
+    ])
+    const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]')
+    const data = canvas?.dataset
+    const config =
+      data?.backend === 'webgpu-hdr' && data.editing === 'ready'
+        ? canvas?.getContext('webgpu')?.getConfiguration()
+        : null
+    return {
+      screen: screens.currentScreen.label,
+      screenStops: screens.currentScreen.hdrHeadroom,
+      hdrOutputStops: screens.screens.find((s) => s.label === hdrLabel)?.hdrHeadroom,
+      monitor: target.capabilities?.monitor?.label,
+      stops: target.capabilities?.headroomStops,
+      requested: target.requested,
+      mode: target.mode,
+      generation: target.generation,
+      presentation: target.presentation,
+      source: data?.presentedSourceIdentity,
+      settingsRevision: data?.presentedSettingsRevision,
+      canvasGeneration: data?.targetGeneration,
+      format: config?.format,
+      tone: config?.toneMapping?.mode,
+      visible: !document.hidden && !!canvas?.checkVisibility({ visibilityProperty: true }),
+    }
+  }, hdrMonitor)
+}
+
+test(
+  'Auto presents the same edited RAW on the actual HDR and SDR Wayland outputs',
+  foregroundTest(
+    'Requires a mapped packaged Editor, two physical outputs and an attended mode change.',
+  ),
+  // eslint-disable-next-line no-empty-pattern -- The shared packaged launcher owns the session.
+  async ({}, info) => {
+    requiresForeground(test, 'A hidden window does not verify physical display selection.')
+    const hdr = process.env.IRODORI_TEST_HDR_MONITOR
+    const sdr = process.env.IRODORI_TEST_SDR_MONITOR
+    const executable = process.env.IRODORI_PACKAGED_EXECUTABLE
+    test.skip(
+      process.platform !== 'linux' || !process.env.WAYLAND_DISPLAY || !hdr || !sdr || !executable,
+      'Supply the Linux package and both physical screen labels in an attended Wayland session.',
+    )
+    expect(hdr).not.toBe(sdr)
+    test.setTimeout(300_000)
+    const profile = await mkdtemp(join(tmpdir(), 'irodori-wayland-hdr-'))
+    let session: Awaited<ReturnType<typeof launchPackagedTestElectron>> | undefined
+    try {
+      const fixture = 'tests/fixtures/sony-zv1.ARW'
+      const folder = info.outputPath('external-folder')
+      await mkdir(folder)
+      const original = join(folder, 'sony-zv1.ARW')
+      await copyFile(fixture, original)
+      const bytes = await readFile(fixture)
+      session = await launchPackagedTestElectron({
+        executablePath: executable!,
+        userDataDir: profile,
+        artifacts: info.outputPath('package'),
+        // Remove Playwright's forced sRGB profile; no simulated headroom, events or display targets.
+        env: { ...process.env, IRODORI_HDR_TEST: '1' },
+      })
+      const { app } = session
+      const page = await app.firstWindow()
+      const win = await app.browserWindow(page)
+      await expect(page.getByTestId('workspace')).toBeVisible()
+      const screens = await page.evaluate(async () =>
+        (await window.getScreenDetails!()).screens.map((s) => ({
+          label: s.label,
+          width: s.availWidth,
+        })),
+      )
+      const widthOf = (label: string) => {
+        const matches = screens.filter((s) => s.label === label)
+        expect(matches, `Expected one physical output named ${label}`).toHaveLength(1)
+        // A maximized window's compositor-configured width is an independent placement
+        // witness for this test setup. Production never infers an output from dimensions.
+        expect(screens.filter((s) => s.width === matches[0].width)).toHaveLength(1)
+        return matches[0].width
+      }
+      const widths = { hdr: widthOf(hdr!), sdr: widthOf(sdr!) }
+      await app.evaluate(({ dialog }, path) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+      }, folder)
+      await activateButton(
+        page.getByTestId('empty-library').getByRole('button', { name: 'Open Folder' }),
+      )
+      await expect
+        .poll(() => page.evaluate(async () => (await window.irodori.listPhotos()).total))
+        .toBe(1)
+      const [photo] = await page.evaluate(async () => (await window.irodori.listPhotos()).photos)
+      expect(photo.sourceSha256).toBe(createHash('sha256').update(bytes).digest('hex'))
+      const history = () => page.evaluate((id) => window.irodori.getEditHistory(id), photo.id)
+      const initial = await history()
+      await page.evaluate(
+        ({ id, revision }) => window.irodori.updateEdits(id, { exposureEv: 0.25 }, revision),
+        { id: photo.id, revision: initial.revision },
+      )
+      const edits = await history()
+      expect(edits.settings).toMatchObject({ processing: 'hdr-v1', exposureEv: 0.25 })
+      const preferences = () =>
+        page.evaluate(async () => (await window.irodori.getResourceSettings()).settings)
+      const limits = await preferences()
+      expect(limits).toMatchObject({ ramMiB: null, vramMiB: null })
+      const receipts = info.outputPath('display-frames.jsonl')
+      let generation = -1
+      let source: string | undefined
+
+      // Only observe. The operator owns placement, physical mode switches and SDR restoration.
+      for (const [instruction, output, hdrSignal] of [
+        ['Start on the HDR-capable monitor with HDR off', 'hdr', false],
+        ['Enable HDR on that monitor', 'hdr', true],
+        ['Move this window to the SDR monitor; leave HDR on', 'sdr', true],
+        ['Move this window back to the HDR monitor', 'hdr', true],
+        ['Disable HDR and confirm the original desktop is restored', 'hdr', false],
+      ] as const) {
+        const label = output === 'hdr' ? hdr : sdr
+        const mode = output === 'hdr' && hdrSignal ? 'hdr' : 'sdr'
+        await test.step(instruction, async () => {
+          await win.evaluate(
+            (w, message) => w.setTitle(`Irodori display test: ${message}`),
+            instruction,
+          )
+          let accepted: Awaited<ReturnType<typeof observeFrame>> | undefined
+          await expect(async () => {
+            const placement = await win.evaluate((w) => ({
+              maximized: w.isMaximized(),
+              visible: w.isVisible() && !w.isMinimized(),
+              width: w.getContentSize()[0],
+            }))
+            expect(placement).toEqual({ maximized: true, visible: true, width: widths[output] })
+            const frame = await observeFrame(page, hdr!)
+            expect(frame).toMatchObject({
+              screen: label,
+              monitor: label,
+              mode,
+              requested: 'auto',
+              visible: true,
+              presentation: {
+                photoId: photo.id,
+                revision: edits.revision,
+                targetGeneration: frame.generation,
+                stage: 'presented',
+                backend: 'webgpu-hdr',
+                mode,
+              },
+              canvasGeneration: String(frame.generation),
+              settingsRevision: String(edits.revision),
+              format: 'rgba16float',
+              tone: mode === 'hdr' ? 'extended' : 'standard',
+            })
+            expect(frame.generation).toBeGreaterThan(generation)
+            expect(frame.stops).toBe(frame.screenStops)
+            if (mode === 'hdr') expect(frame.stops).toBeGreaterThan(0)
+            else expect(frame.stops).toBe(0)
+            if (hdrSignal) expect(frame.hdrOutputStops).toBeGreaterThan(0)
+            else expect(frame.hdrOutputStops).toBe(0)
+            expect(frame.source).toBeTruthy()
+            if (source) expect(frame.source).toBe(source)
+            accepted = frame
+          }).toPass({ timeout: 45_000, intervals: [250, 500] })
+          if (!accepted) throw new Error(`Missing presented frame: ${instruction}`)
+          generation = accepted.generation
+          source = accepted.source
+          expect(await history()).toEqual(edits)
+          expect(await preferences()).toEqual(limits)
+          await appendFile(
+            receipts,
+            JSON.stringify({ instruction, windowWidth: widths[output], ...accepted }) + '\n',
+          )
+        })
+      }
+      expect((await readFile(original)).equals(bytes)).toBe(true)
+      await info.attach('display-frames', { path: receipts, contentType: 'application/x-ndjson' })
+    } finally {
+      try {
+        if (session) {
+          try {
+            await session.app.close()
+          } finally {
+            if (session.child.exitCode === null && session.child.signalCode === null)
+              session.child.kill('SIGKILL')
+            await assertTestWindowPolicy(session.evidenceFile)
+          }
+        }
+      } finally {
+        await rm(profile, { recursive: true, force: true })
+      }
+    }
+  },
+)

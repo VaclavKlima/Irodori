@@ -262,6 +262,60 @@ not on finding HDR hardware or moving the window. Verify the corrected
 candidate with a real generation-matched SDR → HDR → SDR presentation;
 do not select whichever monitor reports the most headroom.
 
+#### Wayland current-output fix
+
+[#173](https://github.com/VaclavKlima/Irodori/issues/173) reuses the guarded
+native screen refresh on **Electron 44.12.1**, in addition to the prior
+44.3.0 pin. On 44.12.1, [same-owner `SetEmbedder`](https://github.com/electron/electron/blob/v44.12.1/shell/browser/api/electron_api_web_contents.cc#L4551-L4565)
+refreshes the mapped view's [Chromium ScreenInfos](https://github.com/chromium/chromium/blob/152.0.7977.169/content/browser/renderer_host/render_widget_host_view_aura.cc#L1060-L1065).
+[Wayland's display lookup](https://github.com/chromium/chromium/blob/152.0.7977.169/ui/ozone/platform/wayland/host/wayland_screen.cc#L334-L359)
+uses the native window's entered output. The renderer still consumes
+`currentScreen` and its actual reported headroom. There is no monitor ranking,
+headroom override, renderer reload or new IPC. The existing idle, pointer,
+keyboard, open-picker and focus guards still apply.
+
+**Isolated two-output check (not physical HDR):** a private headless Mutter
+51.1 session mapped the real Editor to 1920 × 1080 and 2560 × 1440 virtual
+outputs. Before the fix, moving right and back left the renderer on the
+previous output both times; independently observed Wayland surface-enter
+events and maximized content sizes identified the actual output. Refreshing
+the mapped view corrected each mismatch. With the fix installed the display
+target followed **1920 → 2560 → 1920** automatically, without forcing a
+refresh from the test. Both outputs had the same label. This exercises
+output selection, not HDR brightness or physical scanout. In the packaged
+Editor the same copied Sony RAW at +0.25 EV kept its source, edit revision
+and resource settings: the display target, presentation receipt and
+`rgba16float` canvas agreed on generations **2 → 3 → 4** in SDR.
+
+With a pointer and keyboard on that private seat,
+`wayland-display` + `professional-dropdown-native --foreground` passed
+**1,152 checks, 0 failed or skipped in 99.76 s**. The focused
+`hdr-editor-ui` native case also passed (1 test, 22.2 s including startup);
+it checks focus, terminal and field input, held pan, and screen metadata
+after a renderer reload. This is not a pass of the entire `hdr-editor-ui`
+file or a physical HDR check.
+
+**Attended packaged check:** build the candidate, agree on a foreground
+session with the owner, and start with both displays in SDR. Use the actual
+labels reported by ScreenDetails. On this workstation:
+
+```sh
+IRODORI_PACKAGED_EXECUTABLE="$PWD/dist/Irodori-linux-x64/irodori" \
+IRODORI_TEST_HDR_MONITOR='Microstep 34"' IRODORI_TEST_SDR_MONITOR='LG Electronics 22"' \
+  npm run verify -- --target desktop-wayland-hdr --foreground
+```
+
+Follow the test window title: start maximized on the MSI, enable its HDR,
+move to the LG **while the MSI still reports HDR**, move back, then disable
+HDR. The test only observes display settings; restore the original desktop
+even if interrupted. This layout needs two uniquely named displays with
+distinct maximized logical widths so compositor placement is a separate
+test witness. Each stage requires a fresh generation-matched GPU frame of
+the same copied RAW and edit, the expected float-canvas tone mapping and
+unchanged history and resource preferences. Record actual connector modes
+and restoration separately. Neither virtual monitors nor simulated
+capability events complete this physical check.
+
 ## Electron 44.12.1 on Bazzite — December 6, 2026
 
 **Candidate only; physical SDR → HDR → SDR is still unverified.** [PR #167](https://github.com/VaclavKlima/Irodori/pull/167)

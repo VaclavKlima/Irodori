@@ -1,7 +1,36 @@
 import { expect, test } from '@playwright/test'
 import { EventEmitter } from 'node:events'
 import type { BrowserWindow, Input, MouseInputEvent } from 'electron'
-import { refreshWaylandDisplay, WaylandDisplayRefresh } from '../src/main/wayland-display'
+import {
+  needsWaylandDisplayRefresh,
+  refreshWaylandDisplay,
+  WaylandDisplayRefresh,
+} from '../src/main/wayland-display'
+
+test('only the two reproduced Wayland runtimes refresh native screen information', () => {
+  const candidate = {
+    platform: 'linux',
+    electron: '44.12.1',
+    waylandDisplay: 'wayland-0',
+    ozonePlatform: 'wayland',
+    sessionType: 'wayland',
+  }
+  expect(needsWaylandDisplayRefresh(candidate)).toBe(true)
+  expect(needsWaylandDisplayRefresh({ ...candidate, electron: '44.3.0' })).toBe(true)
+  expect(needsWaylandDisplayRefresh({ ...candidate, ozonePlatform: 'auto' })).toBe(true)
+  for (const change of [
+    { electron: '44.12.0' },
+    { electron: '44.12.2' },
+    { platform: 'darwin' },
+    { platform: 'win32' },
+    { waylandDisplay: undefined },
+    { ozonePlatform: 'x11' }, // XWayland can inherit a live Wayland socket.
+    { ozonePlatform: 'auto', sessionType: 'x11' },
+    { ozonePlatform: '', sessionType: undefined },
+    { ozonePlatform: 'headless' },
+  ])
+    expect(needsWaylandDisplayRefresh({ ...candidate, ...change })).toBe(false)
+})
 
 interface DisplayState {
   windowFocused: boolean
