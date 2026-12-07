@@ -4,7 +4,7 @@ import { neutralAdjustments } from '../../../shared/adjustments'
 import type { ManagedImageBytes, ResourcePolicySnapshot } from '../../../shared/resource-policy'
 import { HDR_BITMAP_RESERVATION, hdrPresentationMemory, type HdrMemoryLimits } from './hdr-memory'
 import { HDR_CACHE_MAX_TILES } from './hdr-render-cache'
-import { rasterOverlayBytes } from './prepared-raster-overlay'
+import { rasterOverlayBytes } from '../../../shared/raster-preview-resources'
 import type { Size } from './geometry'
 
 /** Half-open physical-pixel clips never composite translucent A over B. */

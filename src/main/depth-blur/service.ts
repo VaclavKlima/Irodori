@@ -200,6 +200,7 @@ export class DepthBlurService {
           retouch: undefined,
           retouchAdmission: undefined,
           crop: undefined,
+          upscaling: undefined,
           noiseReduction: undefined,
           detailSharpening: undefined,
           workingOnly: false,

@@ -362,40 +362,43 @@ test('removal waits for crop-worker retirement before releasing the protected so
   }
 })
 
-test('a same-photo foreground preview preserves an in-flight authoritative mask geometry read', async () => {
-  const f = await cropPreviewFixture(),
-    entered = gate(),
-    ready = gate()
-  let sourceSignal: AbortSignal | undefined
-  try {
-    f.beforeSource(async (signal) => {
-      sourceSignal = signal
-      entered.resolve()
-      await ready.promise
-      signal.throwIfAborted()
-    })
-    const context = f.previews.getMaskContext(f.id, 0)
-    void context.catch(() => {})
-    await entered.promise
-    const foreground = f.previews.requestEditing(f.id, randomUUID())
-    void foreground.catch(() => {})
-    expect(sourceSignal?.aborted).toBe(false)
-    ready.resolve()
-    const [resolved, preview] = await Promise.all([context, foreground]),
-      crop = cropGeometry(f.native, f.options.crop ?? identityCrop)
-    expect(resolved.photoId).toBe(f.id)
-    expect(resolved.revision).toBe(0)
-    expect({ width: resolved.width, height: resolved.height }).toEqual({
-      width: crop.width,
-      height: crop.height,
-    })
-    expect(preview?.photoId).toBe(f.id)
-    expect(preview?.settingsRevision).toBe(0)
-  } finally {
-    ready.resolve()
-    await f.close()
-  }
-})
+for (const reader of ['crop', 'mask'] as const)
+  test(`a same-photo foreground preview preserves an in-flight authoritative ${reader} geometry read`, async () => {
+    const f = await cropPreviewFixture(),
+      entered = gate(),
+      ready = gate()
+    let sourceSignal: AbortSignal | undefined
+    try {
+      f.beforeSource(async (signal) => {
+        sourceSignal = signal
+        entered.resolve()
+        await ready.promise
+        signal.throwIfAborted()
+      })
+      const context =
+        reader === 'crop' ? f.previews.getCropContext(f.id, 0) : f.previews.getMaskContext(f.id, 0)
+      void context.catch(() => {})
+      await entered.promise
+      const foreground = f.previews.requestEditing(f.id, randomUUID())
+      void foreground.catch(() => {})
+      expect(sourceSignal?.aborted).toBe(false)
+      ready.resolve()
+      const [resolved, preview] = await Promise.all([context, foreground]),
+        crop = cropGeometry(f.native, f.options.crop ?? identityCrop)
+      expect(resolved.photoId).toBe(f.id)
+      expect(resolved.revision).toBe(0)
+      const size = 'geometry' in resolved && 'source' in resolved ? resolved.geometry : resolved
+      expect({ width: size.width, height: size.height }).toEqual({
+        width: crop.width,
+        height: crop.height,
+      })
+      expect(preview?.photoId).toBe(f.id)
+      expect(preview?.settingsRevision).toBe(0)
+    } finally {
+      ready.resolve()
+      await f.close()
+    }
+  })
 
 for (const interruption of ['settings', 'removal'] as const)
   test(`mask geometry still cancels when ${interruption} invalidates its source`, async () => {

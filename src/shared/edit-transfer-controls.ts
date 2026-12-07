@@ -6,6 +6,7 @@ export const editTransferGroups = [
   { id: 'grading', label: 'Color grading', default: true },
   { id: 'noise', label: 'Noise reduction', default: true },
   { id: 'sharpening', label: 'Detail sharpening', default: true },
+  { id: 'upscaling', label: 'Upscaling', default: false },
   { id: 'crop', label: 'Crop and straighten', default: false },
   { id: 'white-balance', label: 'White balance', default: false },
   { id: 'lens', label: 'Lens corrections', default: false },

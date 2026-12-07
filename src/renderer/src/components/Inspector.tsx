@@ -1,4 +1,5 @@
-import { Aperture } from 'lucide-react'
+import { Aperture, Scaling } from 'lucide-react'
+import { Upscaling } from './Upscaling'
 import { DepthBlur } from './DepthBlur'
 import type { DepthController } from '../hooks/useDepthBlur'
 import type { ObjectSelectionController } from '../hooks/useObjectSelection'
@@ -197,6 +198,7 @@ export function Inspector({
             { id: 'blur', label: 'Blur', icon: Aperture },
             { id: 'detail', label: 'Detail', icon: ScanLine },
             { id: 'geometry', label: 'Geometry', icon: Crop },
+            { id: 'upscaling', label: 'Upscaling', icon: Scaling },
             { id: 'presets', label: 'Presets', icon: PanelsTopLeft },
             { id: 'versions', label: 'Versions', icon: History },
             { id: 'info', label: 'Info', icon: Info },
@@ -369,6 +371,14 @@ export function Inspector({
                 suspended={suspended}
               />
             )}
+          </TabPanel>
+          <TabPanel id="upscaling" active={group === 'upscaling'}>
+            <Upscaling
+              key={`${edits.state?.photoId}-${edits.state?.revision}`}
+              active={group === 'upscaling'}
+              edits={edits}
+              disabled={suspended || crop.active || crop.pending || !edits.confirmed}
+            />
           </TabPanel>
           <TabPanel id="presets" active={group === 'presets'}>
             <Presets

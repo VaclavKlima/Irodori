@@ -182,12 +182,12 @@ export function CropControls({
             </button>
             <button
               type="button"
-              disabled={disabled || !!crop.error}
+              disabled={disabled || (!!crop.error && !crop.retryable)}
               onClick={() => void crop.apply()}
             >
-              Apply crop
+              {crop.retryable ? 'Retry crop' : 'Apply crop'}
             </button>
-            <button type="button" disabled={crop.applying} onClick={crop.cancel}>
+            <button type="button" onClick={crop.applying ? crop.cancelPreparation : crop.cancel}>
               Cancel crop
             </button>
           </div>

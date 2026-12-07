@@ -1,9 +1,11 @@
-import { createHash } from 'node:crypto'
-import { open, readFile, stat } from 'node:fs/promises'
+import { detailProofMemoryPlan } from '../../shared/detail-resources'
+import { isUpscaled, workingGeometry } from '../../shared/upscaling'
+import { prepareUpscaledAsset } from './upscaled-asset'
+import { cropWorkingSource } from './cropped-asset'
 import { join } from 'node:path'
 import { CROP_GEOMETRY_VERSION, cropGeometry, type CropSettings } from '../../shared/crop'
 import { CROP_FILTER_VERSION } from '../../shared/crop-filter'
-import { cropFrameMemoryPlan, type CropAdmission } from '../../shared/crop-resources'
+import type { CropAdmission } from '../../shared/crop-resources'
 import { hdrSourceVersion } from '../../shared/hdr'
 import { neutralAdjustments } from '../../shared/adjustments'
 import { frameByteLength } from '../../shared/preview-frame'
@@ -11,11 +13,7 @@ import type { ProcessingOptions } from '../../shared/lens'
 import { appliedCorrections } from '../../shared/lens'
 import type { FullPreviewResult } from '../preview-types'
 import type { WorkingAsset } from '../working-assets'
-import { prepareCropWorkingAsset } from './crop-preparation'
-import { cropFrameReader } from './crop-frame'
 import type { CropBackend } from './crop-bands'
-import { writeHdrStrip } from './write-hdr-strip'
-import { croppedMaskGeometry, identityMaskGeometry } from '../../shared/mask-geometry'
 
 export interface CropPreviewJob extends CropAdmission {
   readonly asset: WorkingAsset
@@ -35,7 +33,8 @@ export async function prepareCropPreview(
   signal.throwIfAborted()
   const frozen = structuredClone(job),
     { asset } = frozen,
-    geometry = cropGeometry(asset, frozen.settings)
+    enlarged = isUpscaled(frozen.options.upscaling),
+    geometry = workingGeometry(cropGeometry(asset, frozen.settings), frozen.options.upscaling)
   if (
     asset.byteLength !== frameByteLength(asset.width, asset.height) * 4 ||
     asset.byteLength > 512 * 1024 ** 2 ||
@@ -59,99 +58,26 @@ export async function prepareCropPreview(
         vramBytes: frozen.reservation.vramBytes,
       },
     }
-  let working: WorkingAsset
-  let backend: 'cpu' | 'gpu', fallback: string | undefined, adapter: string | undefined
-  if (asset.hdr) {
-    const result = await prepareCropWorkingAsset(
-      asset.path,
-      {
-        ...admission,
-        asset: asset.hdr,
-        settings: frozen.settings,
-        backend: frozen.backend,
-      },
-      outputPath,
-      signal,
-    )
-    working = {
-      path: result.path,
-      maskGeometry: result.asset.maskGeometry,
-      width: result.asset.width,
-      height: result.asset.height,
-      byteLength: result.asset.byteLength,
-      sha256: result.asset.sha256,
-      transform: asset.transform,
-      hdr: result.asset,
-    }
-    backend = result.backend === 'gpu' || result.backend === 'mixed' ? 'gpu' : 'cpu'
-    fallback = result.fallback
-    adapter = result.adapter
-  } else {
-    const memory = cropFrameMemoryPlan(geometry, admission)
-    if (!memory.cpuAccepted)
-      throw new Error('Crop preparation exceeds the frozen managed image budgets.')
-    if (
-      asset.byteLength !== frameByteLength(asset.width, asset.height) * 4 ||
-      asset.byteLength > 512 * 1024 ** 2 ||
-      (await stat(asset.path)).size !== asset.byteLength
-    )
-      throw new Error('Invalid crop working source.')
-    const bytes = await readFile(asset.path)
-    signal.throwIfAborted()
-    if (
-      bytes.byteLength !== asset.byteLength ||
-      createHash('sha256').update(bytes).digest('hex') !== asset.sha256
-    )
-      throw new Error('Damaged crop working source.')
-    const frame = {
-        data: new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4),
-        width: asset.width,
-        height: asset.height,
-        transform: asset.transform,
-      },
-      prepared = cropFrameReader(
-        frame,
-        {
-          settings: frozen.settings,
-          admission,
-          backend: frozen.backend,
-        },
+  if (
+    enlarged &&
+    !frozen.workingOnly &&
+    !detailProofMemoryPlan(geometry, frozen, {
+      hdr: !!asset.hdr,
+      authoredHdr: !!asset.hdr?.source.display,
+      preferGpu: true,
+    }).accepted
+  )
+    throw new Error('Working image preview exceeds the managed memory budgets.')
+  const { working, backend, fallback, adapter } = enlarged
+    ? await prepareUpscaledAsset(
+        outputPath,
+        asset,
+        frozen.settings,
+        frozen.options,
+        admission,
         signal,
-      ),
-      file = await open(outputPath, 'wx'),
-      digest = createHash('sha256')
-    try {
-      let top = 0
-      for await (const strip of prepared.strips) {
-        const pixels = new Uint8Array(strip.buffer, strip.byteOffset, strip.byteLength)
-        await writeHdrStrip(file, pixels, top * geometry.width * 16, signal)
-        digest.update(pixels)
-        top += strip.length / (geometry.width * 4)
-      }
-      if (top !== geometry.height) throw new Error('Incomplete cropped preview source.')
-    } finally {
-      await file.close()
-      await prepared.strips.return(undefined)
-    }
-    working = {
-      path: outputPath,
-      maskGeometry: croppedMaskGeometry(
-        asset.maskGeometry ?? identityMaskGeometry(asset.width, asset.height),
-        geometry,
-      ),
-      width: geometry.width,
-      height: geometry.height,
-      byteLength: geometry.width * geometry.height * 16,
-      sha256: digest.digest('hex'),
-      transform: asset.transform,
-    }
-    backend =
-      prepared.diagnostics.backend === 'gpu' || prepared.diagnostics.backend === 'mixed'
-        ? 'gpu'
-        : 'cpu'
-    fallback = prepared.diagnostics.fallback
-    adapter = prepared.diagnostics.adapter
-  }
+      )
+    : await cropWorkingSource(asset, frozen.settings, outputPath, admission, frozen.backend, signal)
   signal.throwIfAborted()
   const linear = {
     maskGeometry: working.maskGeometry,
@@ -183,6 +109,9 @@ export async function prepareCropPreview(
   const result = await render({
     ...frozen.options,
     crop: undefined,
+    upscaling: undefined,
+    detailSharpening: undefined,
+    noiseReduction: undefined,
     firstSurface: undefined,
     workingOnly: false,
     prepareLinear: false,

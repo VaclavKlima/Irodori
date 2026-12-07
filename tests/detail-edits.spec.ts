@@ -68,7 +68,7 @@ test('spatial patches reject malformed values and cannot enter a downstream poin
   expect(detailCapabilities.detailSharpening.parameters.radius).toMatchObject({
     min: 0.5,
     max: 3,
-    unit: 'source-pixels',
+    unit: 'working-pixels',
   })
 })
 
@@ -85,6 +85,7 @@ test('current settings require complete spatial groups while catalog 20 permits 
     expect(supportsEditingSettings({ ...current, ...change })).toBe(false)
   const legacy: Record<string, unknown> = { ...current, version: 10 }
   expect(supportsEditingSettings(legacy, 20)).toBe(false)
+  delete legacy.upscaling
   delete legacy.noiseReduction
   delete legacy.detailSharpening
   delete legacy.curves

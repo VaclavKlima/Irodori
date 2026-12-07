@@ -29,7 +29,12 @@ import { drawPixelGrid, pixelGridGlsl } from './pixel-grid'
 import { imageStatistics, type ImageStatistics } from '../../../shared/statistics'
 import { reduceHdrMask } from '../../../shared/hdr-statistics'
 import { pointOnlyMaskAdjustments } from '../../../shared/masked-texture'
-import { PreparedRasterOverlay, rasterOverlayBytes } from './prepared-raster-overlay'
+import { PreparedRasterOverlay } from './prepared-raster-overlay'
+import {
+  rasterOverlayBytes,
+  RASTER_FLOAT_MIP_BYTES_PER_PIXEL,
+  requireRasterPreviewBudget,
+} from '../../../shared/raster-preview-resources'
 type ClippingMask = ReturnType<typeof reduceHdrMask>
 type ComparisonMode = 'after' | 'before' | 'split'
 
@@ -459,25 +464,26 @@ export class PreviewPresenter {
   }
   private checkSize(width: number, height: number, bytes: number) {
     const gl = this.gl!
-    if (
-      width > gl.getParameter(gl.MAX_TEXTURE_SIZE) ||
-      height > gl.getParameter(gl.MAX_TEXTURE_SIZE) ||
+    const edge = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number
+    if (width > edge || height > edge)
+      throw new Error(
+        `The ${width} × ${height} preview exceeds this GPU's ${edge}-pixel texture limit.`,
+      )
+    const required =
       Math.max(
         width * height * bytes,
         this.uploadedSourceGpuBytes +
           Math.ceil(((this.beforeSource?.data.byteLength ?? 0) * 4) / 3),
       ) +
-        this.canvas.width * this.canvas.height * 8 +
-        this.creativeBytes +
-        this.localMaskBytes +
-        this.localMaskBaseReservation.vramBytes +
-        this.histogramBytes +
-        this.clippingReservation.vramBytes +
-        this.preparedGpuBytes +
-        this.retiringBeforeBytes >
-        512 * 1024 ** 2
-    )
-      throw new Error('Preview exceeds GPU allocation budget.')
+      this.canvas.width * this.canvas.height * 8 +
+      this.creativeBytes +
+      this.localMaskBytes +
+      this.localMaskBaseReservation.vramBytes +
+      this.histogramBytes +
+      this.clippingReservation.vramBytes +
+      this.preparedGpuBytes +
+      this.retiringBeforeBytes
+    requireRasterPreviewBudget({ width, height }, required, !!this.working?.preparedMasks)
   }
   setWorking(frame: WorkingFrame) {
     if (!this.gl) throw new Error('Floating-point GPU raster presentation is unavailable.')
@@ -511,7 +517,7 @@ export class PreviewPresenter {
   private uploadWorking(frame: WorkingFrame) {
     const gl = this.gl
     if (gl) {
-      this.checkSize(frame.width, frame.height, (16 * 4) / 3)
+      this.checkSize(frame.width, frame.height, RASTER_FLOAT_MIP_BYTES_PER_PIXEL)
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, this.texture!)
       gl.texImage2D(

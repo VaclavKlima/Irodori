@@ -140,6 +140,7 @@ export async function renderExport(
   const { rgb, half, geometry, contentHeadroom } = rendition
   const diagnostics: ExportDiagnostics = {
     memory: admission ? { render: rendition.diagnostics.memory } : undefined,
+    workingGrid: rendition.diagnostics.workingGrid,
     crop: rendition.diagnostics.crop,
     resize: rendition.diagnostics.resize,
     detail: rendition.diagnostics.detail,

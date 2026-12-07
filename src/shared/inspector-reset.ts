@@ -1,3 +1,4 @@
+import { nativeUpscaling } from './upscaling'
 import type { EditPatch, EditState } from './edits'
 import type { InspectorGroup } from './workspace'
 import { neutralColorMixer } from './color-mixer'
@@ -34,6 +35,8 @@ export function inspectorReset(
       }
     case 'detail':
       return { noiseReduction: neutralNoiseReduction, detailSharpening: neutralDetailSharpening }
+    case 'upscaling':
+      return { upscaling: nativeUpscaling }
     case 'geometry':
       return {
         crop: identityCrop,

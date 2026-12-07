@@ -94,6 +94,14 @@ export interface ExportDiagnostics {
     } & import('../processing/detail-bands').DetailBandDiagnostics)[]
     memory: import('../../shared/resource-policy').ManagedImageBytes
   }
+  workingGrid?: {
+    method: 'lanczos3'
+    scale: number
+    input: { width: number; height: number }
+    output: { width: number; height: number }
+    sha256: string
+    reused: boolean
+  }
   resize?: {
     policy: ExportResizePolicy
     input: { width: number; height: number }
@@ -129,6 +137,12 @@ export interface ExportRenderResult {
   diagnostics?: ExportDiagnostics
 }
 export interface ExportRenderJob {
+  /** Produced from frozen settings by ExportProcess before the rendition worker starts. */
+  workingGrid?: {
+    diagnostics: NonNullable<ExportDiagnostics['workingGrid']>
+    source: import('../working-assets').WorkingGridSource
+    primary?: import('../working-assets').WorkingAsset
+  }
   retouchPolicy?: string
   texturePolicy?: ExportTexturePolicy
   primaryPreparedMaskStack?: import('../processing/prepared-mask-stack').PreparedMaskStackRequest

@@ -23,7 +23,14 @@ import { validateDetailTransform } from './processing/detail-identity'
 
 export type WorkingAsset = NonNullable<ProcessingOptions['workingAsset']>
 export type WorkingAssetRendition = 'working' | 'primary'
+export interface WorkingGridSource {
+  width: number
+  height: number
+  maskGeometry?: import('../shared/mask-geometry').MaskGeometry
+}
 export interface WorkingAssetLease {
+  /** Native pre-crop geometry of an already prepared working grid. */
+  gridSource?: WorkingGridSource
   identity: string
   asset: WorkingAsset
   backend?: 'cpu' | 'gpu'
@@ -172,6 +179,36 @@ export async function validateWorkingAsset(
       stripBytes !== 0
     )
       throw new Error(`Damaged ${hdr ? 'HDR' : 'raster'} working asset.`)
+  } finally {
+    await file.close()
+  }
+}
+
+/** A prepared crop stays on disk; no second full raster frame is retained for consumption. */
+export async function* readWorkingStrips(asset: WorkingAsset, signal: AbortSignal) {
+  await validateWorkingAsset(asset, signal)
+  const file = await open(asset.path, 'r'),
+    hash = createHash('sha256')
+  try {
+    for (let y = 0; y < asset.height; y += 64) {
+      const bytes = Buffer.alloc(asset.width * Math.min(64, asset.height - y) * 16)
+      let offset = 0
+      while (offset < bytes.byteLength) {
+        signal.throwIfAborted()
+        const read = await file.read(
+          bytes,
+          offset,
+          bytes.byteLength - offset,
+          y * asset.width * 16 + offset,
+        )
+        if (!read.bytesRead) throw new Error('Incomplete working image strip.')
+        offset += read.bytesRead
+      }
+      hash.update(bytes)
+      yield new Float32Array(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength / 4)
+    }
+    if (hash.digest('hex') !== asset.sha256)
+      throw new Error('Working image changed during consumption.')
   } finally {
     await file.close()
   }

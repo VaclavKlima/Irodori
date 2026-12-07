@@ -1,5 +1,5 @@
 import type { FullPreview, LinearAsset } from './contracts'
-import { validateExportOptions, type ExportOptions } from './export'
+import { validateCurrentExportOptions, type ExportOptions } from './export'
 import { SDR_TARGET, type DisplayTarget } from './hdr'
 import { linearHeadroom, type PreviewPreference } from './hdr-display'
 import { outputSharpeningMode, type OutputSharpeningMode } from './output-sharpening'
@@ -94,7 +94,7 @@ export function validateOutputProofRequest(value: unknown): OutputProofRequest {
     throw new Error('Invalid output preview request.')
   return {
     ...request,
-    options: validateExportOptions(request.options),
+    options: validateCurrentExportOptions(request.options),
     ...(request.inspection !== undefined
       ? { inspection: validateInspectionOptions(request.inspection) }
       : {}),

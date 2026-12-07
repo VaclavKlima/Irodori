@@ -1,3 +1,4 @@
+import { isUpscaled } from '../../../shared/upscaling'
 import { DepthBlurPreview } from './DepthBlurPreview'
 import type { DepthController } from '../hooks/useDepthBlur'
 import { ChevronLeft, ChevronRight, FileImage, Layers, Scan } from 'lucide-react'
@@ -487,7 +488,9 @@ function CurrentPhotoPreview({
       suspended ||
       gesturing ||
       cropping ||
-      (confirmedEdits && spatialControlsActive(confirmedEdits.settings))
+      (confirmedEdits &&
+        (isUpscaled(confirmedEdits.settings.upscaling) ||
+          spatialControlsActive(confirmedEdits.settings)))
     )
       return undefined
     // An optional display surface requires confirmed edits; original-source preparation does not.
@@ -1624,7 +1627,8 @@ function CurrentPhotoPreview({
   ])
 
   useEffect(() => {
-    // Publish newly uploaded raster pixels when their layout and working source are ready.
+    // Publish ready raster pixels when their source or comparison mode changes.
+    // A cached Before on the same working grid needs no upload to trigger a draw.
     // Owner creation resumes after the previous GPU owner drains.
     // Gesture views remain coalesced through the shared animation-frame callback.
     if (
@@ -1641,6 +1645,7 @@ function CurrentPhotoPreview({
     suspended,
     renderedFrame,
     pixels,
+    mode,
     working,
     beforeWorking,
     comparisonReady,

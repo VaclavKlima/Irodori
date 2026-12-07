@@ -151,7 +151,10 @@ Console arrangement and date/month/year browser.
   Sharpening disclosures; unavailable Output sharpening with Planned tool text.
 - **Geometry:** title/reset, Crop and straighten and Lens corrections disclosures.
   Show real persisted framing values before starting a crop; enable the draft
-  controls in the existing Start/Apply/Cancel session. Resizing stays in Export.
+  controls in the existing Start/Apply/Cancel session.
+- **Upscaling:** follows Geometry. Show current and proposed working dimensions
+  with linked scale, width and height fields. Apply and Reset to 1× use photo
+  history; Export can reduce the committed working size. See [Editor Upscaling](features/upscaling.md).
 - **Presets:** compact 44px rows with a 16px scenario icon, name and included
   groups; neutral fill and Sunflower selection/focus outline. The nine named
   marker colors stay on icons. New/Update and Edit details show a 24px preview,

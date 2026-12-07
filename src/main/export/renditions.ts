@@ -1,3 +1,5 @@
+import { readWorkingStrips } from '../working-assets'
+import { isUpscaled } from '../../shared/upscaling'
 import { composeDepth } from '../depth-blur/gpu'
 import { open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -53,11 +55,7 @@ import { exportResizePolicy, validateExportResizePolicy } from './resize-policy'
 import { outputSharpeningMemoryPlan, sharpenOutputRenditions } from './output-sharpening'
 import { validateExportOutputSharpeningPolicy } from './output-sharpening-policy'
 import { validateExportTexturePolicy } from './texture-policy'
-import {
-  prepareExportTextureInputs,
-  rasterTextureParentStrips,
-  type ExportTextureInputs,
-} from './texture'
+import { prepareExportTextureInputs, type ExportTextureInputs } from './texture'
 import type {
   ExportCropDiagnostics,
   ExportDetailDiagnostics,
@@ -104,6 +102,8 @@ export async function exportRenditions(
   validateExportDetailPolicy(job)
   validateExportResizePolicy(job)
   validateExportOutputSharpeningPolicy(job)
+  if (isUpscaled(job.source.processing.upscaling) && !job.workingGrid)
+    throw new Error('The committed working grid was not prepared.')
   const started = performance.now()
   const mode = process.env.IRODORI_EXPORT_BACKEND ?? 'auto'
   if (!['auto', 'gpu'].includes(mode)) throw new Error('Invalid export renderer backend.')
@@ -113,8 +113,10 @@ export async function exportRenditions(
     a = { ...(job.source.processing.adjustments ?? neutralAdjustments) },
     repairs = job.source.processing.retouch,
     textureActive = hasMaskedTexture(a),
-    detailControls = resolveDetailSettings(job.source.processing),
-    cropSettings = structuredClone(job.source.processing.crop ?? identityCrop),
+    detailControls = resolveDetailSettings(job.workingGrid ? {} : job.source.processing),
+    cropSettings = structuredClone(
+      job.workingGrid ? identityCrop : (job.source.processing.crop ?? identityCrop),
+    ),
     cropAdmission = job.cropAdmission ? structuredClone(job.cropAdmission) : undefined,
     admission =
       job.outputSharpeningAdmission ??
@@ -150,8 +152,9 @@ export async function exportRenditions(
     throw new Error('Only authored HDR consumes an independently prepared SDR primary.')
   const needsPrimary = !job.source.hdr || Boolean(uncroppedAsset?.source.display),
     primaryLease = job.source.hdr ? job.primaryWorkingAsset : job.workingAsset,
-    cachedPrimary =
-      needsPrimary && primaryLease && matchesExportWorkingAsset(job.source, primaryLease, true)
+    cachedPrimary = job.workingGrid?.primary
+      ? { asset: job.workingGrid.primary, detailSource: undefined }
+      : needsPrimary && primaryLease && matchesExportWorkingAsset(job.source, primaryLease, true)
         ? primaryLease
         : undefined
   const readInput = async () => {
@@ -196,12 +199,14 @@ export async function exportRenditions(
     sourceHeight = uncroppedAsset?.height ?? cachedPrimary?.asset.height ?? input!.info.height,
     crop = cropGeometry({ width: sourceWidth, height: sourceHeight }, cropSettings),
     { width, height } = crop
-  a.maskGeometry = croppedMaskGeometry(
-    uncroppedAsset?.maskGeometry ??
-      cachedPrimary?.asset.maskGeometry ??
-      identityMaskGeometry(sourceWidth, sourceHeight),
-    crop,
-  )
+  a.maskGeometry = job.workingGrid
+    ? (uncroppedAsset?.maskGeometry ?? cachedPrimary?.asset.maskGeometry)
+    : croppedMaskGeometry(
+        uncroppedAsset?.maskGeometry ??
+          cachedPrimary?.asset.maskGeometry ??
+          identityMaskGeometry(sourceWidth, sourceHeight),
+        crop,
+      )
   const maskBytes = hasLocalMasks(a) ? localMaskAllocationBytes(a, { width, height }) : 0
   if (frameByteLength(sourceWidth, sourceHeight) * 4 > 512 * 1024 ** 2)
     throw new Error('This photo exceeds the floating-point export memory limit.')
@@ -575,10 +580,7 @@ export async function exportRenditions(
           transform: srgbTransform,
           diagnostics: textureInputs.primaryCrop!,
           memory: textureInputs.primaryCrop?.memory,
-          strips: rasterTextureParentStrips(
-            textureInputs.rasterParent,
-            new AbortController().signal,
-          ),
+          strips: readWorkingStrips(textureInputs.rasterParent, new AbortController().signal),
         }
       : base
         ? cropFrameReader(
@@ -920,7 +922,7 @@ export async function exportRenditions(
   return {
     rgb,
     half,
-    sourceGeometry: {
+    sourceGeometry: job.workingGrid?.source ?? {
       width: sourceWidth,
       height: sourceHeight,
       maskGeometry: uncroppedAsset?.maskGeometry ?? cachedPrimary?.asset.maskGeometry,
@@ -929,6 +931,7 @@ export async function exportRenditions(
     contentHeadroom,
     earlyPrimary,
     diagnostics: {
+      workingGrid: job.workingGrid?.diagnostics,
       crop: cropDiagnostics,
       detail: detailDiagnostics,
       preparedMaskStack: preparedReader?.identity,

@@ -10,6 +10,7 @@ export const presetGroupKeys = {
   grading: ['colorGrading'],
   noise: ['noiseReduction'],
   sharpening: ['detailSharpening'],
+  upscaling: ['upscaling'],
   crop: ['crop'],
   'white-balance': ['whiteBalance'],
   lens: ['lens'],

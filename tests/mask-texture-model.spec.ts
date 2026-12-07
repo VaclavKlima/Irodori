@@ -143,13 +143,14 @@ test('Texture duplicates independently, resolves with root state and resets with
 })
 
 test('settings-19 migration fills Texture in every snapshot without changing history branches, revisions or timestamps', () => {
-  expect(SETTINGS_VERSION).toBe(20)
-  expect(CATALOG_VERSION).toBe(32)
+  expect(SETTINGS_VERSION).toBe(21)
+  expect(CATALOG_VERSION).toBe(33)
   const f = made(),
     settings = structuredClone(initialSettings())
   settings.maskStack = f.stack
   const legacySettings = JSON.parse(JSON.stringify(settings))
   legacySettings.version = 19
+  Reflect.deleteProperty(legacySettings, 'upscaling')
   for (const mask of legacySettings.maskStack) delete mask.texture
   expect(supportsEditingSettings(legacySettings, 29)).toBe(true)
   expect(supportsEditingSettings({ ...legacySettings, maskStack: f.stack }, 29)).toBe(false)
@@ -173,7 +174,8 @@ test('settings-19 migration fills Texture in every snapshot without changing his
     const actual = JSON.parse((db.prepare('SELECT data FROM edits').get() as { data: string }).data)
     const upgraded = (value: typeof legacySettings) => ({
       ...value,
-      version: 20,
+      version: SETTINGS_VERSION,
+      upscaling: initialSettings().upscaling,
       maskStack: value.maskStack.map((mask: object) => ({ ...mask, texture: 0 })),
     })
     expect(actual).toEqual({
@@ -184,7 +186,7 @@ test('settings-19 migration fills Texture in every snapshot without changing his
         settings: upgraded(snapshot.settings),
       })),
     })
-    expect(supportsEditingSettings(actual.settings, 30)).toBe(true)
+    expect(supportsEditingSettings(actual.settings, CATALOG_VERSION)).toBe(true)
     const bytes = (db.prepare('SELECT data FROM edits').get() as { data: string }).data
     migrateEditingHistory(db)
     expect((db.prepare('SELECT data FROM edits').get() as { data: string }).data).toBe(bytes)

@@ -19,11 +19,12 @@ export async function proofFixture(
     exportRender?: (job: ExportRenderJob, signal: AbortSignal) => Promise<ExportRenderResult>
     decode?: ConstructorParameters<typeof OutputProofs>[7]
     admission?: ConstructorParameters<typeof OutputProofs>[4]
+    size?: { width: number; height: number }
     real?: boolean
     source?: ExportSource
   } = {},
 ) {
-  const fixture = await exportFixture()
+  const fixture = await exportFixture(2, undefined, overrides.size)
   await fixture.library.outputProofs.close()
   fixture.library.cropAdmission = async () => cropAdmission()
   const { ExportProcess } = await import('../src/main/export/process')

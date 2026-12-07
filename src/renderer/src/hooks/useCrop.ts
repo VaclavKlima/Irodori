@@ -14,6 +14,7 @@ export type CommitCrop = (
   photoId: string,
   crop: CropSettings,
   expectedRevision: number,
+  requestId?: string,
 ) => Promise<unknown>
 
 export function useCrop(
@@ -30,6 +31,7 @@ export function useCrop(
     draft: CropSettings
     epoch: number
     error: string
+    retryable?: boolean
     stale: boolean
   }
   const [session, setSession] = useState<Session | null>(null)
@@ -49,6 +51,11 @@ export function useCrop(
     current.current = next
     setSession(next)
   }, [])
+  const cropWork = useRef<{ photoId: string; token: string } | null>(null)
+  const cancelPreparation = () => {
+    const job = cropWork.current
+    if (job) void window.irodori.cancelUpscaling(job.photoId, job.token)
+  }
   const cancel = useCallback(() => {
     if (committing.current) return
     sequence.current++
@@ -58,6 +65,7 @@ export function useCrop(
   useEffect(
     () => () => {
       sequence.current++
+      cancelPreparation()
       current.current = null
       gesture.current = null
     },
@@ -142,7 +150,7 @@ export function useCrop(
       const draft = next(value)
       cropGeometry(value.context.source, draft)
       if (fieldGesture) gesture.current ??= value.draft
-      publish({ ...value, draft: { ...draft }, error: '' })
+      publish({ ...value, draft: { ...draft }, error: '', retryable: false })
     } catch (error) {
       publish({ ...value, error: String(error) })
     }
@@ -200,7 +208,14 @@ export function useCrop(
   }
   const apply = async () => {
     const value = current.current
-    if (value?.scope !== scope || value.stale || value.error || busy.current || !photoId) return
+    if (
+      value?.scope !== scope ||
+      value.stale ||
+      (value.error && !value.retryable) ||
+      busy.current ||
+      !photoId
+    )
+      return
     const intent = ++sequence.current
     busy.current = true
     committing.current = true
@@ -209,15 +224,18 @@ export function useCrop(
     try {
       await edits.flush()
       if (currentScope.current !== scope || sequence.current !== intent) return
-      await commit(photoId, structuredClone(value.draft), value.context.revision)
+      const token = crypto.randomUUID()
+      cropWork.current = { photoId, token }
+      await commit(photoId, structuredClone(value.draft), value.context.revision, token)
       committing.current = false
       if (currentScope.current === scope && sequence.current === intent) cancel()
     } catch (error) {
       if (currentScope.current === scope && sequence.current === intent)
-        publish({ ...(current.current ?? value), error: String(error) })
+        publish({ ...(current.current ?? value), error: String(error), retryable: true })
     } finally {
       busy.current = false
       committing.current = false
+      cropWork.current = null
       setApplying(false)
       setPending(false)
     }
@@ -228,6 +246,8 @@ export function useCrop(
     active,
     pending,
     applying,
+    retryable: visible?.retryable,
+    cancelPreparation,
     context: visible?.context ?? null,
     draft: visible?.draft ?? null,
     geometry: visible ? cropGeometry(visible.context.source, visible.draft) : null,

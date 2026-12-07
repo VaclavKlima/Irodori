@@ -47,10 +47,16 @@ export class Presets {
       )
     if (
       input.mode === 'explicit' &&
-      ![12, 13, 14, 15, 16, 17, 18, SETTINGS_VERSION].includes(input.settingsVersion)
+      ![12, 13, 14, 15, 16, 17, 18, 19, 20, SETTINGS_VERSION].includes(input.settingsVersion)
     )
       throw new Error('This preset settings format is unsupported.')
     validatePresetGroups(input.groups)
+    if (
+      input.mode === 'explicit' &&
+      input.settingsVersion < 21 &&
+      input.groups.includes('upscaling')
+    )
+      throw new Error('Upscaling presets require settings version 21.')
     let compatibility: PresetCompatibility = { lensKinds: [] }
     const camera = input.groups.some((g) => g === 'white-balance' || g === 'lens'),
       photoId = input.mode === 'photo' ? input.photoId : input.referencePhotoId

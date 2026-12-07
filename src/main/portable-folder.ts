@@ -11,7 +11,8 @@ import {
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { validateEditCheckpoint } from '../shared/edit-checkpoints'
+import { migrateEditingSettings, supportsEditingSettings } from './catalog/editing-migration'
+import { validateCheckpointSettings, validateEditCheckpoint } from '../shared/edit-checkpoints'
 import { SETTINGS_VERSION, type EditHistory, type EditSettings } from '../shared/edits'
 import { MaskContentStore } from './mask-store'
 import { installRetouchSchema, RetouchAssets } from './retouch/store'
@@ -271,7 +272,17 @@ export function openPortableFolder(
       if (settingsVersion > SETTINGS_VERSION)
         throw new Error('These edits require a newer version of Irodori.')
       if (!write) throw new Error('These folder settings need a writable migration.')
-      migratePortableSettings(db, path, settingsVersion, SETTINGS_VERSION, [])
+      migratePortableSettings(db, path, settingsVersion, SETTINGS_VERSION, [
+        {
+          from: 20,
+          validatePrevious(value) {
+            if (!supportsEditingSettings(value as Record<string, unknown>, 32))
+              throw new Error('Invalid version 20 folder edits.')
+          },
+          transform: migrateEditingSettings,
+          validate: validateCheckpointSettings,
+        },
+      ])
     }
     return { db, folderId: rows[0].id }
   } catch (error) {

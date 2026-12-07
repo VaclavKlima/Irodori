@@ -167,13 +167,22 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
     if (data.type === 'crop-preview') {
       if (!data.frame?.cropPreview) throw new Error('Missing crop preview request.')
       engine.releaseFrame()
-      const result = await prepareCropPreview(
+      if (closing || detailWork) throw new Error('The crop preview worker is unavailable or busy.')
+      const controller = new AbortController()
+      const pending = prepareCropPreview(
         data.output,
         data.frame.cropPreview,
-        new AbortController().signal,
+        controller.signal,
         (options) => engine.renderPreparedFull(data.output, options),
       )
-      send({ type: 'result', result })
+      const owner = { controller, pending }
+      detailWork = owner
+      try {
+        const result = await pending
+        if (!closing) send({ type: 'result', result })
+      } finally {
+        if (detailWork === owner) detailWork = undefined
+      }
       return
     }
     if (data.type === 'crop-working') {

@@ -402,6 +402,7 @@ export class MaskRangeService {
         adjustments: structuredClone(neutralAdjustments),
         workingAsset: canonicalMaster,
         crop: undefined,
+        upscaling: undefined,
         noiseReduction: undefined,
         detailSharpening: undefined,
         firstSurface: undefined,

@@ -719,7 +719,13 @@ app
         mainWindow.webContents.send('preview:first-surface', offer)
       },
     })
-    library.fullPreviews.installCropAdmission(cropAdmission)
+    library.fullPreviews.installCropAdmission(cropAdmission, () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      // The window's physical content bounds cover the editor even when another tab is open.
+      const bounds = mainWindow.getContentBounds()
+      const scale = screen.getDisplayMatching(bounds).scaleFactor
+      return { width: Math.ceil(bounds.width * scale), height: Math.ceil(bounds.height * scale) }
+    })
     library.fullPreviews.installDetailAdmission(cropAdmission)
     library.cropAdmission = cropAdmission
     library.displayTarget = () => displayState.get()
@@ -1358,8 +1364,12 @@ app
     handleLibraryRequest('masks:mutate', (event, id, revision, mutation) =>
       editReply(event, () => library!.mutateMasks(id, revision, mutation)),
     )
-    handleLibraryRequest('edits:update', (event, id, patch, revision) =>
-      editReply(event, () => library!.updateEdits(id, patch, revision)),
+    handleLibraryRequest('edits:cancel-upscaling', (event, id, token) => {
+      trusted(event)
+      library!.cancelUpscaling(id, token)
+    })
+    handleLibraryRequest('edits:update', (event, id, patch, revision, token) =>
+      editReply(event, () => library!.updateEdits(id, patch, revision, token)),
     )
     handleLibraryRequest('edits:history', (event, id) => {
       trusted(event)

@@ -237,8 +237,8 @@ test('authored ranges and explicit source replacement preserve corrections, nest
 })
 
 test('settings-18 history migrates without changing masks, branches or appearance and rejects disguised old range content', () => {
-  expect(SETTINGS_VERSION).toBe(20)
-  expect(CATALOG_VERSION).toBe(32)
+  expect(SETTINGS_VERSION).toBe(21)
+  expect(CATALOG_VERSION).toBe(33)
   const id = randomUUID(),
     part = randomUUID()
   const maskStack = prepareMaskMutation([], {
@@ -262,6 +262,7 @@ test('settings-18 history migrates without changing masks, branches or appearanc
       return mask
     }),
   }
+  Reflect.deleteProperty(settings, 'upscaling')
   expect(supportsEditingSettings(settings, 28)).toBe(true)
   expect(supportsEditingSettings(settings, 29)).toBe(false)
   const disguised = structuredClone(settings)
@@ -290,19 +291,21 @@ test('settings-18 history migrates without changing masks, branches or appearanc
       ...history,
       settings: {
         ...settings,
-        version: 20,
+        version: SETTINGS_VERSION,
+        upscaling: initialSettings().upscaling,
         maskStack: settings.maskStack.map((mask) => ({ ...mask, texture: 0 })),
       },
       snapshots: history.snapshots.map((s) => ({
         ...s,
         settings: {
           ...s.settings,
-          version: 20,
+          version: SETTINGS_VERSION,
+          upscaling: initialSettings().upscaling,
           maskStack: s.settings.maskStack.map((mask) => ({ ...mask, texture: 0 })),
         },
       })),
     })
-    expect(supportsEditingSettings(migrated.settings, 30)).toBe(true)
+    expect(supportsEditingSettings(migrated.settings, CATALOG_VERSION)).toBe(true)
     expect(() =>
       validatePresetDefinition({
         version: 1,

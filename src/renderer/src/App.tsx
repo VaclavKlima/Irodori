@@ -268,7 +268,7 @@ export function App() {
       !importOpen &&
       !settingsOpen,
     !!photo && interactivePhoto === photo.id,
-    (id, crop, revision) => window.irodori.updateEdits(id, { crop }, revision),
+    (id, crop, revision, token) => window.irodori.updateEdits(id, { crop }, revision, token),
   )
   const whiteBalancePicker = useWhiteBalancePicker(
     edits,

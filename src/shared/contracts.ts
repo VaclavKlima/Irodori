@@ -325,7 +325,13 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi {
     expectedRevision: number,
     mutation: import('./masks').MaskMutation,
   ): Promise<EditState>
-  updateEdits(photoId: string, patch: EditPatch, expectedRevision: number): Promise<EditState>
+  cancelUpscaling(photoId: string, token: string): Promise<void>
+  updateEdits(
+    photoId: string,
+    patch: EditPatch,
+    expectedRevision: number,
+    token?: string,
+  ): Promise<EditState>
   getEditHistory(photoId: string): Promise<EditHistory>
   undoEdit(photoId: string, expectedRevision: number): Promise<EditState>
   redoEdit(photoId: string, expectedRevision: number): Promise<EditState>

@@ -23,7 +23,8 @@ export const detailCapabilities = {
   spatialDetail: {
     stage: SPATIAL_DETAIL_STAGE,
     stageOrder: ['noiseReduction', 'detailSharpening'],
-    preview: 'committed-native-source',
+    preview: 'committed-working-image',
+    enlargedStageOrder: ['noiseReduction', 'crop', 'upscaling', 'detailSharpening'],
     domains: ['linear-srgb', 'linear-rec2020'],
   },
   noiseReduction: {
@@ -38,7 +39,7 @@ export const detailCapabilities = {
     algorithm: DETAIL_SHARPENING_VERSION,
     parameters: {
       amount: { ...amount },
-      radius: { min: 0.5, max: 3, step: 0.1, precision: 1, default: 1, unit: 'source-pixels' },
+      radius: { min: 0.5, max: 3, step: 0.1, precision: 1, default: 1, unit: 'working-pixels' },
       threshold: { ...amount, default: 50 },
     },
   },

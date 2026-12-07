@@ -15,7 +15,6 @@ import {
 import type { CatalogCommands } from './catalog/contracts'
 import { COLLECTION_CHUNK_SIZE } from '../shared/collections'
 import { supportsEditingSettings } from './catalog/editing-migration'
-import { SETTINGS_VERSION } from '../shared/edits'
 import { correctionKinds } from '../shared/lens'
 import { validateEditingPreset } from '../shared/presets'
 
@@ -78,7 +77,8 @@ function validateStoredManifest(manifest: StoredManifest) {
     !fields(source, ['version', 'clipboard', 'settings', 'lensKinds'], ['whiteBalanceIdentity']) ||
     source.version !== 1 ||
     !supportsEditingSettings(source.settings as unknown as Record<string, unknown>) ||
-    ![11, 12, 14, 15, 16, 17, 18, SETTINGS_VERSION].includes(source.settings.version) ||
+    // Frozen jobs keep the settings format they were copied with. Copy/paste began at v11.
+    source.settings.version < 11 ||
     (source.whiteBalanceIdentity !== undefined &&
       (typeof source.whiteBalanceIdentity !== 'string' || !source.whiteBalanceIdentity)) ||
     !Array.isArray(source.lensKinds) ||

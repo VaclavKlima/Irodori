@@ -1,3 +1,5 @@
+import { isUpscaled } from '../../shared/upscaling'
+import { prepareExportGrid } from './working-grid'
 import { execFile, fork } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -36,7 +38,14 @@ export class ExportProcess {
       sourcePreparation: import('./types').ExportDiagnostics['sourcePreparation'] = 'managed'
     signal.throwIfAborted()
     const source = structuredClone(job.source)
-    if (source.hdr && (!source.processing.metadata.mergeMaster || source.processing.depthBlur)) {
+    if (isUpscaled(source.processing.upscaling)) {
+      job.workingGrid = await prepareExportGrid({ ...job, source }, this.previewWorkerPath, signal)
+      sourcePreparation = job.workingGrid.diagnostics.reused ? 'preview-cache' : 'decoded'
+      sourceMs = performance.now() - started
+    } else if (
+      source.hdr &&
+      (!source.processing.metadata.mergeMaster || source.processing.depthBlur)
+    ) {
       const prepared = await prepareExportWorkingSource(job, signal, async (directory) => {
         const decoder = new PreviewProcess(this.previewWorkerPath)
         try {
@@ -189,9 +198,10 @@ export class ExportProcess {
           if (result.diagnostics) {
             result.diagnostics.sourceBackend = sourceBackend
             result.diagnostics.sourceFallback = sourceFallback
-            result.diagnostics.sourcePreparation = source.hdr
-              ? sourcePreparation
-              : (result.diagnostics.sourcePreparation ?? sourcePreparation)
+            result.diagnostics.sourcePreparation =
+              source.hdr || job.workingGrid
+                ? sourcePreparation
+                : (result.diagnostics.sourcePreparation ?? sourcePreparation)
             result.diagnostics.stages.sourcePreparationMs = sourceMs
             result.diagnostics.stages.processMs = performance.now() - started
           }

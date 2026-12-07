@@ -1,3 +1,4 @@
+import { isUpscaled, workingGeometry } from '../../shared/upscaling'
 import { createHash } from 'node:crypto'
 import { croppedMaskGeometry, identityMaskGeometry } from '../../shared/mask-geometry'
 import { neutralAdjustments } from '../../shared/adjustments'
@@ -32,7 +33,7 @@ export function inspectionContext(
   },
 ): PreviewContext {
   const crop = source.processing.crop ?? identityCrop,
-    geometry = cropGeometry(size, crop)
+    geometry = workingGeometry(cropGeometry(size, crop), source.processing.upscaling)
   const gridIdentity = createHash('sha256')
     .update(
       JSON.stringify({
@@ -41,6 +42,9 @@ export function inspectionContext(
         source: source.identity,
         size: { width: size.width, height: size.height },
         crop: { ...crop, aspectRatio: null },
+        ...(isUpscaled(source.processing.upscaling)
+          ? { workingSize: [geometry.width, geometry.height] }
+          : {}),
         orientation: source.processing.metadata.orientation ?? 1,
         lens: source.processing.metadata.lensProfile.identity,
         settings: {
@@ -77,9 +81,10 @@ export async function prepareInspectionContext(
   signal: AbortSignal,
   working?: Omit<import('../working-assets').WorkingAssetLease, 'release'>,
 ) {
-  if (working) return { context: inspectionContext(source, working.asset), working }
+  if (working)
+    return { context: inspectionContext(source, working.gridSource ?? working.asset), working }
   const existing = source.processing.workingAsset
-  if (existing && !source.processing.depthBlur)
+  if (existing && !source.processing.depthBlur && !source.processing.retouch?.length)
     return {
       context: inspectionContext(source, existing),
       working: {
@@ -94,6 +99,7 @@ export async function prepareInspectionContext(
     const frame = await decoder.renderFull(source.path, directory, signal, {
       ...neutral.processing,
       crop: undefined,
+      upscaling: undefined,
       noiseReduction: undefined,
       detailSharpening: undefined,
       prepareLinear: true,

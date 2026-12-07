@@ -38,6 +38,14 @@ function catalogSnapshot(db: DatabaseSync) {
   }
 }
 
+function retainPendingPublication(f: Awaited<ReturnType<typeof fixture>>) {
+  f.db
+    .prepare(
+      'INSERT INTO merge_publications(id,manifest_sha256,destination,filename) VALUES (?,?,?,?)',
+    )
+    .run('c'.repeat(64), 'd'.repeat(64), join(f.root, 'merge-publications'), 'pending.irodori')
+}
+
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'irodori-current-catalog-'))
   let library = new PhotoLibrary(root, processor, () => {})
@@ -95,17 +103,6 @@ async function fixture() {
     photos,
     originals,
     preserved,
-    retainPublication: () =>
-      db
-        .prepare(
-          'INSERT INTO merge_publications(id,manifest_sha256,destination,filename) VALUES (?, ?, ?, ?)',
-        )
-        .run(
-          'c'.repeat(64),
-          'd'.repeat(64),
-          join(root, 'merge-publications'),
-          'unpublished.irodori',
-        ),
     make: () => (library = new PhotoLibrary(root, processor, () => {})),
     closeLibrary: () => library.close(),
     assertFiles: async (files = preserved) => {
@@ -194,15 +191,15 @@ test('an empty unversioned catalog beside managed originals rejects before orpha
   }
 })
 
-test('every older managed catalog, nonempty unversioned and future catalogs reject before catalog writes or recovery cleanup', async () => {
+test('pre-folder managed catalogs, nonempty unversioned and future catalogs reject before catalog writes or recovery cleanup', async () => {
   const f = await fixture()
   try {
-    f.retainPublication()
+    retainPendingPublication(f)
     f.db.prepare('INSERT INTO removals VALUES (?, ?)').run(f.photos[0].id, 'retained-removal')
     for (const version of [
       -1,
       0,
-      ...Array.from({ length: CATALOG_VERSION - 1 }, (_, i) => i + 1),
+      ...Array.from({ length: 31 }, (_, i) => i + 1),
       CATALOG_VERSION + 1,
     ]) {
       f.db.exec(`PRAGMA user_version=${version}`)
@@ -216,10 +213,50 @@ test('every older managed catalog, nonempty unversioned and future catalogs reje
   }
 })
 
+test('a v32 device catalog opens at 1× without changing edits, undo/redo history or originals', async () => {
+  const f = await fixture()
+  try {
+    const read = f.db.prepare('SELECT data FROM edits WHERE id = ?')
+    const write = f.db.prepare('UPDATE edits SET data = ? WHERE id = ?')
+    const expected = f.photos.map(({ id }) => {
+      const current = JSON.parse(String(read.get(id)!.data)) as EditHistory
+      const { upscaling, ...other } = current.settings
+      const snapshots = [0, 0.5, 1].map((exposureEv) => ({
+        settings: { ...other, version: 20, exposureEv },
+        createdAt: timestamp,
+      }))
+      const history = {
+        ...current,
+        snapshots,
+        settings: snapshots[1].settings,
+        cursor: 1,
+        revision: 3,
+        canUndo: true,
+        canRedo: true,
+      }
+      write.run(JSON.stringify(history), id)
+      const upgraded = snapshots.map((s) => ({
+        ...s,
+        settings: { ...s.settings, version: SETTINGS_VERSION, upscaling },
+      }))
+      return { ...history, snapshots: upgraded, settings: upgraded[1].settings }
+    })
+    f.db.exec('PRAGMA user_version=32')
+    const library = f.make()
+    await library.open()
+    expect(f.db.prepare('PRAGMA user_version').get()?.user_version).toBe(CATALOG_VERSION)
+    for (const history of expected)
+      expect(await library.getEditHistory(history.photoId)).toEqual(history)
+    await f.assertFiles(f.originals)
+  } finally {
+    await f.close()
+  }
+})
+
 test('current catalogs reject older and unknown settings without rewriting any snapshot, source or journal', async () => {
   const f = await fixture()
   try {
-    f.retainPublication()
+    retainPendingPublication(f)
     const id = f.photos[0].id
     const original = JSON.parse(
       (f.db.prepare('SELECT data FROM edits WHERE id = ?').get(id) as { data: string }).data,

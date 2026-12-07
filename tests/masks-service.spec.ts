@@ -192,6 +192,7 @@ test('v12 migration preserves authored curves, redo snapshots, revision and time
     ...legacy.snapshots.map((snapshot: { settings: unknown }) => snapshot.settings),
   ]) {
     item.version = 12
+    Reflect.deleteProperty(item, 'upscaling')
     delete item.maskStack
   }
   try {

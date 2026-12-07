@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
+import type { Locator } from '@playwright/test'
 import { expect, test } from './electron.fixture'
 import { activateButton } from './button.helpers'
 import { minimumAdjustmentWindow } from './adjustment-input.helpers'
@@ -15,6 +16,19 @@ test('idle footer: About has a copyable version; performance samples only on dem
   const perf = bar.getByRole('button', { name: 'Irodori performance' })
   const readings = bar.getByRole('region', { name: 'Irodori performance' })
   const about = bar.getByRole('button', { name: 'About Irodori' })
+  // Hidden Wayland windows may not produce the stability frames locator.hover waits for
+  // after resizing. Hit-test the actual layout and deliver the pointer at that point.
+  async function pointAt(target: Locator) {
+    const { x, y } = await target.evaluate((element) => {
+      const bounds = element.getBoundingClientRect()
+      const x = bounds.x + bounds.width / 2
+      const y = bounds.y + bounds.height / 2
+      if (!element.contains(document.elementFromPoint(x, y)))
+        throw new Error('Footer pointer target is not reachable.')
+      return { x, y }
+    })
+    await page.mouse.move(x, y)
+  }
   const count = await app.evaluateHandle(({ ipcMain }) => {
     type Handler = (...args: unknown[]) => unknown
     const channel = 'app:performance-sample'
@@ -52,7 +66,7 @@ test('idle footer: About has a copyable version; performance samples only on dem
     await expect(about).toBeFocused()
     expect(await count.evaluate((c) => c.calls())).toBe(0)
 
-    await perf.hover()
+    await pointAt(perf)
     await expect(readings).toBeVisible()
     await expect(about).toBeFocused()
     await expect(readings.getByText('GPU utilization', { exact: true }).locator('+ dd')).toHaveText(
@@ -64,13 +78,13 @@ test('idle footer: About has a copyable version; performance samples only on dem
         /^\d+\.\d%$/,
       )
     }
-    await readings.hover()
+    await pointAt(readings)
     await expect(readings).toBeVisible()
     if (testUiMode() === 'foreground')
       await readings.screenshot({ path: test.info().outputPath('performance.png'), scale: 'css' })
-    await about.hover()
+    await pointAt(about)
     await expect(readings).toBeHidden()
-    await perf.hover()
+    await pointAt(perf)
     await expect(readings).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(readings).toBeHidden()
@@ -85,7 +99,9 @@ test('idle footer: About has a copyable version; performance samples only on dem
     await page.waitForTimeout(2300)
     expect(await count.evaluate((c) => c.calls())).toBe(closed)
     await activateButton(about)
-    await bar.getByText('Local library', { exact: true }).click()
+    await pointAt(bar.getByText('Local library', { exact: true }))
+    await page.mouse.down()
+    await page.mouse.up()
     await expect(version).toBeHidden()
   } finally {
     await count.evaluate((c) => c.restore())

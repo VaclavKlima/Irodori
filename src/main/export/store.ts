@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { BackgroundTask } from '../../shared/contracts'
 import {
   EXPORT_VERSION,
-  validateExportOptions,
+  migrateLastCustom,
   type ExportOptions,
   type ExportPreferences,
   type ExportDestination,
@@ -41,7 +41,7 @@ export class ExportReadStore {
     const value = JSON.parse(row.data) as Preferences
     if (value.version !== 1)
       throw new Error('These export preferences require a newer Irodori version.')
-    if (value.lastCustom) value.lastCustom = validateExportOptions(value.lastCustom)
+    if (value.lastCustom) value.lastCustom = migrateLastCustom(value.lastCustom)
     return value
   }
   grant(id: string): Grant {

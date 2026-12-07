@@ -167,7 +167,7 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
     await flushGesture(true)
     for (const flushOther of otherFlushes.current) await flushOther()
   }, [flushGesture])
-  const commitPatch = async (patch: EditPatch) => {
+  const commitPatch = async (patch: EditPatch, signal?: AbortSignal, expectedRevision?: number) => {
     if (!commits.current.isActive(confirmationScope)) return
     const photo = current.current?.photoId
     if (!photo || historyGuards.current.size)
@@ -180,12 +180,19 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
     )
       return
     if (historyGuards.current.size) throw new Error('Finish or cancel the crop before continuing.')
+    signal?.throwIfAborted()
+    if (expectedRevision !== undefined && current.current.revision !== expectedRevision)
+      throw new Error('The photo changed. Review the current working dimensions and try again.')
+    const token = signal ? crypto.randomUUID() : undefined
+    const cancel = () => {
+      if (token) void window.irodori.cancelUpscaling(photo, token)
+    }
     commits.current.invalidate()
     syncGestureCommit()
     busy.current = true
     setSaving(true)
     const work = window.irodori
-      .updateEdits(photo, patch, current.current.revision)
+      .updateEdits(photo, patch, current.current.revision, token)
       .then((next) => {
         if (current.current?.photoId === photo) {
           accept(next)
@@ -207,9 +214,11 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
         throw error
       })
       .finally(() => {
+        signal?.removeEventListener('abort', cancel)
         busy.current = false
         setSaving(false)
       })
+    signal?.addEventListener('abort', cancel, { once: true })
     pending.current = work.catch(() => undefined)
     flushes.current.track(photo, work)
     return work

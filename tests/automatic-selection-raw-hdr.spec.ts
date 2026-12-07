@@ -173,7 +173,6 @@ test('automatic sky bases register on a genuine Sony RAW and three-RAW HDR maste
           size: {
             mode: 'longest' as const,
             edge: 512,
-            allowEnlargement: false,
             method: 'lanczos3' as const,
           },
           names: { mode: 'sequence' as const, prefix: `${photoId.slice(0, 8)}-${output}-` },

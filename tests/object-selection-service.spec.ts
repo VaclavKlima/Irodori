@@ -709,6 +709,7 @@ test('catalog 23 / settings 13 migration preserves every brush-history branch, h
       ...legacy.snapshots.map((snapshot: { settings: unknown }) => snapshot.settings),
     ]) {
       value.version = 13
+      delete value.upscaling
       for (const mask of value.maskStack) {
         delete mask.edge
         delete mask.color
@@ -737,6 +738,7 @@ test('a generated base disguised as settings 13 is refused and rolls back all ea
   try {
     db.exec('CREATE TABLE edits (id TEXT PRIMARY KEY, data TEXT NOT NULL); PRAGMA user_version=23')
     const good = { ...initialSettings(), version: 13 }
+    Reflect.deleteProperty(good, 'upscaling')
     const bad = {
       ...good,
       maskStack: [

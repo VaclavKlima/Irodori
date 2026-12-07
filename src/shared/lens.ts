@@ -70,6 +70,7 @@ export interface ProcessingOptions {
   noiseReduction?: import('./spatial-detail').NoiseReductionSettings
   detailSharpening?: import('./spatial-detail').DetailSharpeningSettings
   /** Committed geometry; prepared-source identities deliberately remain uncropped. */
+  upscaling?: import('./upscaling').UpscalingSettings
   crop?: import('./crop').CropSettings
   /** Main-owned admission and display snapshot; never a renderer-supplied path. */
   firstSurface?: import('./hdr-first-surface').HdrFirstSurfacePreparation

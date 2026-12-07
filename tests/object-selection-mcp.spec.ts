@@ -46,7 +46,7 @@ function selectionLibrary(root: string) {
   return new PhotoLibrary(...args)
 }
 
-test('actual catalog 23 startup upgrades all brush history to 24 and rejects disguised future bases before recovery writes', async () => {
+test('catalog 32 startup preserves brush history at 1× and rejects disguised working sizes before recovery writes', async () => {
   const fixture = await transferFixture(1)
   const photoId = fixture.ids[0],
     maskId = randomUUID()
@@ -80,25 +80,22 @@ test('actual catalog 23 startup upgrades all brush history to 24 and rejects dis
     await fixture.library.close()
     const db = new DatabaseSync(join(fixture.root, 'library', 'catalog.sqlite'))
     try {
-      const stored = JSON.parse(
-        (db.prepare('SELECT data FROM edits WHERE id=?').get(photoId) as { data: string }).data,
-      )
-      for (const settings of [
-        stored.settings,
-        ...stored.snapshots.map((snapshot: { settings: unknown }) => snapshot.settings),
-      ]) {
-        settings.version = 13
-        for (const mask of settings.maskStack) {
-          delete mask.edge
-          delete mask.color
-          delete mask.texture
-          delete mask.texture
-          delete mask.operands
-          delete mask.resultHead
+      function storePreviousHistory(withFutureScale: boolean) {
+        const stored = JSON.parse(
+          String(db.prepare('SELECT data FROM edits WHERE id=?').get(photoId)!.data),
+        )
+        for (const settings of [
+          stored.settings,
+          ...stored.snapshots.map((snapshot: { settings: unknown }) => snapshot.settings),
+        ]) {
+          settings.version = 20
+          delete settings.upscaling
         }
+        if (withFutureScale) stored.snapshots[0].settings.upscaling = expected.settings.upscaling
+        db.prepare('UPDATE edits SET data=? WHERE id=?').run(JSON.stringify(stored), photoId)
+        db.exec('PRAGMA user_version=32')
       }
-      db.prepare('UPDATE edits SET data=? WHERE id=?').run(JSON.stringify(stored), photoId)
-      db.exec('DROP TABLE mask_base_content; PRAGMA user_version=23')
+      storePreviousHistory(false)
       const chunks = db.prepare('SELECT * FROM mask_content ORDER BY hash').all()
       await fixture.restart()
       expect(await fixture.library.getEditHistory(photoId)).toEqual(expected)
@@ -114,26 +111,7 @@ test('actual catalog 23 startup upgrades all brush history to 24 and rejects dis
           .strokes.map((stroke) => stroke.mode),
       ).toEqual(['add', 'subtract'])
       await fixture.library.close()
-      const future = JSON.parse(
-        (db.prepare('SELECT data FROM edits WHERE id=?').get(photoId) as { data: string }).data,
-      )
-      for (const settings of [
-        future.settings,
-        ...future.snapshots.map((snapshot: { settings: unknown }) => snapshot.settings),
-      ]) {
-        settings.version = 13
-        for (const mask of settings.maskStack) {
-          delete mask.edge
-          delete mask.color
-          delete mask.texture
-          delete mask.texture
-          delete mask.operands
-          delete mask.resultHead
-        }
-      }
-      future.settings.maskStack[0].base = { version: 1, hash: 'e'.repeat(64), width: 8, height: 6 }
-      db.prepare('UPDATE edits SET data=? WHERE id=?').run(JSON.stringify(future), photoId)
-      db.exec('PRAGMA user_version=23')
+      storePreviousHistory(true)
       const evidence = join(fixture.root, 'library', 'staging', 'must-survive-unsupported-startup')
       await mkdir(join(evidence, '..'), { recursive: true })
       await writeFile(evidence, 'preserved')
@@ -146,7 +124,7 @@ test('actual catalog 23 startup upgrades all brush history to 24 and rejects dis
       expect(db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all()).toEqual(before.schema)
       expect(db.prepare('SELECT * FROM edits ORDER BY id').all()).toEqual(before.edits)
       expect(db.prepare('SELECT * FROM mask_content ORDER BY hash').all()).toEqual(before.chunks)
-      expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 23 })
+      expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 32 })
       expect(await readFile(evidence, 'utf8')).toBe('preserved')
       await fixture.originalsUnchanged()
     } finally {

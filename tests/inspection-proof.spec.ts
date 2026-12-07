@@ -10,7 +10,7 @@ import { interrupted, proofFixture } from './export-proof.helpers'
 import { cropAdmission } from './crop-frame.helpers'
 import { sha } from './export.helpers'
 
-test('inspection maps photo bounds into decoded enlarged export pixels and preserves native PNG pixels', async () => {
+test('inspection maps photo bounds into decoded reduced export pixels and preserves native PNG pixels', async () => {
   let jpeg = Buffer.alloc(0)
   const f = await proofFixture({
     render: async (job) => {
@@ -33,29 +33,29 @@ test('inspection maps photo bounds into decoded enlarged export pixels and prese
       lease = f.library.exports.acquireProofSource(request.preparationId, request.photoId)
     const context = inspectionContext(lease.source, { width: 17, height: 11 })
     lease.release()
-    request.options.size = { mode: 'longest', edge: 34, allowEnlargement: true, method: 'lanczos3' }
+    request.options.size = { mode: 'longest', edge: 9, method: 'lanczos3' }
     request.options.quality = 47
     const result = await f.proofs.inspect(request, {
       region: {
         units: 'pixels',
         gridIdentity: context.gridIdentity,
         x: 2,
-        y: 3,
-        width: 5,
-        height: 4,
+        y: 2,
+        width: 6,
+        height: 6,
       },
       resolutionPercent: 100,
       encoding: { format: 'png' },
     })
-    expect(result.export).toMatchObject({ width: 34, height: 22, quality: 47 })
+    expect(result.export).toMatchObject({ width: 9, height: 6, quality: 47 })
     expect(result.members[0]).toMatchObject({
       label: 'after',
-      width: 10,
-      height: 8,
+      width: 4,
+      height: 4,
       native: 'export-native',
       mimeType: 'image/png',
-      photoBounds: { x: 2, y: 3, width: 5, height: 4 },
-      bounds: { x: 4, y: 6, width: 10, height: 8 },
+      photoBounds: { x: 2, y: 2, width: 6, height: 6 },
+      bounds: { x: 1, y: 1, width: 4, height: 4 },
       encoding: { format: 'png', lossless: true },
       requestedRendition: 'sdr',
       effectiveRendition: 'sdr',
@@ -66,7 +66,7 @@ test('inspection maps photo bounds into decoded enlarged export pixels and prese
         .raw()
         .toBuffer(),
       expected = await sharp(jpeg)
-        .extract({ left: 4, top: 6, width: 10, height: 8 })
+        .extract({ left: 1, top: 1, width: 4, height: 4 })
         .removeAlpha()
         .raw()
         .toBuffer()

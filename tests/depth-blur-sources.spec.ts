@@ -158,7 +158,6 @@ for (const kind of ['gain-map JPEG', 'Sony RAW', 'v4 merge'] as const) {
                 size: {
                   mode: 'longest' as const,
                   edge: 640,
-                  allowEnlargement: false,
                   method: 'lanczos3' as const,
                 },
               }),

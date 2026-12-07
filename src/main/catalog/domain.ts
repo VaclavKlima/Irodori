@@ -241,8 +241,12 @@ export class CatalogMutations {
               history.settings.retouch ?? [],
               retouchAsset,
             )
-          const geometryChanged = !sameCropFraming(previous.settings.crop, history.settings.crop)
+          const scaleChanged =
+            previous.settings.upscaling.scale !== history.settings.upscaling.scale
+          const geometryChanged =
+            scaleChanged || !sameCropFraming(previous.settings.crop, history.settings.crop)
           const sourceChanged =
+            scaleChanged ||
             JSON.stringify(
               activeDepth(previous.settings.depthBlur) && previous.settings.depthBlur,
             ) !==

@@ -2,7 +2,7 @@ import { MAX_FRAME_BYTES } from './preview-frame'
 import { resizeWeights, type ResizeWeight } from './export-resize-weights'
 
 export const RESIZE_GPU_PARAMETER_BYTES = 32
-export type ResizeGpuChannels = 1 | 3 | 6
+export type ResizeGpuChannels = 1 | 3 | 4 | 6
 
 export interface ResizeGpuPlan {
   readonly width: number
@@ -32,7 +32,7 @@ function dimensions(
   if (
     ![width, height].every((v) => Number.isSafeInteger(v) && v > 0 && v <= 32768) ||
     width * height * 16 > MAX_FRAME_BYTES ||
-    ![1, 3, 6].includes(channels)
+    ![1, 3, 4, 6].includes(channels)
   )
     throw new Error('Invalid GPU export resize dimensions or channels.')
 }

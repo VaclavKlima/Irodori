@@ -9,7 +9,7 @@ import { hdrAdjustmentMatrix, type HdrWorkingAsset } from '../../shared/hdr'
 import { cropFrameReader } from '../processing/crop-frame'
 import { prepareMaskStack } from '../processing/mask-stack-preparation'
 import type { PreparedMaskStackRequest } from '../processing/prepared-mask-stack'
-import { validateWorkingAsset, type WorkingAsset } from '../working-assets'
+import type { WorkingAsset } from '../working-assets'
 import type { ExportRenderJob } from './types'
 
 /** Native crop owners retire before any spatial Texture or final rendition owner starts. */
@@ -161,34 +161,4 @@ export async function prepareExportTextureInputs(
     }
   }
   return { working, primary, rasterParent, primaryCrop }
-}
-
-/** A prepared crop stays on disk; no second full raster frame is retained for consumption. */
-export async function* rasterTextureParentStrips(asset: WorkingAsset, signal: AbortSignal) {
-  await validateWorkingAsset(asset, signal)
-  const file = await open(asset.path, 'r'),
-    hash = createHash('sha256')
-  try {
-    for (let y = 0; y < asset.height; y += 64) {
-      const bytes = Buffer.alloc(asset.width * Math.min(64, asset.height - y) * 16)
-      let offset = 0
-      while (offset < bytes.byteLength) {
-        signal.throwIfAborted()
-        const read = await file.read(
-          bytes,
-          offset,
-          bytes.byteLength - offset,
-          y * asset.width * 16 + offset,
-        )
-        if (!read.bytesRead) throw new Error('Incomplete Texture crop parent.')
-        offset += read.bytesRead
-      }
-      hash.update(bytes)
-      yield new Float32Array(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength / 4)
-    }
-    if (hash.digest('hex') !== asset.sha256)
-      throw new Error('Texture crop parent changed during consumption.')
-  } finally {
-    await file.close()
-  }
 }
