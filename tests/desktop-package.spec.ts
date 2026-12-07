@@ -20,6 +20,7 @@ import type {
 } from '../src/main/preview-types'
 import { validatePrimary } from '../src/main/export/jpeg'
 import { defaultExportOptions, type ExportOptions } from '../src/shared/export'
+import { agentCliFixture } from './agent-cli.helpers'
 import { readGainJpeg } from './export-reference'
 import { registeredFixtureSource } from './folder-storage.helpers'
 import { foregroundTest, requiresForeground } from './foreground'
@@ -373,6 +374,17 @@ test(
         w.setContentSize(1100, 700)
       })
       await captureWindow(app, page, info.outputPath('packaged-minimum.png'))
+      // Start the packaged PTY worker with a local stand-in, never a user's CLI or account.
+      const fixture = await agentCliFixture(profile)
+      await app.evaluate(({ dialog }, path) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+      }, fixture)
+      expect(await page.evaluate(() => window.irodori.chooseAgentExecutable())).toBe(true)
+      await page.getByRole('button', { name: 'Connect Codex', exact: true }).click()
+      await expect(page.locator('.xterm-rows')).toContainText('IRODORI TEST CODEX')
+      await page.getByRole('button', { name: 'Stop', exact: true }).click()
+      await expect(page.locator('.xterm-rows')).toContainText('INTERRUPTED')
+
       // Exercise the exact shipped Node binary, dependencies and worker with explicit decoder fallback.
       const platform = process.platform === 'win32' ? 'win' : process.platform
       const nodePackage = `node_modules/node-${platform}-${process.arch}`
