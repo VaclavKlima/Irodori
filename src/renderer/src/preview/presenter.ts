@@ -22,9 +22,11 @@ import { preparedToneCurves, type CompiledToneCurves } from '../../../shared/ton
 import { packToneCurves, TONE_CURVE_PARAMETER_BYTES } from '../../../shared/tone-curves-gpu'
 import { neutralColorMixer } from '../../../shared/color-mixer'
 import { identityMatrix, whiteBalanceMatrix } from '../../../shared/white-balance'
-import { retainPresentationBitmap } from './frame-cache'
+import { reclaimIdlePresentationBitmaps, retainPresentationBitmap } from './frame-cache'
 import type { PresentedPreviewGeometry, Size, View } from './geometry'
 import { imageResourceOwners } from './image-resource-owners'
+import { liveRendererImageBytes } from './hdr-preview-resources'
+import { rasterGl, type RasterPresentationBudget } from './raster-presentation-budget'
 import { drawPixelGrid, pixelGridGlsl } from './pixel-grid'
 import { imageStatistics, type ImageStatistics } from '../../../shared/statistics'
 import { reduceHdrMask } from '../../../shared/hdr-statistics'
@@ -32,6 +34,7 @@ import { pointOnlyMaskAdjustments } from '../../../shared/masked-texture'
 import { PreparedRasterOverlay } from './prepared-raster-overlay'
 import {
   rasterOverlayBytes,
+  rasterPreviewGpuBytes,
   RASTER_FLOAT_MIP_BYTES_PER_PIXEL,
   requireRasterPreviewBudget,
 } from '../../../shared/raster-preview-resources'
@@ -239,7 +242,7 @@ export class PreviewPresenter {
   private disposed = false
   constructor(
     private canvas: HTMLCanvasElement,
-    forceFallback: boolean,
+    private readonly budget: RasterPresentationBudget | null,
     private lost: (reason: string) => void,
     private presented: () => void = () => {},
     private statistics: (result?: ImageStatistics) => void = () => {},
@@ -250,13 +253,7 @@ export class PreviewPresenter {
     private clippingFailed: (reason?: string, context?: string) => void = () => {},
   ) {
     try {
-      if (!forceFallback)
-        this.gl = canvas.getContext('webgl2', {
-          alpha: true,
-          premultipliedAlpha: false,
-          antialias: false,
-          preserveDrawingBuffer: true,
-        })
+      if (budget) this.gl = rasterGl(canvas)
       const gl = this.gl
       if (gl) {
         if (
@@ -292,12 +289,13 @@ export class PreviewPresenter {
         canvas.addEventListener('webglcontextlost', this.contextLost)
         canvas.dataset.backend = 'webgl2'
       } else {
-        if (!forceFallback) throw new Error('WebGL2 raster presentation is unavailable.')
+        if (budget) throw new Error('WebGL2 raster presentation is unavailable.')
         this.context = canvas.getContext('2d', { colorSpace: 'srgb' })
         if (!this.context) throw new Error('Preview canvas unavailable.')
         canvas.dataset.backend = 'canvas2d'
       }
-      this.imageOwner = imageResourceOwners.register(() => this.imageBytes())
+      this.imageOwner = imageResourceOwners.register(() => this.imageBytes(), budget?.editorAdapter)
+      if (budget?.policy) canvas.dataset.resourcePolicy = JSON.stringify(budget.policy)
     } catch (error) {
       this.dispose()
       throw error
@@ -462,28 +460,40 @@ export class PreviewPresenter {
       this.uploadedSourceGpuBytes = Math.ceil((bitmap.width * bitmap.height * 16) / 3)
     }
   }
-  private checkSize(width: number, height: number, bytes: number) {
+  private checkSize(width: number, height: number, bytes: number, viewport: Size = this.canvas) {
     const gl = this.gl!
     const edge = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number
     if (width > edge || height > edge)
       throw new Error(
         `The ${width} × ${height} preview exceeds this GPU's ${edge}-pixel texture limit.`,
       )
-    const required =
+    const required = rasterPreviewGpuBytes(
+      viewport,
       Math.max(
         width * height * bytes,
         this.uploadedSourceGpuBytes +
           Math.ceil(((this.beforeSource?.data.byteLength ?? 0) * 4) / 3),
-      ) +
-      this.canvas.width * this.canvas.height * 8 +
+      ),
       this.creativeBytes +
-      this.localMaskBytes +
-      this.localMaskBaseReservation.vramBytes +
-      this.histogramBytes +
-      this.clippingReservation.vramBytes +
-      this.preparedGpuBytes +
-      this.retiringBeforeBytes
-    requireRasterPreviewBudget({ width, height }, required, !!this.working?.preparedMasks)
+        this.localMaskBytes +
+        this.localMaskBaseReservation.vramBytes +
+        this.histogramBytes +
+        this.clippingReservation.vramBytes +
+        this.preparedGpuBytes +
+        this.retiringBeforeBytes,
+    )
+    const budget = this.budget!
+    let reserved = budget.reservedSlot ? 0 : liveRendererImageBytes(this.imageOwner).vramBytes
+    const shortfall = required - (budget.gpuBytes - reserved)
+    if (shortfall > 0 && required <= budget.gpuBytes)
+      reserved -= reclaimIdlePresentationBitmaps(shortfall)
+    requireRasterPreviewBudget(
+      { width, height },
+      required,
+      !!this.working?.preparedMasks,
+      budget.gpuBytes,
+      reserved,
+    )
   }
   setWorking(frame: WorkingFrame) {
     if (!this.gl) throw new Error('Floating-point GPU raster presentation is unavailable.')
@@ -872,6 +882,13 @@ export class PreviewPresenter {
     }
     const width = Math.max(1, Math.round(viewport.width * dpr)),
       height = Math.max(1, Math.round(viewport.height * dpr))
+    if (gl && (this.canvas.width !== width || this.canvas.height !== height))
+      this.checkSize(
+        image.width,
+        image.height,
+        this.working ? RASTER_FLOAT_MIP_BYTES_PER_PIXEL : 16 / 3,
+        { width, height },
+      )
     if (this.canvas.width !== width) this.canvas.width = width
     if (this.canvas.height !== height) this.canvas.height = height
     if (gl && program) {

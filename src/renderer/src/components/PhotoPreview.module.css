@@ -98,6 +98,10 @@
 .loadingMessage {
   animation: showLoadingMessage 160ms step-end;
 }
+.errorDetail {
+  max-width: min(480px, 100%);
+  overflow-wrap: anywhere;
+}
 @keyframes showLoadingMessage {
   from {
     visibility: hidden;

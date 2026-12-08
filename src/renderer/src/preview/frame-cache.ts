@@ -27,16 +27,25 @@ export class BitmapCache {
   get bytes(): number {
     return this.reserved + [...this.entries.values()].reduce((sum, entry) => sum + entry.bytes, 0)
   }
-  private prune() {
-    let bytes =
-      this.reserved + [...this.entries.values()].reduce((sum, entry) => sum + entry.bytes, 0)
+  get pinnedBytes(): number {
+    let bytes = this.reserved
+    for (const entry of this.entries.values()) if (entry.pins) bytes += entry.bytes
+    return bytes
+  }
+  /** Yield the oldest idle bitmaps first, never a borrowed bitmap or an in-flight allocation. */
+  reclaim(shortfall: number): number {
+    let freed = 0
     for (const [key, entry] of this.entries) {
-      if (bytes <= this.budget) break
+      if (freed >= shortfall) break
       if (entry.pins) continue
       this.entries.delete(key)
-      bytes -= entry.bytes
+      freed += entry.bytes
       entry.bitmap.close()
     }
+    return freed
+  }
+  private prune() {
+    this.reclaim(this.bytes - this.budget)
   }
   retain(bitmap: ImageBitmap): (() => void) | undefined {
     const entry = [...this.entries.values()].find((entry) => entry.bitmap === bitmap)
@@ -91,7 +100,9 @@ export class BitmapCache {
   }
 }
 const frames = new BitmapCache()
-export const presentationBitmapBytes = () => frames.bytes
+export const presentationBitmapBytes = (pinnedOnly = false) =>
+  pinnedOnly ? frames.pinnedBytes : frames.bytes
+export const reclaimIdlePresentationBitmaps = (shortfall: number) => frames.reclaim(shortfall)
 export const retainPresentationBitmap = (bitmap: ImageBitmap) => frames.retain(bitmap)
 export const reservePresentationBitmaps = (bytes: number) => frames.reserve(bytes)
 export function cachedFrame(preview: FullPreview): FrameLease | null {

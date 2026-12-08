@@ -27,6 +27,10 @@ import {
 import { HdrPresenter } from '../preview/hdr-presenter'
 import { hdrDevice } from '../preview/hdr-device'
 import { PreviewPresenter } from '../preview/presenter'
+import {
+  rasterContextAdapter,
+  rasterPresentationBudget,
+} from '../preview/raster-presentation-budget'
 import { imageResourceOwners } from '../preview/image-resource-owners'
 import { rendererImageResources, sourceCache } from '../preview/hdr-preview-resources'
 import type { HdrSourceMemorySnapshot } from '../preview/hdr-source-cache'
@@ -54,7 +58,8 @@ export function EditComparisonPreview({
 }) {
   const viewport = useRef<HTMLDivElement>(null),
     surfaces = useRef<HTMLDivElement>(null),
-    canvases = [useRef<HTMLCanvasElement>(null), useRef<HTMLCanvasElement>(null)] as const,
+    canvasA = useRef<HTMLCanvasElement>(null),
+    canvases = [canvasA, useRef<HTMLCanvasElement>(null)] as const,
     presenters = useRef<[Presenter | null, Presenter | null]>([null, null]),
     retirement = useRef<Promise<unknown>>(Promise.resolve()),
     publication = useRef(new ComparisonPublication()),
@@ -102,7 +107,7 @@ export function EditComparisonPreview({
                 device: device.adapterInfo.device,
                 description: device.adapterInfo.description,
               }
-            : null,
+            : rasterContextAdapter(canvasA.current!),
         )
         const rendition = session.context.sourceDynamicRange === 'hdr' ? displayTarget.mode : 'sdr'
         const a = await window.irodori.requestEditComparisonFrame(
@@ -277,6 +282,13 @@ export function EditComparisonPreview({
           if (publication.current.accept(expected.viewKey, index === 0 ? 'a' : 'b'))
             setReadyKey(expected.viewKey)
         }
+        const rasterBudget = source.hdr
+          ? null
+          : await rasterPresentationBudget(canvas, {
+              slotBytes: plan.peaks[index].vramBytes,
+              externalBytes: external.vramBytes,
+            })
+        if (cancelled) return
         const presenter = source.hdr
           ? new HdrPresenter(
               canvas,
@@ -285,7 +297,7 @@ export function EditComparisonPreview({
               lost,
               presented,
             )
-          : new PreviewPresenter(canvas, false, lost, presented)
+          : new PreviewPresenter(canvas, rasterBudget, lost, presented)
         created[index] = presenter
         if (presenter instanceof HdrPresenter) {
           presenter.setReadOnlyComparison(

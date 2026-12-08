@@ -5,13 +5,14 @@ import { HDR_BITMAP_RESERVATION } from './hdr-memory'
 import { HdrPresentationCache } from './hdr-presentation-cache'
 import { hdrSampleMemory } from './hdr-sample'
 import { HdrSourceCache } from './hdr-source-cache'
+import { imageResourceOwners, type ImageResourceOwner } from './image-resource-owners'
 
 export const presentationCache = new HdrPresentationCache<GPUTexture>()
 export const sourceCache = new HdrSourceCache<GPUTexture>()
 /** Current cache owners plus conservative browser mirrors; presenter peaks are added separately. */
-export function rendererImageResources(): HdrFirstSurfaceManagedBytes {
+export function rendererImageResources(pinnedBitmapsOnly = false): HdrFirstSurfaceManagedBytes {
   const source = sourceCache.memory(),
-    bitmapBytes = presentationBitmapBytes()
+    bitmapBytes = presentationBitmapBytes(pinnedBitmapsOnly)
   return {
     ramBytes:
       source.ramBytes +
@@ -19,6 +20,12 @@ export function rendererImageResources(): HdrFirstSurfaceManagedBytes {
       hdrSampleMemory((buffer) => sourceCache.ownsSampleBuffer(buffer)),
     vramBytes: source.vramBytes + presentationCache.bytes + bitmapBytes,
   }
+}
+/** Cache ownership is separate from the presenter being admitted (and from pending GPU drains). */
+export function liveRendererImageBytes(except?: ImageResourceOwner, pinnedBitmapsOnly = false) {
+  const cached = rendererImageResources(pinnedBitmapsOnly),
+    live = imageResourceOwners.snapshot(except)
+  return { ramBytes: cached.ramBytes + live.ramBytes, vramBytes: cached.vramBytes + live.vramBytes }
 }
 /** Only suppresses optional first-surface work; ordinary source validation stays authoritative. */
 export function hdrHasCompletedPhoto(photoId: string): boolean {

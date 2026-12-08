@@ -1,7 +1,13 @@
 import { expect, test } from '@playwright/test'
 import { cropGeometry, identityCrop } from '../src/shared/crop'
 import { nativeUpscaling, workingGeometry, workingSize } from '../src/shared/upscaling'
-import { validateRasterWorkingSize } from '../src/shared/raster-preview-resources'
+import {
+  validateRasterWorkingSize,
+  rasterOverlayBytes,
+  rasterPreviewGpuBytes,
+  RASTER_FLOAT_MIP_BYTES_PER_PIXEL,
+} from '../src/shared/raster-preview-resources'
+import { rasterAdapterIdentity } from '../src/renderer/src/preview/raster-presentation-budget'
 import {
   croppedMaskGeometry,
   identityMaskGeometry,
@@ -28,21 +34,67 @@ const twice = { ...nativeUpscaling, scale: 2 }
 test('raster enlargement budgets the source, viewport and active Texture together', () => {
   const grid = { width: 5640, height: 2880 }
   const viewport = { width: 2782, height: 1023 }
-  expect(() => validateRasterWorkingSize(grid, viewport, 0, false)).not.toThrow()
-  expect(() => validateRasterWorkingSize(grid, viewport, 0, true)).toThrow(
+  const budget = 512 * 1024 ** 2
+  expect(() => validateRasterWorkingSize(grid, viewport, 0, false, budget, 0)).not.toThrow()
+  expect(() => validateRasterWorkingSize(grid, viewport, 0, true, budget, 0)).toThrow(
     /masked Texture.*512 MiB/,
   )
   expect(() =>
-    validateRasterWorkingSize({ width: 4230, height: 2160 }, viewport, 16 * 1024 ** 2, true),
+    validateRasterWorkingSize(
+      { width: 4230, height: 2160 },
+      viewport,
+      16 * 1024 ** 2,
+      true,
+      budget,
+      0,
+    ),
   ).not.toThrow()
-  const large = { width: 6000, height: 4000 }
-  expect(() => validateRasterWorkingSize(large, undefined, 0, false)).not.toThrow()
-  expect(() => validateRasterWorkingSize(large, { width: 3840, height: 2160 }, 0, false)).toThrow(
-    /512 MiB/,
-  )
+  const large = { width: 6000, height: 3400 }
+  expect(() => validateRasterWorkingSize(large, undefined, 0, false, budget, 0)).not.toThrow()
   expect(() =>
-    validateRasterWorkingSize({ width: 6800, height: 4600 }, undefined, 0, false),
+    validateRasterWorkingSize(large, { width: 3840, height: 2160 }, 0, false, budget, 0),
   ).toThrow(/512 MiB/)
+  expect(() =>
+    validateRasterWorkingSize({ width: 6800, height: 4600 }, undefined, 0, false, budget, 0),
+  ).toThrow(/512 MiB/)
+})
+
+test('the masked 2× raster grid fits exactly its remaining budget but not one byte less', () => {
+  const grid = { width: 4650, height: 2494 },
+    mib = 1024 ** 2,
+    reserved = 40 * mib
+  const peak = rasterPreviewGpuBytes(
+    undefined,
+    grid.width * grid.height * RASTER_FLOAT_MIP_BYTES_PER_PIXEL + grid.width * grid.height * 4,
+    rasterOverlayBytes(grid.width, grid.height).pending + mib,
+  )
+  expect(peak).toBeGreaterThan(512 * mib)
+  const admit = (budget: number, live: number) =>
+    validateRasterWorkingSize(grid, undefined, 0, true, budget, live)
+  expect(() => admit(peak + reserved, reserved)).not.toThrow()
+  expect(() => admit(peak + reserved, reserved + 1)).toThrow(
+    /MiB remains of the .* GPU memory budget/,
+  )
+  expect(() => admit(64 * mib, 80 * mib)).toThrow(/0 MiB remains of the 64 MiB/)
+  expect(() => admit(NaN, 0)).toThrow('Invalid raster preview memory accounting')
+})
+
+test('a WebGL context needs an explicit hardware PCI ID, not an adapter marketing name', () => {
+  expect(
+    rasterAdapterIdentity('ANGLE (AMD, Vulkan 1.4 (Radeon (0x0000164E)), radv)'),
+  ).toMatchObject({
+    vendor: 'amd',
+    device: '0x164e',
+  })
+  expect(
+    rasterAdapterIdentity('ANGLE (AMD, AMD Radeon RX 7900 XTX (0x0000744C), OpenGL)'),
+  ).toMatchObject({ vendor: 'amd', device: '0x744c' })
+  for (const name of [
+    'AMD Radeon RX 7900 XTX',
+    'ANGLE (AMD, Radeon (navi31), OpenGL)',
+    'ANGLE (AMD, software (0x0000744C), OpenGL)',
+  ])
+    expect(rasterAdapterIdentity(name)).toBeNull()
 })
 
 test('scale follows each crop and both independent rounded axes map to the original mask', () => {

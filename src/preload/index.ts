@@ -75,11 +75,12 @@ const api: IrodoriApi = {
   setResourceSettings: (value) => ipcRenderer.invoke('resources:set-settings', value),
   getResourcePolicy: (adapter) => ipcRenderer.invoke('resources:get-policy', adapter),
   onImageResourceQuery: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, token: string) => {
+    const handler = (_event: Electron.IpcRendererEvent, token: string, scope?: string) => {
       void Promise.resolve()
-        .then(listener)
+        .then(() => listener(scope === 'replace-editor-raster' ? scope : 'all'))
         .then(
-          (bytes) => ipcRenderer.send('resources:image-reply', token, bytes),
+          ({ reservation, adapter }) =>
+            ipcRenderer.send('resources:image-reply', token, reservation, undefined, adapter),
           (error) => ipcRenderer.send('resources:image-reply', token, undefined, String(error)),
         )
     }

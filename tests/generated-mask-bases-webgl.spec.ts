@@ -33,7 +33,7 @@ window.readGeneratedAtlas=async(bases,backend,points)=>{
  }finally{await device.queue.onSubmittedWorkDone();owner.dispose();for(const buffer of buffers)buffer.destroy();device.destroy()}
 };
 window.presentLargeGeneratedBases=async bases=>{
- const width=bases[0].width,height=bases[0].height,canvas=document.createElement('canvas');document.body.append(canvas);let failure='';const presenter=new PreviewPresenter(canvas,false,reason=>{failure=reason});
+ const width=bases[0].width,height=bases[0].height,canvas=document.createElement('canvas');document.body.append(canvas);let failure='';const presenter=new PreviewPresenter(canvas,{gpuBytes:512*1024**2},reason=>{failure=reason});
  try{
   const data=new Float32Array(width*height*4).fill(.1);for(let i=3;i<data.length;i+=4)data[i]=1;
   presenter.setWorking({width,height,data,transform:srgbTransform});

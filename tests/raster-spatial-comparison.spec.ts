@@ -103,7 +103,7 @@ window.spatialPresenter={
    gl.getParameter=name=>textureLimit&&name===gl.MAX_TEXTURE_SIZE?1:realParameter(name);
    gl.getProgramParameter=(program,name)=>failLink&&name===gl.LINK_STATUS?false:realProgramParameter(program,name);
   }
-  presenter=new PreviewPresenter(canvas,fallback,()=>lost++);
+  presenter=new PreviewPresenter(canvas,fallback ? null : {gpuBytes:512*1024**2},()=>lost++);
   after=source(input,padding);presenter.setWorking(after);
  },
  before(input,required=true,padding=0){

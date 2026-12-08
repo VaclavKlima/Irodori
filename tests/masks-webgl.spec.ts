@@ -316,7 +316,7 @@ import {identityMaskGeometry} from './src/shared/mask-geometry';
 import {neutralMaskLight,neutralMaskEdge,neutralMaskColor} from './src/shared/masks';
 window.runMaskOverflow=async()=>{
  const canvas=document.createElement('canvas');document.body.append(canvas);let reason='';
- const presenter=new PreviewPresenter(canvas,false,value=>{reason=value});
+ const presenter=new PreviewPresenter(canvas,{gpuBytes:512*1024**2},value=>{reason=value});
  const gl=presenter.gl,shaders=[],uploads=[],queries=[];
  if(!gl)throw new Error('WebGL unavailable.');
  const shaderSource=gl.shaderSource.bind(gl),texImage2D=gl.texImage2D.bind(gl),getQueryParameter=gl.getQueryParameter.bind(gl);
@@ -473,7 +473,7 @@ import {identityMaskGeometry} from './src/shared/mask-geometry';
 window.runMaskHistogram=async(input)=>{
  const canvas=document.createElement('canvas');document.body.append(canvas);
  let reason='',statistics,publications=0,pending=false;
- const presenter=new PreviewPresenter(canvas,false,value=>{reason=value},()=>{},
+ const presenter=new PreviewPresenter(canvas,{gpuBytes:512*1024**2},value=>{reason=value},()=>{},
    value=>{statistics=value;publications++},value=>{pending=value},value=>{if(value)reason=value});
  try{
   presenter.setWorking({width:input.width,height:input.height,data:new Float32Array(input.data),transform:srgbTransform,identity:'raster-histogram-reference'});
@@ -559,7 +559,7 @@ import {neutralMaskLight,neutralMaskEdge,neutralMaskColor} from './src/shared/ma
 window.runOffviewHistogramOverflow=async()=>{
  const canvas=document.createElement('canvas');document.body.append(canvas);
  let photographError='',histogramError='',publications=0;
- const presenter=new PreviewPresenter(canvas,false,value=>{photographError=value},()=>{},
+ const presenter=new PreviewPresenter(canvas,{gpuBytes:512*1024**2},value=>{photographError=value},()=>{},
   value=>{if(value)publications++},()=>{},value=>{if(value)histogramError=value});
  try{
   presenter.setWorking({width:4,height:1,data:new Float32Array([.1,.1,.1,1,.1,.1,.1,1,.1,.1,.1,1,3e38,3e38,3e38,1]),transform:srgbTransform,identity:'off-view-histogram-overflow'});
@@ -626,7 +626,7 @@ window.runStaleHistogramFailure=async()=>{
  const canvas=document.createElement('canvas');document.body.append(canvas);
  let photographError='',histogramError='',statistics,hold=true,invalidReadback=false;
  const publish=value=>{statistics=value};
- const presenter=new PreviewPresenter(canvas,false,value=>{photographError=value},()=>{},publish,()=>{},value=>{histogramError=value||''});
+ const presenter=new PreviewPresenter(canvas,{gpuBytes:512*1024**2},value=>{photographError=value},()=>{},publish,()=>{},value=>{histogramError=value||''});
  const gl=presenter.gl;if(!gl)throw new Error('WebGL unavailable.');
  const wait=gl.clientWaitSync.bind(gl),queryParameter=gl.getQueryParameter.bind(gl);
  let oldQuery;

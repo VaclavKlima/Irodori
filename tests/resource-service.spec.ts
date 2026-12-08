@@ -204,6 +204,12 @@ test('adapter identity is detached before observation and UI policy uses only th
   reported.device = '0x164e'
   observation.resolve(hardware())
   expect((await resolving).gpuAdapterId).toBe('0000:03:00.0')
+  const worker = service.getJobPolicy()
+  ;(await observations.next()).resolve(hardware())
+  expect((await worker).vram).toMatchObject({
+    basis: 'automatic-unknown-gpu',
+    effectiveBytes: 2 * GiB,
+  })
   const ui = service.getSettings(),
     uiObservation = await observations.next()
   uiObservation.resolve(hardware())

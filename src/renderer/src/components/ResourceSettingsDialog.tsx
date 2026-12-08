@@ -312,11 +312,11 @@ export function ResourceSettingsDialog({ load, save, onClose }: Props) {
       >
         <div className={styles.intro}>
           <p id={`${prefix}-scope`} className={styles.summary}>
-            RAW and HDR preview buffers and caches
+            Raster, RAW and HDR preview memory
           </p>
           <p id={`${prefix}-limits`}>
-            Applies when a preview opens. Other processing and application/driver overhead are
-            additional.
+            Applies when a preview opens or a working size is applied. These budgets cover managed
+            image resources, not total application or driver memory.
           </p>
         </div>
         {loading ? (

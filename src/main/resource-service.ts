@@ -95,8 +95,14 @@ export class ResourceService {
     const adapter = validateResourceAdapterIdentity(value)
     // Record request order, never completion order. Explicit null clears a stale adapter proof.
     this.lastRendererAdapter = adapter
-    const state = await this.store.open()
-    return this.resolve(state, adapter)
+    return this.getJobPolicy(adapter)
+  }
+
+  /** Admission is read-only. A worker without adapter proof never borrows the display adapter. */
+  async getJobPolicy(
+    adapter: Readonly<ResourceAdapterIdentity> | null = null,
+  ): Promise<ResourcePolicySnapshot> {
+    return this.resolve(await this.store.open(), adapter)
   }
 
   private async view(

@@ -103,6 +103,12 @@ export interface ResourceAdapterIdentity {
   readonly description: string
 }
 
+export interface RendererImageInventory {
+  readonly reservation: ManagedImageBytes
+  /** Only the actual raster presentation context can supply this hint. */
+  readonly adapter: ResourceAdapterIdentity | null
+}
+
 export interface ResourceSettingsView {
   readonly settings: Readonly<ResourceSettings>
   /** Successful preference writes, separate from the admitted policy generation. */

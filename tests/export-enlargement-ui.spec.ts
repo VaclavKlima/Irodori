@@ -10,6 +10,7 @@ import type { ElectronApplication, Page } from '@playwright/test'
 import { setEditorContentSize } from './editor-window-size.helpers'
 import { activateButton } from './button.helpers'
 import { importPhotos } from './import.helpers'
+import { acceptedExport, completedTask } from './professional-editing-acceptance.helpers'
 import { identityCrop } from '../src/shared/crop'
 import { initialSettings, type EditHistory } from '../src/shared/edits'
 import { noLensSettings } from '../src/shared/lens'
@@ -20,6 +21,13 @@ import {
   openPortableFolder,
 } from '../src/main/portable-folder'
 import { defaultExportOptions, type ExportPreparation } from '../src/shared/export'
+
+function gpuBudget(page: Page, vramMiB: number | null) {
+  return page.evaluate(
+    (vramMiB) => window.irodori.setResourceSettings({ version: 1, ramMiB: null, vramMiB }),
+    vramMiB,
+  )
+}
 
 async function openOversizedFolder(app: ElectronApplication, page: Page, scale: number) {
   const directory = test.info().outputPath('previous-build'),
@@ -89,8 +97,9 @@ test('Undo recovers a previously saved oversized JPEG on opening its folder', as
   irodori: { app, page },
 }) => {
   test.setTimeout(90000)
+  await gpuBudget(page, 512)
   const { source, original, native } = await openOversizedFolder(app, page, 2)
-  const failure = page.getByTestId('preview-gpu-error')
+  const failure = page.getByTestId('preview-viewport').getByRole('alert')
   await expect(failure).toContainText(/5640 × 2880 preview with masked Texture.*512 MiB/, {
     timeout: 60000,
   })
@@ -135,6 +144,7 @@ test('a cropped JPEG keeps its preview after an oversized masked Texture edit an
   irodori: { app, page },
 }) => {
   test.setTimeout(120000)
+  await gpuBudget(page, 512)
   const source = test.info().outputPath('masked-crop.jpg')
   await sharp({ create: { width: 3440, height: 1440, channels: 3, background: '#8c7953' } })
     .jpeg()
@@ -187,6 +197,8 @@ test('a cropped JPEG keeps its preview after an oversized masked Texture edit an
   await expect(viewport).toHaveAttribute('data-resolution', 'full')
   await expect(page.getByTestId('preview-gpu-error')).toHaveCount(0)
   await scale.fill('1.5')
+  // The GPU worker also needs room for its ordered Texture pass while the old preview is live.
+  await gpuBudget(page, 2048)
   // The next revision's dimensions read fails after the working-size edit succeeds.
   await app.evaluate(({ ipcMain }) => {
     ipcMain.removeHandler('crop:context')
@@ -211,6 +223,220 @@ test('a cropped JPEG keeps its preview after an oversized masked Texture edit an
       .map((snapshot) => snapshot.settings.upscaling.scale),
   ).toEqual([1.5, 1])
   expect(reset.settings.maskStack).toEqual(before.settings.maskStack)
+})
+
+test('Retry honors the presenting GPU budget for a 4650 × 2494 masked JPEG', async ({
+  irodori,
+}) => {
+  test.setTimeout(240000)
+  let { page } = irodori
+  const { app } = irodori,
+    width = 3440,
+    height = 1440
+  const source = test.info().outputPath('surface.jpg'),
+    pixels = Buffer.alloc(width * height * 3)
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const level = ((x >> 2) ^ (y >> 2)) & 3,
+        at = (y * width + x) * 3
+      pixels[at] = 56 + level * 38
+      pixels[at + 1] = 68 + level * 30
+      pixels[at + 2] = 72 + level * 20
+    }
+  await sharp(pixels, { raw: { width, height, channels: 3 } })
+    .jpeg({ quality: 95 })
+    .toFile(source)
+  const original = createHash('sha256')
+    .update(await readFile(source))
+    .digest('hex')
+  await gpuBudget(page, 512)
+  await importPhotos(app, page, [source], true, 'keyboard')
+  const id = await page.evaluate(
+    async (crop) => {
+      const [photo] = (await window.irodori.listPhotos()).photos
+      const cropped = await window.irodori.updateEdits(photo.id, { crop }, 0)
+      await window.irodori.mutateMasks(photo.id, cropped.revision, {
+        operations: [-65, 6, 9].flatMap((texture, index) => {
+          const id = crypto.randomUUID()
+          return [
+            {
+              kind: 'create' as const,
+              id,
+              name: `Texture ${index + 1}`,
+              gradient: {
+                kind: 'radial' as const,
+                center: { x: 0.5 + index * 0.004, y: 0.5 },
+                radiusX: 0.02,
+                radiusY: 0.04,
+                rotation: 0,
+                feather: 10,
+              },
+            },
+            { kind: 'update' as const, id, texture },
+          ]
+        }),
+      })
+      return photo.id
+    },
+    { ...identityCrop, width: 2325 / width, height: 1247 / height },
+  )
+  const ready = async (w: number, h: number) => {
+    const viewport = page.getByTestId('preview-viewport')
+    await expect(viewport).toHaveAttribute('data-image-width', String(w), { timeout: 60000 })
+    await expect(viewport).toHaveAttribute('data-image-height', String(h))
+    await expect(page.getByTestId('main-preview')).toHaveAttribute(
+      'data-prepared-mask-state',
+      'ready',
+      { timeout: 60000 },
+    )
+    await expect(page.getByTestId('preview-gpu-error')).toHaveCount(0)
+  }
+  const history = () => page.evaluate((id) => window.irodori.getEditHistory(id), id)
+  await ready(2325, 1247)
+  const before = await history()
+  await activateButton(page.getByRole('tab', { name: 'Upscaling' }))
+  const panel = page.getByRole('tabpanel', { name: 'Upscaling' })
+  await panel.getByLabel('Scale (×)').fill('2')
+  await activateButton(panel.getByRole('button', { name: 'Apply' }))
+  await expect(panel.getByRole('alert')).toContainText(
+    /4650 × 2494 preview with masked Texture.*remains of the 512 MiB/,
+  )
+  expect(await history()).toEqual(before)
+  await ready(2325, 1247)
+  const automatic = (await gpuBudget(page, null)).policy
+  const canvas = page.getByTestId('main-preview')
+  test.info().annotations.push(
+    { type: 'raster-automatic-budget', description: JSON.stringify(automatic) },
+    {
+      type: 'gpu-adapter',
+      description: await canvas.evaluate((element) => {
+        const gl = (element as HTMLCanvasElement).getContext('webgl2')!
+        const debug = gl.getExtension('WEBGL_debug_renderer_info')
+        return String(gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER))
+      }),
+    },
+  )
+  let mode = 'automatic'
+  if (automatic.vram.effectiveBytes <= 512 * 1024 ** 2) {
+    // On the 512 MiB integrated GPU, even an explicit 2 GiB request must not
+    // borrow capacity from the discrete GPU. The prior 1× edit stays usable.
+    const refusedRetry = async (effectiveBytes: number) => {
+      await activateButton(panel.getByRole('button', { name: 'Retry' }))
+      await expect(panel.getByRole('alert')).toContainText(
+        `of the ${effectiveBytes / 1024 ** 2} MiB GPU memory budget`,
+      )
+      expect(await history()).toEqual(before)
+      await ready(2325, 1247)
+    }
+    await refusedRetry(automatic.vram.effectiveBytes)
+    const custom = (await gpuBudget(page, 2048)).policy.vram
+    if (custom.effectiveBytes <= 512 * 1024 ** 2) {
+      expect(custom.capacityClamped).toBe(true)
+      await refusedRetry(custom.effectiveBytes)
+      test.info().annotations.push({
+        type: 'raster-device-result',
+        description:
+          'Insufficient capacity; verified refusal and recovery, not an enlarged output.',
+      })
+      return
+    }
+    mode = 'custom'
+  }
+  await activateButton(panel.getByRole('button', { name: 'Retry' }))
+  await ready(4650, 2494)
+  const upscaled = await history()
+  expect(upscaled.settings).toEqual({
+    ...before.settings,
+    upscaling: { ...before.settings.upscaling, scale: 2 },
+  })
+  expect(upscaled.snapshots).toHaveLength(before.snapshots.length + 1)
+  const applied = JSON.parse((await canvas.getAttribute('data-resource-policy'))!)
+  expect(applied.vram.mode).toBe(mode)
+  expect(applied.vram.effectiveBytes).toBeGreaterThan(512 * 1024 ** 2)
+  await page.getByRole('combobox', { name: 'Preview zoom' }).selectOption('1')
+  await expect(page.getByTestId('preview-viewport')).toHaveAttribute('data-scale', '1')
+  await expect
+    .poll(async () => JSON.parse((await canvas.getAttribute('data-presented-view')) ?? '{}').scale)
+    .toBe(1)
+  const samples = () =>
+    canvas.evaluate((element) => {
+      const gl = (element as HTMLCanvasElement).getContext('webgl2')!
+      const view = JSON.parse(element.dataset.presentedView!) as {
+        x: number
+        y: number
+        scale: number
+      }
+      const { width, height } = element.getBoundingClientRect()
+      const dpr = window.devicePixelRatio || 1
+      return [0, -235].map((offset) => {
+        const bytes = new Uint8Array(16 * 16 * 4)
+        gl.readPixels(
+          Math.floor((width / 2 + view.x + offset * view.scale) * dpr),
+          Math.floor((height / 2 - view.y) * dpr),
+          16,
+          16,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          bytes,
+        )
+        return [...bytes]
+      })
+    })
+  const after = await samples()
+  await canvas.press('\\')
+  await expect(canvas).toHaveAttribute('data-comparison', 'before')
+  await expect(canvas).toHaveAttribute('data-comparison-loading', 'false')
+  const neutral = await samples()
+  expect(after[0]).not.toEqual(neutral[0]) // Texture changes the chart inside the radial masks.
+  expect(
+    Buffer.from(after[1]).equals(Buffer.from(neutral[1])),
+    'native pixels outside the radial masks',
+  ).toBe(true)
+  await canvas.press('\\')
+  await activateButton(page.getByRole('button', { name: 'Undo', exact: true }))
+  await ready(2325, 1247)
+  await gpuBudget(page, 2048)
+  await activateButton(page.getByRole('button', { name: 'Redo', exact: true }))
+  await ready(4650, 2494)
+  expect(JSON.parse((await canvas.getAttribute('data-resource-policy'))!).vram).toMatchObject({
+    mode: 'custom',
+    requestedMiB: 2048,
+  })
+  const destination = join(irodori.userDataDir, 'exports')
+  await mkdir(destination)
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+  }, destination)
+  const job = await page.evaluate(async (id) => {
+    const grant = await window.irodori.chooseExportDestination(),
+      prep = await window.irodori.prepareExport([id])
+    return window.irodori.startExport({
+      preparationId: prep.id,
+      destinationId: grant!.id,
+      action: 'high',
+    })
+  }, id)
+  expect(await completedTask(page, job)).toMatchObject({
+    status: 'completed',
+    export: { exported: 1, failed: 0 },
+  })
+  const { files } = acceptedExport(irodori.userDataDir, job)
+  expect(await sharp(join(destination, files[0].outputName!)).metadata()).toMatchObject({
+    width: 4650,
+    height: 2494,
+  })
+  ;({ page } = await irodori.restart())
+  await ready(4650, 2494)
+  expect((await history()).settings).toEqual(upscaled.settings)
+  for (const path of [
+    source,
+    registeredFixtureSource(join(irodori.userDataDir, 'folder-library-v1'), id),
+  ])
+    expect(
+      createHash('sha256')
+        .update(await readFile(path))
+        .digest('hex'),
+    ).toBe(original)
 })
 
 test('Editor working size is keyboard-accessible and shared with Custom maxima, quick presets and MCP through restart', async ({

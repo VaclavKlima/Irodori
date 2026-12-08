@@ -103,6 +103,7 @@ let closingRenderer: Electron.WebContents | undefined
 
 async function cropAdmission(
   signal: AbortSignal,
+  scope: 'all' | 'replace-editor-raster' = 'all',
 ): Promise<import('../shared/crop-resources').CropAdmission> {
   signal.throwIfAborted()
   const contents = mainWindow?.webContents
@@ -111,40 +112,42 @@ async function cropAdmission(
   const lifetime = new AbortController(),
     active = AbortSignal.any([signal, lifetime.signal])
   try {
-    const [policy, reservation] = await Promise.all([
-      resourceService!.getPolicy(null),
-      queryImageResources(
-        {
-          send: (token) => contents.send('resources:image-query', token),
-          subscribe: (reply) => {
-            const handler = (
-              event: Electron.IpcMainEvent,
-              token: string,
-              bytes: unknown,
-              error?: string,
-            ) => {
-              if (
-                event.sender !== contents ||
-                contents.isDestroyed() ||
-                event.senderFrame !== contents.mainFrame
-              )
-                return
-              reply(token, bytes, error)
-            }
-            const gone = () => lifetime.abort(new Error('The editor resource owner closed.'))
-            ipcMain.on('resources:image-reply', handler)
-            contents.once('destroyed', gone)
-            contents.once('render-process-gone', gone)
-            return () => {
-              ipcMain.removeListener('resources:image-reply', handler)
-              contents.removeListener('destroyed', gone)
-              contents.removeListener('render-process-gone', gone)
-            }
-          },
+    const { reservation, adapter } = await queryImageResources(
+      {
+        send: (token) => contents.send('resources:image-query', token, scope),
+        subscribe: (reply) => {
+          const handler = (
+            event: Electron.IpcMainEvent,
+            token: string,
+            bytes: unknown,
+            error?: string,
+            adapter?: unknown,
+          ) => {
+            if (
+              event.sender !== contents ||
+              contents.isDestroyed() ||
+              event.senderFrame !== contents.mainFrame
+            )
+              return
+            reply(token, bytes, error, adapter)
+          }
+          const gone = () => lifetime.abort(new Error('The editor resource owner closed.'))
+          ipcMain.on('resources:image-reply', handler)
+          contents.once('destroyed', gone)
+          contents.once('render-process-gone', gone)
+          return () => {
+            ipcMain.removeListener('resources:image-reply', handler)
+            contents.removeListener('destroyed', gone)
+            contents.removeListener('render-process-gone', gone)
+          }
         },
-        active,
-      ),
-    ])
+      },
+      active,
+    )
+    active.throwIfAborted()
+    const policy = await resourceService!.getJobPolicy(
+      scope === 'replace-editor-raster' ? adapter : null,
+    )
     active.throwIfAborted()
     return {
       policy,
@@ -745,7 +748,7 @@ app
       undefined,
     )
     library.fullPreviews.installFirstSurface({
-      policy: () => resourceService!.getPolicy(null),
+      policy: () => resourceService!.getJobPolicy(),
       publish: (offer) => {
         if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed())
           throw new Error('The first HDR surface renderer is unavailable.')

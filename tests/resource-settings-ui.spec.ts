@@ -195,10 +195,8 @@ async function openSettings(page: Page) {
   await expect(dialog).toBeVisible()
   await expect(dialog.getByRole('combobox', { name: 'RAM budget mode', exact: true })).toBeEnabled()
   await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
-  await expect(dialog).toContainText('RAW and HDR preview buffers and caches')
-  await expect(dialog).toContainText(
-    'Applies when a preview opens. Other processing and application/driver overhead are additional.',
-  )
+  await expect(dialog).toContainText('Raster, RAW and HDR preview memory')
+  await expect(dialog).toContainText('Applies when a preview opens or a working size is applied.')
   return dialog
 }
 
