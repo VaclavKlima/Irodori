@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.5 — GPU memory for raster upscaling
+
+- **Editor → Upscaling** now uses the GPU memory budget in **Settings → Preview memory** instead of a fixed 512 MiB ceiling. With enough memory, you can enlarge a photo with masked Texture and keep editing at the new size.
+- If an enlargement does not fit, Irodori shows how much memory is needed and how much remains. The previous edit stays usable: choose a smaller size or change the budget and **Retry**. The whole-image and masked Texture pixel limits are unchanged. [Working size and limits](docs/features/upscaling.md#working-size).
+
 ## 0.3.4 — Before and After in the Editor
 
 - Choose **Before**, **After**, or **Split** directly above the photo. The separate **Auto / SDR / HDR** picker controls the display; the info button explains what is being shown. Crop remains under **Geometry**.

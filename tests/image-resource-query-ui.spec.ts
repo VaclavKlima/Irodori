@@ -57,7 +57,7 @@ test('the production preload returns a fresh, path-free renderer inventory in an
   expect(bytes.vramBytes).toBeGreaterThan(0)
 })
 
-test('a failed raster presenter constructor does not leave a phantom resource owner', async ({
+test('raster uploads honor other live owners, and failed construction and disposal do not leak reservations', async ({
   irodori: { page },
 }) => {
   await page.evaluate(() => {
@@ -73,8 +73,19 @@ test('a failed raster presenter constructor does not leave a phantom resource ow
 import {PreviewPresenter} from './src/renderer/src/preview/presenter';
 import {imageResourceOwners} from './src/renderer/src/preview/image-resource-owners';
 const before=imageResourceOwners.snapshot();let failed=false;
-try {new PreviewPresenter({getContext:()=>null,dataset:{}},true,()=>{})} catch {failed=true}
-window.resourceFixture={before,after:imageResourceOwners.snapshot(),failed};
+try {new PreviewPresenter({getContext:()=>null,dataset:{}},null,()=>{})} catch {failed=true}
+window.resourceFixture=(async()=>{
+ const canvas=document.createElement('canvas'),mib=1024**2;
+ const bitmap=await createImageBitmap(new ImageData(16,16));
+ const presenter=new PreviewPresenter(canvas,{gpuBytes:17*mib},reason=>{throw new Error(reason)});
+ const peer=imageResourceOwners.register(()=>({ramBytes:0,vramBytes:2*mib}));
+ let refusal='';
+ try {
+   try {presenter.setBitmap(bitmap)} catch(error){refusal=String(error)}
+   peer.release();presenter.setBitmap(bitmap);
+ } finally {peer.release();presenter.dispose();await presenter.whenDisposed;bitmap.close()}
+ return {before,after:imageResourceOwners.snapshot(),failed,refusal};
+})();
 `,
     },
     bundle: true,
@@ -88,5 +99,8 @@ window.resourceFixture={before,after:imageResourceOwners.snapshot(),failed};
     before: { ramBytes: 0, vramBytes: 0 },
     after: { ramBytes: 0, vramBytes: 0 },
     failed: true,
+    refusal: expect.stringMatching(
+      /16 × 16 preview needs .* MiB; .* of the 17 MiB GPU memory budget/,
+    ),
   })
 })

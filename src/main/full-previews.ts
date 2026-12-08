@@ -138,7 +138,11 @@ import {
 } from './processing/detail-identity'
 import { rawDecoderDefinitions } from './processing/formats'
 import { CROP_POLICY, LENS_RENDER_VERSION } from './processing/lens-correction'
-import { croppedMaskGeometry, identityMaskGeometry } from '../shared/mask-geometry'
+import {
+  croppedMaskGeometry,
+  identityMaskGeometry,
+  type MaskGeometry,
+} from '../shared/mask-geometry'
 import {
   hasLocalMasks,
   packLocalMasks,
@@ -212,6 +216,7 @@ interface CropRequestOptions {
   cachedOnly: boolean
   regenerate: boolean
   background: boolean
+  opensDisplayBitmap: boolean
   firstSurface?: HdrFirstSurfaceRequest
   rendererReservation?: ManagedImageBytes
   started: number
@@ -306,7 +311,10 @@ export class FullPreviews {
   private editingParent?: { id: string; token: string }
   private cpu?: NativeMaskController
   private firstConfiguration?: FirstSurfaceConfiguration
-  private cropAdmission?: (signal: AbortSignal) => Promise<CropAdmission>
+  private cropAdmission?: (
+    signal: AbortSignal,
+    scope?: 'all' | 'replace-editor-raster',
+  ) => Promise<CropAdmission>
   private rasterViewport?: () => CropSize | undefined
   private detailAdmission?: (signal: AbortSignal) => Promise<DetailAdmission>
   private firstSurfaces = new Map<string, FirstSurfaceLease>()
@@ -319,7 +327,10 @@ export class FullPreviews {
     this.cpu = controller
   }
   installCropAdmission(
-    admission: (signal: AbortSignal) => Promise<CropAdmission>,
+    admission: (
+      signal: AbortSignal,
+      scope?: 'all' | 'replace-editor-raster',
+    ) => Promise<CropAdmission>,
     rasterViewport?: () => CropSize | undefined,
   ) {
     this.cropAdmission = admission
@@ -1206,6 +1217,60 @@ export class FullPreviews {
       await this.validateWorkingGeometry(id, expectedRevision, masks, candidate, signal)
   }
 
+  private workingMaskResources(
+    masks: readonly ResolvedMask[],
+    maskGeometry: MaskGeometry,
+    image: CropSize,
+  ) {
+    const unfiltered = masks.map((mask) =>
+      mapMaskCoverage(mask, (node) => ({
+        ...node,
+        edge: { featherPx: 0, shiftPx: 0 },
+        preparedCoverage: undefined,
+      })),
+    )
+    const packed = packLocalMasks({ localMasks: unfiltered, maskGeometry }, image, true)
+    const atlas = maskBaseAtlasPlan({ localMasks: unfiltered }, true)
+    const layers = new Set(
+      masks.flatMap((root) =>
+        maskCoverageNodes(root).flatMap((mask) =>
+          maskHasEdges(mask)
+            ? [`edge:${maskEdgePixelIdentity(mask)}`]
+            : mask.preparedRangeBase
+              ? [mask.preparedRangeBase.hash]
+              : mask.base
+                ? [mask.base.hash]
+                : [],
+        ),
+      ),
+    ).size
+    const atlasBytes = maskGeometry.canonicalWidth * maskGeometry.canonicalHeight * layers
+    if (atlasBytes > maskCapabilities.maxBaseAtlasBytes)
+      throw new Error(
+        'Mask coverage exceeds the 256 MiB native atlas limit. Reset Mask edges or remove a generated mask.',
+      )
+    return { layers, bytes: packed.byteLength + atlasBytes + atlas.uploadBytes }
+  }
+
+  private async admitRasterPresentation(
+    image: CropSize,
+    maskBytes: number,
+    maskedTexture: boolean,
+    signal: AbortSignal,
+  ) {
+    if (!this.cropAdmission) throw new Error('Raster preview resource admission is unavailable.')
+    const { policy, reservation } = await this.cropAdmission(signal, 'replace-editor-raster')
+    signal.throwIfAborted()
+    validateRasterWorkingSize(
+      image,
+      this.rasterViewport?.(),
+      maskBytes,
+      maskedTexture,
+      policy.vram.effectiveBytes,
+      reservation.vramBytes,
+    )
+  }
+
   async validateWorkingGeometry(
     id: string,
     expectedRevision: number,
@@ -1224,38 +1289,12 @@ export class FullPreviews {
     const native = cropGeometry(prepared.source, prepared.options.crop ?? identityCrop),
       crop = workingGeometry(native, prepared.options.upscaling)
     masks = await this.rangeMasks(id, prepared.options, masks, signal, true)
-    const unfiltered = masks.map((mask) =>
-      mapMaskCoverage(mask, (node) => ({
-        ...node,
-        edge: { featherPx: 0, shiftPx: 0 },
-        preparedCoverage: undefined,
-      })),
-    )
-    const packed = packLocalMasks(
-      { localMasks: unfiltered, maskGeometry: croppedMaskGeometry(prepared.maskGeometry, crop) },
+    const resources = this.workingMaskResources(
+      masks,
+      croppedMaskGeometry(prepared.maskGeometry, crop),
       crop,
-      true,
     )
-    const atlas = maskBaseAtlasPlan({ localMasks: unfiltered }, true)
     const { canonicalWidth: width, canonicalHeight: height } = prepared.maskGeometry
-    const layers = new Set(
-      masks.flatMap((root) =>
-        maskCoverageNodes(root).flatMap((mask) =>
-          maskHasEdges(mask)
-            ? [`edge:${maskEdgePixelIdentity(mask)}`]
-            : mask.preparedRangeBase
-              ? [mask.preparedRangeBase.hash]
-              : mask.base
-                ? [mask.base.hash]
-                : [],
-        ),
-      ),
-    ).size
-    const atlasBytes = width * height * layers
-    if (atlasBytes > maskCapabilities.maxBaseAtlasBytes)
-      throw new Error(
-        'Mask coverage exceeds the 256 MiB native atlas limit. Reset Mask edges or remove a generated mask.',
-      )
     if (masks.some(maskTreeHasEdges)) {
       if (!this.cropAdmission) throw new Error('Mask edge resource admission is unavailable.')
       const memory = maskEdgeMemoryPlan(width, height, masks, await this.cropAdmission(signal))
@@ -1266,15 +1305,10 @@ export class FullPreviews {
     }
     const maskedTexture = hasMaskedTexture({ localMasks: masks })
     if (
-      (layers || maskedTexture || isUpscaled(prepared.options.upscaling)) &&
+      (resources.layers || maskedTexture || isUpscaled(prepared.options.upscaling)) &&
       (prepared.options.processing !== 'hdr-v1' || prepared.options.metadata.hdrJpeg)
     ) {
-      validateRasterWorkingSize(
-        crop,
-        this.rasterViewport?.(),
-        packed.byteLength + atlasBytes + atlas.uploadBytes,
-        maskedTexture,
-      )
+      await this.admitRasterPresentation(crop, resources.bytes, maskedTexture, signal)
     }
     await this.confirmedCropOptions(id, expectedRevision)
     return { native, working: crop }
@@ -1509,6 +1543,7 @@ export class FullPreviews {
                   cachedOnly,
                   regenerate,
                   background,
+                  opensDisplayBitmap: !background && !prepareLinear && !workingOnly,
                   firstSurface,
                   rendererReservation,
                   started,
@@ -2261,6 +2296,17 @@ export class FullPreviews {
     const texturePoint = { ...parameters, maskGeometry: textureGeometry }
     sourceEntry.pins++
     request.linearEntry = sourceEntry
+    // A portable scale may have been accepted on a different device. Refuse an
+    // impossible Editor surface before preparing Texture, including on a cold open.
+    if (flags.opensDisplayBitmap && !hdrSource && isUpscaled(options.upscaling)) {
+      const masks = this.workingMaskResources(
+        parameters.localMasks ?? [],
+        textureGeometry,
+        sourceEntry,
+      )
+      await this.admitRasterPresentation(sourceEntry, masks.bytes, textureActive, signal)
+      check()
+    }
     let matching = recent().find(
       (entry) =>
         entry.variant === variant &&

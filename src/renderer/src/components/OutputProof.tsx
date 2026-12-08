@@ -39,6 +39,7 @@ import {
 import { HdrPresenter } from '../preview/hdr-presenter'
 import { captureHdrPreviewRetirement } from '../preview/hdr-preview-resources'
 import { PreviewPresenter } from '../preview/presenter'
+import { rasterPresentationBudget } from '../preview/raster-presentation-budget'
 import { Button, IconButton } from './ui/Controls'
 import styles from './OutputProof.module.css'
 
@@ -618,7 +619,10 @@ function ProofPixels({
         } else {
           bitmap = await loadFrame(proof.primary, abort.signal, false)
           if (abort.signal.aborted) return
-          presenter = new PreviewPresenter(canvas.current!, false, lost, presented)
+          const surface = canvas.current!
+          const budget = await rasterPresentationBudget(surface, 'proof')
+          if (abort.signal.aborted) return
+          presenter = new PreviewPresenter(surface, budget, lost, presented)
           presenter.setBitmap(bitmap.bitmap)
         }
         if (!abort.signal.aborted) {

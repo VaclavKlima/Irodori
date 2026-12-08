@@ -1,7 +1,7 @@
 # Sources for the Linux desktop runtime
 
-On the [v0.3.4 release page](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.4),
-the Linux app, `Irodori-0.3.4-linux-x64-sources.tar.zst`, `ffmpeg-2b68d2ba.tar.gz`
+On the [v0.3.5 release page](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.5),
+the Linux app, `Irodori-0.3.5-linux-x64-sources.tar.zst`, `ffmpeg-2b68d2ba.tar.gz`
 and `SHA256SUMS` are separate downloads. No source download is required to run the app.
 
 The source companion includes `libraries/` (libvips and its copyleft library

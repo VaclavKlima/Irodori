@@ -4,7 +4,11 @@ import { neutralAdjustments } from '../../../shared/adjustments'
 import type { ManagedImageBytes, ResourcePolicySnapshot } from '../../../shared/resource-policy'
 import { HDR_BITMAP_RESERVATION, hdrPresentationMemory, type HdrMemoryLimits } from './hdr-memory'
 import { HDR_CACHE_MAX_TILES } from './hdr-render-cache'
-import { rasterOverlayBytes } from '../../../shared/raster-preview-resources'
+import {
+  rasterOverlayBytes,
+  rasterPreviewGpuBytes,
+  RASTER_FLOAT_MIP_BYTES_PER_PIXEL,
+} from '../../../shared/raster-preview-resources'
 import type { Size } from './geometry'
 
 /** Half-open physical-pixel clips never composite translucent A over B. */
@@ -87,11 +91,18 @@ export function comparisonMemoryPlan(
       return { ...plan.peak, accepted: plan.accepted }
     }
     const pixels = frame.width * frame.height,
-      canvas =
-        Math.max(1, Math.round(viewport.width * dpr)) *
-        Math.max(1, Math.round(viewport.height * dpr)),
+      surface = {
+        width: Math.max(1, Math.round(viewport.width * dpr)),
+        height: Math.max(1, Math.round(viewport.height * dpr)),
+      },
+      canvas = surface.width * surface.height,
       ramBytes = pixels * 16 * 4 + canvas * 32 + extras.ramBytes,
-      vramBytes = Math.ceil((pixels * 16 * 4) / 3) + canvas * 32 + extras.vramBytes
+      vramBytes = rasterPreviewGpuBytes(
+        surface,
+        pixels * RASTER_FLOAT_MIP_BYTES_PER_PIXEL,
+        extras.vramBytes,
+        32,
+      )
     return {
       ramBytes,
       vramBytes,

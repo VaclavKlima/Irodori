@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { expect, test } from './electron.fixture'
 import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { assertHdrMemory, readHdrMemory } from './hdr-memory-policy.helpers'
 import { testUiMode } from '../scripts/test-ui-mode.mjs'
 
@@ -171,16 +172,6 @@ async function importWithKeyboard(app: ElectronApplication, page: Page) {
   )
 }
 
-async function minimumWindow(app: ElectronApplication, page: Page) {
-  const native = await app.browserWindow(page)
-  await native.evaluate((window) => {
-    window.unmaximize()
-    window.setContentSize(1100, 700)
-  })
-  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1100, 700])
-  return native
-}
-
 async function preferences(page: Page) {
   const { settings, revision, status, issue } = await page.evaluate(() =>
     window.irodori.getResourceSettings(),
@@ -195,10 +186,8 @@ async function openSettings(page: Page) {
   await expect(dialog).toBeVisible()
   await expect(dialog.getByRole('combobox', { name: 'RAM budget mode', exact: true })).toBeEnabled()
   await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
-  await expect(dialog).toContainText('RAW and HDR preview buffers and caches')
-  await expect(dialog).toContainText(
-    'Applies when a preview opens. Other processing and application/driver overhead are additional.',
-  )
+  await expect(dialog).toContainText('Raster, RAW and HDR preview memory')
+  await expect(dialog).toContainText('Applies when a preview opens or a working size is applied.')
   return dialog
 }
 
@@ -256,8 +245,9 @@ async function normalPreview(page: Page) {
 test('Preview memory is a real modal in Editor and Library at 1100x700 with Console, explicit Apply and keyboard recovery', async ({
   irodori,
 }, info) => {
-  const { app, page } = irodori,
-    native = await minimumWindow(app, page)
+  const { app, page } = irodori
+  await setEditorContentSize(app, page, 1100, 700)
+  const native = await app.browserWindow(page)
   await activateButton(page.getByTestId('console-toggle'))
   await expect(page.getByTestId('console-panel')).toBeVisible()
   const initial = await preferences(page)
@@ -395,7 +385,7 @@ test('real Sony preview keeps active limits and edits while saved budgets apply 
   test.setTimeout(180000)
   let { page } = irodori
   try {
-    await minimumWindow(irodori.app, page)
+    await setEditorContentSize(irodori.app, page, 1100, 700)
     await setCustomBudgets(page, '2', '2')
     const initialPreferences = await preferences(page)
     expect(initialPreferences.settings).toEqual({ version: 1, ramMiB: 2048, vramMiB: 2048 })

@@ -82,6 +82,7 @@ import {
 import type { ReserveNativeMask } from '../preview/native-mask-relay'
 import { maskPixelTarget } from '../preview/native-mask-reservation'
 import { PreviewPresenter } from '../preview/presenter'
+import { rasterPresentationBudget } from '../preview/raster-presentation-budget'
 import { CropOverlay } from './CropOverlay'
 import { GradientOverlay } from './GradientOverlay'
 import styles from './PhotoPreview.module.css'
@@ -1432,11 +1433,16 @@ function CurrentPhotoPreview({
     } else if (!gpuError) {
       setRasterFrame((previous) => (previous?.key === canvasKey ? null : previous))
       void hdrRetirement.current
-        .then(() => {
+        .then(async () => {
+          if (!active || image.current !== canvas) return
+          const budget =
+            presenterRoute === 'raster-preview'
+              ? null
+              : await rasterPresentationBudget(canvas, 'editor')
           if (!active || image.current !== canvas) return
           activePresenter = new PreviewPresenter(
             canvas,
-            presenterRoute === 'raster-preview',
+            budget,
             fail,
             () => {
               if (active && !failed && presenter.current === activePresenter) {
@@ -2619,18 +2625,20 @@ function CurrentPhotoPreview({
                       <span>{maskEdgeCoverage.error}</span>
                       <button onClick={maskEdgeCoverage.retry}>Retry GPU</button>
                     </>
-                  ) : gpuError ? (
+                  ) : gpuError || full.error || comparisonError ? (
                     <>
-                      <span>GPU preview unavailable</span>
-                      <span style={{ maxWidth: 480, overflowWrap: 'anywhere' }}>{gpuError}</span>
-                      <button onClick={retryGpu}>Retry GPU</button>
+                      <span>
+                        {gpuError
+                          ? 'GPU preview unavailable'
+                          : comparisonError
+                            ? 'Could not load this comparison.'
+                            : 'Could not load this preview.'}
+                      </span>
+                      <span className={styles.errorDetail}>
+                        {gpuError || comparisonError || full.error}
+                      </span>
+                      {gpuError && <button onClick={retryGpu}>Retry GPU</button>}
                     </>
-                  ) : full.error || comparisonError ? (
-                    <span>
-                      {comparisonError
-                        ? 'Could not load this comparison.'
-                        : 'Could not load this preview.'}
-                    </span>
                   ) : (
                     <>
                       <ProgressSpinner />

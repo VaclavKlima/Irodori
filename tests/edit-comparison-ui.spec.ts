@@ -87,7 +87,7 @@ window.editPair={
    const canvas=document.createElement('canvas');canvas.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none';clip.append(canvas);canvases.push(canvas);
    const gl=canvas.getContext('webgl2',{alpha:true,premultipliedAlpha:false,antialias:false,preserveDrawingBuffer:true});
    if(!gl)throw Error('Two-slot WebGL2 unavailable');contexts.push(gl);
-   const presenter=new PreviewPresenter(canvas,false,(reason)=>lost.push(reason),()=>receipts(i));presenters.push(presenter);
+   const presenter=new PreviewPresenter(canvas,{gpuBytes:512*1024**2},(reason)=>lost.push(reason),()=>receipts(i));presenters.push(presenter);
    presenter.setReadOnlyComparison();
    presenter.setWorking({width:8,height:6,data:new Float32Array(input[i]),identity:'member-'+i,transform:structuredClone(srgbTransform)});
   }

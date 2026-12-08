@@ -1,4 +1,8 @@
-import { validateManagedImageBytes, type ManagedImageBytes } from '../../../shared/resource-policy'
+import {
+  validateManagedImageBytes,
+  type ManagedImageBytes,
+  type ResourceAdapterIdentity,
+} from '../../../shared/resource-policy'
 
 export interface ImageResourceOwner {
   release(): void
@@ -8,32 +12,43 @@ export interface ImageResourceOwner {
 
 /** Logical ownership upper bounds, independent of DOM membership and process RSS. */
 export class ImageResourceOwners {
-  private readonly owners = new Map<symbol, () => ManagedImageBytes>()
-  register(read: () => ManagedImageBytes): ImageResourceOwner {
-    const id = Symbol('image owner')
-    this.owners.set(id, read)
+  private readonly owners = new Map<ImageResourceOwner, () => ManagedImageBytes>()
+  private editor?: { owner: ImageResourceOwner; adapter: ResourceAdapterIdentity | null }
+  get editorRaster() {
+    return this.editor
+  }
+  register(
+    read: () => ManagedImageBytes,
+    editorAdapter?: ResourceAdapterIdentity | null,
+  ): ImageResourceOwner {
     let released = false,
       retired = false
     const release = () => {
       if (released) return
       released = true
-      this.owners.delete(id)
+      this.owners.delete(owner)
+      if (this.editor?.owner === owner) this.editor = undefined
     }
-    return {
+    const owner: ImageResourceOwner = {
       release,
       retire: (drained) => {
         if (released || retired) return
         const bytes = this.copy(read())
         retired = true
-        this.owners.set(id, () => bytes)
+        if (this.editor?.owner === owner) this.editor = undefined
+        this.owners.set(owner, () => bytes)
         void drained.then(release, release)
       },
     }
+    this.owners.set(owner, read)
+    if (editorAdapter !== undefined) this.editor = { owner, adapter: editorAdapter }
+    return owner
   }
-  snapshot(): ManagedImageBytes {
+  snapshot(except?: ImageResourceOwner): ManagedImageBytes {
     let ramBytes = 0,
       vramBytes = 0
-    for (const read of this.owners.values()) {
+    for (const [owner, read] of this.owners) {
+      if (owner === except) continue
       const bytes = this.copy(read())
       ramBytes += bytes.ramBytes
       vramBytes += bytes.vramBytes

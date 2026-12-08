@@ -30,7 +30,7 @@ window.runPreparedRaster=async(activeLight=false,requestedDpr=1)=>{
   owners=[];
  const create=async prepared=>{
   const canvas=document.createElement('canvas');document.body.append(canvas);let failure='',stats,clip,analysisFailure='';
-  const presenter=new PreviewPresenter(canvas,false,reason=>{failure=reason},undefined,value=>{if(value)stats=value},undefined,reason=>{if(reason)analysisFailure=reason},undefined,value=>{if(value)clip=value},reason=>{if(reason)analysisFailure=reason}),gl=canvas.getContext('webgl2');
+  const presenter=new PreviewPresenter(canvas,{gpuBytes:512*1024**2},reason=>{failure=reason},undefined,value=>{if(value)stats=value},undefined,reason=>{if(reason)analysisFailure=reason},undefined,value=>{if(value)clip=value},reason=>{if(reason)analysisFailure=reason}),gl=canvas.getContext('webgl2');
   if(!gl)throw new Error('WebGL2 unavailable.');gl.disable(gl.DITHER);
   presenter.setWorking({width,height,data,transform:srgbTransform,sourceSha256,...(prepared?{preparedMasks}:{})});
   const extension=gl.getExtension('WEBGL_debug_renderer_info'),gpu=extension?{vendor:gl.getParameter(extension.UNMASKED_VENDOR_WEBGL),renderer:gl.getParameter(extension.UNMASKED_RENDERER_WEBGL)}:{vendor:gl.getParameter(gl.VENDOR),renderer:gl.getParameter(gl.RENDERER),unmasked:false};

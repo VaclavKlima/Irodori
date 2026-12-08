@@ -30,9 +30,9 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi {
     adapter: import('./resource-policy').ResourceAdapterIdentity | null,
   ): Promise<import('./resource-policy').ResourcePolicySnapshot>
   onImageResourceQuery(
-    listener: () =>
-      | import('./resource-policy').ManagedImageBytes
-      | Promise<import('./resource-policy').ManagedImageBytes>,
+    listener: (
+      scope: 'all' | 'replace-editor-raster',
+    ) => import('./resource-policy').RendererImageInventory,
   ): () => void
   getExportCapabilities(): Promise<import('./export').ExportCapabilities>
   getExportPreferences(): Promise<import('./export').ExportPreferences>

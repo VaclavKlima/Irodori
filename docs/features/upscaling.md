@@ -25,18 +25,61 @@ flag is discarded. Jobs accepted under the earlier policy retain their frozen
 sizing. The edge limit is 32,768 pixels and the image limit is 33,554,432 pixels.
 Available memory and codec limits also apply.
 
-The raster Editor has a 512 MiB GPU preview budget. Before saving an enlargement,
-Irodori checks the floating-point image and its mipmaps, the display surface and
-the current masks. Masked Texture also needs its filtered pixels, coverage and
-temporary textures. If the proposed size exceeds the budget, the panel reports
-the estimated MiB and keeps the current preview and history. For a size already
-saved by an earlier build, use **Undo** or **Reset to 1×**. Reset works even
-while the panel is waiting for crop dimensions.
+The raster Editor uses **Settings → Preview memory** when checking an enlargement.
+Automatic leaves headroom on a verified GPU; if Irodori cannot identify the
+presenting adapter, it uses the labelled 2 GiB planning budget, not the capacity
+of another installed GPU. Custom uses the effective GPU budget shown in Settings.
+Neither is a guarantee of free physical memory.
+
+Before saving, Irodori budgets the floating-point image and its mipmaps, the
+display bitmap and surface, masks and memory already in use. Unused cached
+bitmaps can be evicted to make room; displayed or in-flight images cannot.
+Masked Texture also needs its filtered pixels, coverage and temporary textures.
+A refusal shows the estimated MiB needed and remaining, and keeps the current
+preview and history. Choose a
+smaller size, or change the memory setting and **Retry**. For a size already saved
+on another device, **Undo** or **Reset to 1×** remains available. The separate
+whole-frame limit above, masked Texture’s 24 MP limit and hardware texture limits
+still apply; increasing the budget does not change them. Preparing the image
+can also need more temporary memory than displaying the finished preview.
 
 The editing MCP exposes the same scale in edit capabilities and confirmed
 settings. Send `upscaling: { version: 1, method: "lanczos3", scale: 1.25 }` to
 `irodori_update_edits` at the photo's expected revision. The preview context
 reports the resulting working grid for region inspection.
+
+## Adaptive raster budget on Bazzite, December 8, 2026
+
+For [#190](https://github.com/VaclavKlima/Irodori/issues/190), an isolated Editor
+opened a generated patterned 3440 × 1440 JPEG, cropped to 2325 × 1247 with three
+radial Texture masks. A custom 512 MiB budget refused 2× and left the displayed
+1× image and history intact. On the RX 7900 XTX (RADV, Mesa 26.3.1), Automatic
+matched the presenting adapter and resolved to **6140 MiB**. Retry displayed
+4650 × 2494. At 100%, Texture changed samples inside the masks and preserved
+the native pixels outside. Undo, Redo with a custom 2048 MiB request, full-size
+SDR JPEG export, restart, and original-byte checks passed.
+
+On the Ryzen 9 7900X3D integrated Radeon, Automatic used **128 MiB** of the
+adapter’s reported **512 MiB**. A 2048 MiB request was clamped to 512 MiB: both
+retries refused 2× and retained the usable native preview and history. This
+device did not borrow the discrete GPU’s capacity. A separate 4230 × 2160
+masked case initially passed Apply but failed during bitmap handoff. Admission
+now reserves the incoming display bitmap and WebGL reclaims only idle cache
+entries when needed. The isolated integrated-GPU case then displayed at 1.5×
+and reset to 1× even while the crop dimensions read was unavailable (17.3 s
+rerun); the constrained 2× retry and recovery passed separately in 8.9 s.
+
+Fourteen background targets and their fast checks passed 1204 cases in 221.4 s.
+Four foreground targets in an isolated Mutter 51.1 Wayland session passed 1174
+cases in 144.3 s, including GPU loss/retry, split comparison and minimum-size
+layout. After the cache fix, eight foreground targets (`export-enlargement-ui`,
+`frame-cache`, `upscaling-model`, `raster-presentation-lifecycle`,
+`image-resource-query-ui`, `export-proof-ui`, `masked-texture-raster-webgl`,
+`crop-preview-cache`) and their fast checks passed **1196 cases in 164.8 s**.
+These counts include shared fast checks; none of the passing invocations skipped a case.
+No comprehensive suite, performance benchmark or Apple Silicon acceptance is
+claimed. [Apple Silicon verification](https://github.com/VaclavKlima/Irodori/issues/160#issuecomment-7529551091)
+remains open.
 
 ## Bazzite verification, December 1, 2026
 

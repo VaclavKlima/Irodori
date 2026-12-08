@@ -196,7 +196,7 @@ process.on('message',async ({path,output,type})=>{
                   ).irodoriBenchmark.PreviewPresenter
                   // Match the application: present RGBA immediately through Canvas2D, then
                   // prepare the WebGL editing surface after first display (measured below).
-                  presenter = new Constructor(canvas, true, () => {
+                  presenter = new Constructor(canvas, null, () => {
                     throw new Error('Benchmark context lost')
                   })
                   presenter.setBitmap(cache.benchmarkBitmap)

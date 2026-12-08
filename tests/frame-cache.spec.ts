@@ -46,6 +46,28 @@ test('bitmap LRU bounds memory, protects active frames, and closes each evicted 
   expect(closed).toEqual(['b', 'c', 'a', 'huge'])
 })
 
+test('presentation pressure reclaims only enough idle frames; pins and transfer reservations survive', () => {
+  const cache = new BitmapCache(),
+    closed: string[] = []
+  const store = (id: string) =>
+    cache.insert(descriptor(id), { close: () => closed.push(id) } as unknown as ImageBitmap)
+  const active = store('active'),
+    transferring = cache.reserve(8192)
+  store('old').release()
+  store('recent').release()
+  expect(cache.pinnedBytes).toBe(4096 + 8192)
+  expect(cache.reclaim(1)).toBe(4096)
+  expect(closed).toEqual(['old'])
+  expect(cache.reclaim(cache.bytes)).toBe(4096)
+  expect(cache.bytes).toBe(cache.pinnedBytes)
+  expect(closed).toEqual(['old', 'recent'])
+  transferring()
+  active.release()
+  expect(cache.pinnedBytes).toBe(0)
+  expect(cache.reclaim(4096)).toBe(4096)
+  expect(closed).toEqual(['old', 'recent', 'active'])
+})
+
 test('bitmap reuse requires the exact frame identity and validates dimensions before lookup', () => {
   const cache = new BitmapCache(),
     first = descriptor('photo'),

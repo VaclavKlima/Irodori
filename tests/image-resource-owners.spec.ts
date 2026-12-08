@@ -69,6 +69,22 @@ test('resource owners retain detached work until its drain and return immutable 
   expect(owners.snapshot()).toEqual({ ramBytes: 0, vramBytes: 0 })
 })
 
+test('raster replacement excludes only the active editor, never a proof or a retiring owner', async () => {
+  const owners = new ImageResourceOwners(),
+    drain = gate()
+  const editor = owners.register(() => ({ ramBytes: 10, vramBytes: 20 }), null)
+  const proof = owners.register(() => ({ ramBytes: 30, vramBytes: 40 }))
+  expect(owners.snapshot(owners.editorRaster?.owner)).toEqual({ ramBytes: 30, vramBytes: 40 })
+  expect(owners.snapshot(proof)).toEqual({ ramBytes: 10, vramBytes: 20 })
+  editor.retire(drain.promise)
+  expect(owners.editorRaster).toBeUndefined()
+  expect(owners.snapshot()).toEqual({ ramBytes: 40, vramBytes: 60 })
+  drain.resolve()
+  await drain.promise
+  expect(owners.snapshot()).toEqual({ ramBytes: 30, vramBytes: 40 })
+  proof.release()
+})
+
 test('malformed and overflowing image ownership never turns into zero available reservations', () => {
   const owners = new ImageResourceOwners()
   const bad = owners.register(() => ({ ramBytes: NaN, vramBytes: 0 }))
@@ -95,7 +111,7 @@ test('image queries isolate nonces, validate specific byte counts and detach aft
   wire.reply(bytes)
   const result = await pending
   bytes.ramBytes = 0
-  expect(result).toEqual({ ramBytes: 12345, vramBytes: 67890 })
+  expect(result).toEqual({ reservation: { ramBytes: 12345, vramBytes: 67890 }, adapter: null })
   expect(Object.isFrozen(result)).toBe(true)
   expect(wire.detached).toBe(1)
 })

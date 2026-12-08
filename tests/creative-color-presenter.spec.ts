@@ -81,7 +81,7 @@ window.presenterHarness={
    gl.texImage2D=(...args)=>{uploads++;return realUpload(...args)};
    gl.drawArrays=(...args)=>{draws++;return realDraw(...args)};
   }else gl=null;
-  presenter=new PreviewPresenter(canvas,fallback,()=>lost++);
+  presenter=new PreviewPresenter(canvas,fallback ? null : {gpuBytes:512*1024**2},()=>lost++);
   if(fallback){
    proof=await createImageBitmap(new ImageData(renderAdjustments(new Float32Array(source),neutralAdjustments,srgbTransform),source.length/4,1));
    presenter.setBitmap(proof);

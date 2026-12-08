@@ -79,7 +79,7 @@ import { PhotoPreview } from './components/PhotoPreview'
 import { selectEditorPreviewPolicy } from '../../shared/editor-preview-policy'
 import styles from './App.module.css'
 import { imageResourceOwners } from './preview/image-resource-owners'
-import { rendererImageResources } from './preview/hdr-preview-resources'
+import { liveRendererImageBytes } from './preview/hdr-preview-resources'
 import littleJizo from '../../../assets/app/icons/generated/icon-64.png'
 
 interface MenuState {
@@ -110,12 +110,14 @@ const comparisonModes = [
 export function App() {
   useEffect(
     () =>
-      window.irodori.onImageResourceQuery(() => {
-        const fixed = rendererImageResources(),
-          live = imageResourceOwners.snapshot()
+      window.irodori.onImageResourceQuery((scope) => {
+        // The current photograph stays live during worker preparation. Only the subsequent
+        // presentation phase replaces its owner; proofs, caches and pending drains still count.
+        const replacing =
+          scope === 'replace-editor-raster' ? imageResourceOwners.editorRaster : undefined
         return {
-          ramBytes: fixed.ramBytes + live.ramBytes,
-          vramBytes: fixed.vramBytes + live.vramBytes,
+          reservation: liveRendererImageBytes(replacing?.owner, scope === 'replace-editor-raster'),
+          adapter: replacing?.adapter ?? null,
         }
       }),
     [],
