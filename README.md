@@ -4,6 +4,30 @@ _Personal photo editing_
 
 A local desktop photo editor with an integrated agent console. The current milestone provides **opening photo folders in place, importing from cards and drives, portable edit history, nondestructive exposure, contrast, highlights, shadows, whites, blacks, Saturation/Vibrance, and lens edits, shared Undo/Redo, camera-aware RAW white balance, RGB histograms, clipping overlays, Before/After comparison, MCP pixel inspection, experimental Sony RAW HDR/SDR preview, and individual/batch SDR/HDR JPEG export** in an Electron desktop workspace. [GitHub Issues](https://github.com/VaclavKlima/Irodori/issues) owns task scope, priority and completion. The [professional-editing guide](docs/features/professional-editing.md) records delivered tools and technical limits; the [legacy task map](docs/features/README.md#workspace-feedback-backlog) preserves old TODO references.
 
+## Install Irodori
+
+[Irodori v0.3.0](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.0) is a **source release**, not a ready-to-run app. There is no public desktop installer for this version. The separate `camera-runtime` download is not the photo editor. [Track desktop downloads](https://github.com/VaclavKlima/Irodori/issues/175) if you prefer not to compile.
+
+To build a local app on **Linux x86-64** (tested on Bazzite) or **Apple Silicon macOS**:
+
+1. Download [Source code (.tar.gz)](https://github.com/VaclavKlima/Irodori/archive/refs/tags/v0.3.0.tar.gz), extract it somewhere you can keep, and open a terminal in `Irodori-0.3.0`. The archive contains the app's build inputs but omits test photographs; use a Git clone if you need the full photographic test suite.
+2. Install Node.js 24 LTS (or newer), npm, Rust with Cargo, Python 3, a C/C++ toolchain and an archiver. On Linux you also need GNU Make, CMake, NASM, `patch`, `curl` and `tar`. Then install the locked dependencies and Electron:
+
+   ```sh
+   npm ci --include=optional
+   npm run setup:electron
+   ```
+
+3. Build the [native helpers for your platform](#native-prerequisites). This step is required even if `npm ci` succeeded.
+4. Package and open the app:
+
+   - **Linux:** Run `npm run package:desktop -- --install-launcher`, then choose **Irodori** from Applications. You can also run `./dist/Irodori-linux-x64/irodori`. Keep the whole `dist/Irodori-linux-x64` directory in place: the menu entry points there. For an optional GNOME desktop shortcut, copy `io.github.vaclavklima.Irodori.desktop` from `~/.local/share/applications/` (or `$XDG_DATA_HOME/applications/`) to your Desktop folder, mark the copy executable, and choose **Allow Launching** if prompted. This needs desktop icons enabled; the Applications entry does not.
+   - **macOS:** Run `npm run package:desktop`, then copy `dist/Irodori-darwin-arm64/Irodori.app` to your Applications folder in Finder. This is an unsigned local build, not a signed or notarized download.
+
+There is no Windows installer or supported Windows packaging command yet. On first launch, choose **Open Folder** to edit photos where they are; installing the application does not import or move originals.
+
+## Editing features
+
 The ongoing professional-editing work adds crop/straighten, eight-range HSL,
 three-way grading and **Detail** controls for Luminance noise, Color noise,
 Sharpening, Radius and Threshold. Detail updates the preview when a gesture is
@@ -167,19 +191,24 @@ Development and Electron test launches require a graphical session or a provisio
 
 ### Native prerequisites
 
-macOS arm64 and Linux x64 builds require the native HDR clipping-mask host and the accepted native HDR encoder. Linux additionally requires its native RAW source host. The CPU presentation entry point was retired. `npm ci` does not create their ignored runtime directories. Supply the matching checked distributions, or build them from the pinned sources:
+From the extracted source directory or repository root, build the HDR clipping-mask helper on **both** Apple Silicon and Linux x64:
 
 ```sh
 npm run build:cpu-native
-# Linux x64 only:
-npm run build:raw-native -- /absolute/path/LibRaw-0.22.1.tar.gz
-IRODORI_CODEC_ARCHIVE_DIR=/absolute/path/to/verified-codec-archives npm run build:export-native
 ```
 
-The mask build needs Rust, a C++17 compiler, Python 3 and an archiver, with no Cargo crate downloads. macOS codec builds use CMake and the existing C++ host; Linux codec builds also use Rust.
+**Linux x64 only:** fetch the pinned source archives and build the RAW and HDR JPEG helpers. The builders verify the exact archive SHA-256 values before compiling; a different upstream version is not a substitute.
 
-The HDR codec build also needs `patch`. On Apple Silicon the supplied v3 C++
-helper and checksum are a pair; a stale v2 manifest is refused. The
+```sh
+mkdir -p artifacts/release-inputs
+curl -fL https://www.libraw.org/data/LibRaw-0.22.1.tar.gz -o artifacts/release-inputs/LibRaw-0.22.1.tar.gz
+curl -fL https://codeload.github.com/google/libultrahdr/tar.gz/refs/tags/v2.0.2 -o artifacts/release-inputs/source.tar.gz
+curl -fL https://codeload.github.com/libjpeg-turbo/libjpeg-turbo/tar.gz/refs/tags/3.1.0 -o artifacts/release-inputs/jpeg.tar.gz
+npm run build:raw-native -- "$PWD/artifacts/release-inputs/LibRaw-0.22.1.tar.gz"
+IRODORI_CODEC_ARCHIVE_DIR="$PWD/artifacts/release-inputs" npm run build:export-native
+```
+
+**Apple Silicon:** the source release already includes the accepted v3 C++ HDR JPEG helper and its checksum. There is no separate native RAW build on macOS. To rebuild the encoder from source instead, install CMake, Make and `patch`, then run `npm run build:export-native`. The
 [Mac upgrade comparison](native/irodori-codec/README.md#apple-silicon-v3-qualification--december-7-2026)
 verified full-size photographic output against the previous Mac encoder and
 the packaged Editor. The [Bazzite qualification](native/irodori-codec/README.md#v3-correction-and-bazzite-acceptance)
