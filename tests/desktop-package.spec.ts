@@ -120,6 +120,8 @@ test(
       expect(runtime.root).toContain(
         join(process.platform === 'darwin' ? 'Resources' : 'resources', 'app'),
       )
+      for (const name of ['LICENSE', 'NOTICE'])
+        expect(await readFile(join(runtime.root, name), 'utf8')).toBe(await readFile(name, 'utf8'))
       for (const path of [
         'out/main/preview-worker.js',
         'out/main/catalog-worker.js',
