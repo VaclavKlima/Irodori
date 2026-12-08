@@ -4,7 +4,7 @@ These are maintainer steps for **Bazzite x86-64**; none publishes a release or c
 Normal local packaging still uses `npm run package:desktop`.
 
 1. Start with a clean checkout, `npm ci --include=optional` and `npm run setup:electron`.
-   Prepare the two codec archives from the [native prerequisites](../../README.md#native-prerequisites).
+   Prepare the two codec archives from the [native prerequisites](../../docs/install.md#native-prerequisites).
 2. With the documented compilers and `patch` on `PATH`, run
    `sh scripts/release/build-linux-helpers.sh /absolute/path/to/codec-archives`.
    This uses bubblewrap and a neutral build path without network access.
