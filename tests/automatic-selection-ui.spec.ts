@@ -2,6 +2,7 @@ import { expect, test } from './electron.fixture'
 import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
 import { navigateInspector } from './inspector.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { createMask, maskDetailTab } from './mask-panel.helpers'
 import { skyModelNotice } from '../src/shared/sky-model-license'
 
@@ -11,7 +12,7 @@ test('Select Sky starts without guides, requires visible acceptance, and retains
   test.setTimeout(120000)
   const { app } = irodori
   let { page } = irodori
-  await (await app.browserWindow(page)).evaluate((window) => window.setContentSize(1100, 700))
+  await setEditorContentSize(app, page, 1100, 700)
   await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
   await importPhotos(
     app,
@@ -163,7 +164,7 @@ test('Select Background shares explicit root and compound acceptance, retained c
   test.setTimeout(240000)
   const { app } = irodori
   let { page } = irodori
-  await (await app.browserWindow(page)).evaluate((window) => window.setContentSize(1100, 700))
+  await setEditorContentSize(app, page, 1100, 700)
   await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
   await importPhotos(
     app,

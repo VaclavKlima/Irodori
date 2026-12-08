@@ -29,6 +29,7 @@ import { importPhotos } from './import.helpers'
 import { completedTask } from './professional-editing-acceptance.helpers'
 import { captureWindow } from './window-capture.helpers'
 import { navigateInspector } from './inspector.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { skyModelNotice } from '../src/shared/sky-model-license'
 
 const executable =
@@ -402,11 +403,7 @@ test(
           beforeSelection.settings,
         )
       await page.getByTestId('console-toggle').click()
-      const native = await app.browserWindow(page)
-      await native.evaluate((w) => {
-        w.unmaximize()
-        w.setContentSize(1100, 700)
-      })
+      await setEditorContentSize(app, page, 1100, 700)
       await captureWindow(app, page, info.outputPath('packaged-minimum.png'))
       await navigateInspector(page, 'Masks')
       await page.getByRole('button', { name: 'Create mask', exact: true }).click()

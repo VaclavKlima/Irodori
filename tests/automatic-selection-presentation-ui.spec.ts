@@ -4,6 +4,7 @@ import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
 import { navigateInspector } from './inspector.helpers'
 import { createMask } from './mask-panel.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { captureWindow } from './window-capture.helpers'
 
 const nativeCapture = foregroundTest(
@@ -27,7 +28,7 @@ for (const fixture of [
     nativeCapture,
     async ({ irodori: { app, page } }, info) => {
       test.setTimeout(120000)
-      await (await app.browserWindow(page)).evaluate((window) => window.setContentSize(1100, 700))
+      await setEditorContentSize(app, page, 1100, 700)
       await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
       await importPhotos(app, page, [fixture.path], true, 'keyboard')
       await activateButton(page.getByTestId('console-toggle'))
