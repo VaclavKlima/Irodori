@@ -1,3 +1,5 @@
+import type { CompositorOutputMode, DisplayCapabilities } from './hdr'
+
 /** Shared preview preference and isolated diagnostic helpers; physical output is unverified. */
 export type PreviewPreference = 'auto' | 'hdr' | 'sdr'
 export interface DiagnosticTarget {
@@ -13,6 +15,25 @@ export function linearHeadroom(stops: unknown): number | null {
   if (typeof stops !== 'number' || !Number.isFinite(stops) || stops < 0) return null
   const ratio = 2 ** stops
   return Number.isFinite(ratio) ? ratio : null
+}
+
+/** The Editor and output proof can have different preferences, but use the same physical output. */
+export function hdrDisplaySupport(
+  caps: DisplayCapabilities | undefined,
+  compositor: CompositorOutputMode | undefined,
+) {
+  const headroom = linearHeadroom(caps?.headroomStops)
+  let unavailable: string | null = null
+  if (!caps?.hardware) unavailable = 'A hardware WebGPU adapter is unavailable.'
+  else if (!caps.extended) unavailable = 'Extended canvas is unsupported.'
+  // An SDR output can report a positive ratio (for example 80/77). Preserve it for diagnostics.
+  else if (compositor === 'sdr')
+    unavailable = 'GNOME is sending an SDR signal to the current monitor.'
+  else if (compositor === 'unknown')
+    unavailable = 'The GNOME output mode for the current monitor could not be confirmed.'
+  else if (headroom === null) unavailable = 'Display headroom is unavailable.'
+  else if (headroom <= 1) unavailable = 'The current monitor reports no HDR headroom.'
+  return { headroom, unavailable }
 }
 
 export function diagnosticTarget(

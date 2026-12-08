@@ -7,21 +7,7 @@ import {
   type DisplayCapabilities,
   type DisplayTarget,
 } from '../shared/hdr'
-import { linearHeadroom, type PreviewPreference } from '../shared/hdr-display'
-
-function hdrUnavailable(
-  caps: DisplayCapabilities,
-  headroom: number | null,
-  compositor: CompositorOutputMode | undefined,
-): string | null {
-  if (!caps.hardware) return 'A hardware WebGPU adapter is unavailable.'
-  if (!caps.extended) return 'Extended canvas is unsupported.'
-  if (compositor === 'sdr') return 'GNOME is sending an SDR signal to the current monitor.'
-  if (compositor === 'unknown')
-    return 'The GNOME output mode for the current monitor could not be confirmed.'
-  if (headroom === null) return 'Display headroom is unavailable.'
-  return headroom > 1 ? null : 'The current monitor reports no HDR headroom.'
-}
+import { hdrDisplaySupport, type PreviewPreference } from '../shared/hdr-display'
 
 export class DisplayState {
   private presentation?: import('../shared/preview-diagnostics').PreviewPresentation
@@ -113,11 +99,8 @@ export class DisplayState {
   }
   private recompute() {
     const caps = this.capabilities,
-      headroom = linearHeadroom(caps.headroomStops),
       compositorMode = this.compositorMode?.(caps.monitor)
-    // Chromium can report log2(80/77) stops for a gamma-2.2 SDR output. Keep that
-    // reported headroom, but don't treat it as an HDR signal or invent a cutoff.
-    const unavailable = hdrUnavailable(caps, headroom, compositorMode)
+    const { headroom, unavailable } = hdrDisplaySupport(caps, compositorMode)
     const hdr = this.preference !== 'sdr' && unavailable === null
     this.state = {
       generation: this.state.generation + 1,
