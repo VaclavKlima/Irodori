@@ -1,0 +1,41 @@
+# Editing with Irodori
+
+## Open your photos
+
+Use **Open Folder** to work where the files already live. Its menu also offers **Open Files…** and **Open Folder with Subfolders…**. Use **Import** when you want copies: choose a card or folder, review the photos, then **Choose destination**. Import leaves the source files in place. A read-only folder can be browsed and exported; import into a writable folder to edit.
+
+In **Library**, search by filename, camera, lens or capture date. Double-click a photo or press **Enter** to open it in **Editor**. The **Photos** panel lets you move through the folder without leaving the editor.
+
+## Two ways to edit, one history
+
+```mermaid
+flowchart LR
+    M["Move a slider"] --> H["Photo's edit history"]
+    C["Ask Codex (optional)"] --> H
+    H --> V["Save a named Version"]
+    H --> J["Export a new JPEG"]
+```
+
+Try **Crop and straighten**, shape contrast with a [tone curve](features/tone-curves.md), or open **Masks** to [brush or draw a gradient](features/local-adjustments.md) over just part of the frame. Use **Undo** to step back. In **Versions**, save two looks, compare the same region and restore the one you prefer. Saved Versions survive a restart.
+
+Manual editing works locally without sign-in. If you want help, install a compatible Codex CLI, open **Console → Connect Codex**, sign in and review the hooks. Try “Lift the shadows a little, but leave the exposure alone.” The online assistant can receive prompts, photo previews and tool results. Its supported edits appear in the same controls and Undo history as yours. See [Console setup and limits](features/agent-console.md#using-the-console).
+
+## Compare light and detail
+
+- With the preview focused, press **Y** for a split comparison or `\` for Before. Before keeps your current framing and lens corrections.
+- Double-click to switch between Fit and **100%** (one decoded pixel per CSS pixel). Drag to pan; pinch or Ctrl-scroll to zoom around the pointer.
+- Use the histogram and clipping indicators to inspect tones. For supported Sony RAW files, **Color → As Shot** uses the camera’s recorded white balance. See [histograms and white balance](raw-processing.md#white-balance-statistics-and-comparison) for the differences between SDR and HDR readouts.
+
+## Select and remove photographs
+
+Ctrl/Cmd-click to select individual photos or Shift-click for a range. In the Editor, a range across stack covers includes their members, even when collapsed; Library lists photos individually. Check the selection count before exporting or removing a group. **Remove from Library** removes membership on this device after confirmation, not original files or saved edits. Open the folder again to add them back.
+
+## Take your edits with you
+
+Close Irodori and copy the **whole photo folder**, including `Irodori.settings.sqlite` and any `.irodori` merge-result directories. Open that folder on the other device. Its Library builds new thumbnails, but your edit history, masks and Versions travel with the photos. If a previously known drive mounts at a different path, use **Locate Folder**.
+
+## Export and merge
+
+Select one or more photos and choose **Export**. Quick presets write JPEGs at full working size; **Custom…** lets you choose output dimensions, names and metadata and [preview the encoded result](features/output-proof.md). Existing files are renamed or skipped, not overwritten. HDR JPEGs include an SDR image for ordinary viewers and a gain map for compatible HDR viewers. See [JPEG export](features/export.md) for supported inputs and outputs.
+
+For an **experimental** workflow with compatible Sony RAW captures, select the originals and choose **Actions → Merge selected photos to HDR…** or **Stack selected photos for noise reduction…**. Review the alignment and crop before merging. The result is a separate editable photo; the sources remain in place. Read the [merge guide](merge-processing.md) for camera and sequence limits.

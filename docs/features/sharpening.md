@@ -73,5 +73,5 @@ Validate radius and allocation bounds before committing settings. Unsupported GP
 
 ## References
 
-- [Native-pixel preview contract](../../README.md#preview-controls), [input design](../input-design.md), and [noise reduction](noise-reduction.md).
+- [Native-pixel preview controls](../using-irodori.md#compare-light-and-detail), [input design](../input-design.md), and [noise reduction](noise-reduction.md).
 - [Export output preparation](export.md).

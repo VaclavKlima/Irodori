@@ -62,5 +62,5 @@ Reject unsupported/missing sources, unreliable alignment, inadequate coverage, o
 
 ## References
 
-- [Managed library and deletion](../../README.md#select-and-delete-photographs), [library implementation](../../src/main/library.ts), and [RAW contracts](../raw-processing.md).
+- [Selection and removal from the Library](../using-irodori.md#select-and-remove-photographs), [library implementation](../../src/main/library.ts), and [RAW contracts](../raw-processing.md).
 - [HDR master storage](hdr-processing.md), [local mask coordinates](local-adjustments.md), and [verification policy](README.md#evidence-and-acceptance-policy).

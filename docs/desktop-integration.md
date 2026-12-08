@@ -12,13 +12,7 @@ and deterministic Lanczos3 reduction, and strips metadata only from derivatives.
 
 ## Build on the target host
 
-```sh
-npm ci
-npm run setup:electron
-npm run package:desktop
-```
-
-Prepare the [host-native helpers](../README.md#linux-x64-native-prerequisites) before packaging. In particular, run `npm run build:cpu-native` after changing the pinned Electron runtime. A helper built against an older Electron/V8/Chromium tuple is not a valid substitute on macOS or Linux.
+Follow [Build from source](install.md#build-from-source) to install dependencies, prepare the host-native helpers and package the app, in that order. In particular, rerun `npm run build:cpu-native` after changing the pinned Electron runtime. A helper built against an older Electron/V8/Chromium tuple is not a valid substitute on macOS or Linux.
 Packaging uses [@electron/packager](https://electron.github.io/packager/main/interfaces/Options.html)
 and the installed Electron version for the current host/architecture. It produces
 `dist/Irodori-darwin-<arch>/Irodori.app` or `dist/Irodori-linux-<arch>/irodori`.

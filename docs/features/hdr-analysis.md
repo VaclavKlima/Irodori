@@ -120,4 +120,4 @@ Return unavailable for unknown source saturation or absolute brightness instead 
 
 ## References
 
-- [Existing statistics contract](../../src/shared/statistics.ts), [current statistics behavior](../../README.md#histogram-comparison-and-raw-white-balance), and [analysis implementation context](../raw-processing.md#white-balance-statistics-and-comparison).
+- [Existing statistics contract](../../src/shared/statistics.ts), [histogram and comparison controls](../using-irodori.md#compare-light-and-detail), and [analysis implementation context](../raw-processing.md#white-balance-statistics-and-comparison).
