@@ -17,13 +17,20 @@ The bundled **Select Sky** model is [noncommercial only (CC BY-NC 4.0)](assets/a
 
 ## Try your first edit
 
-<a href="https://commons.wikimedia.org/wiki/File:Storm_clouds_over_a_field.jpg"><img src="https://upload.wikimedia.org/wikipedia/commons/4/46/Storm_clouds_over_a_field.jpg" width="480" alt="A shaded field and tree line under bright storm clouds"></a>
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/readme/field-notes/gallery-compact.webp">
+  <img src="assets/readme/field-notes/gallery.webp" alt="Field Notes: Japan & Czechia. A green dragon beside a glowing ramen sign, clouds over a turquoise bay, and orange wings resting on a fingertip.">
+</picture>
 
-Use your own photo or save [**Storm clouds over a field**](https://upload.wikimedia.org/wikipedia/commons/4/46/Storm_clouds_over_a_field.jpg) by Casimir Kromkowski ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)), shown above as published.
+Use your own photo or save one of these practice JPEGs by [Václav Klíma](assets/readme/README.md#field-notes-japan--czechia):
 
-1. Choose **Open Folder** and pick a writable folder containing the photo. **Import** is for copying photos from a card or drive instead.
-2. Select the photo in **Editor**. Under **Light**, raise **Shadows** until you can see detail beneath the trees. Click **Before** and **After** above the photo to compare, or choose **Split** and drag the divider.
-3. Choose **Export → High quality** and pick a destination. You now have a separate JPEG to share; reopen the photo in Irodori to keep editing.
+- [**Dragon after dark**](assets/readme/field-notes/dragon-after-dark.jpg?raw=true) — Raise **Light → Shadows** to bring out the dragon’s scales beside the neon sign.
+- [**Clouds over the bay**](assets/readme/field-notes/clouds-over-the-bay.jpg?raw=true) — Lower **Light → Highlights** to bring out the folds in the brightest cloud.
+- [**Wings on a fingertip**](assets/readme/field-notes/wings-on-a-fingertip.jpg?raw=true) — Open **Crop and straighten** and frame the wings more tightly. Leave a little of the fingertip for scale, then choose **Apply crop**.
+
+1. Choose **Open Folder** and pick the writable folder where you saved the photo. Use **Import** instead if you want to copy it from a card or drive.
+2. Double-click the photo to open it in **Editor** and try the edit above. For a light adjustment, click **Before** and **After** above the photo to compare, or choose **Split** and drag the divider.
+3. Choose **Export → High quality** and pick a destination. The edit becomes a separate JPEG; your original stays untouched.
 
 ## What else can I do?
 
