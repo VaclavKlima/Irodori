@@ -1,8 +1,6 @@
-<img align="right" src="assets/app/icons/generated/icon-256.png" width="104" height="104" alt="Little Jizō, the Irodori app icon">
-
 # Irodori
 
-_Personal photo editing_
+<img src="assets/app/icons/generated/icon-128.png" width="48" height="48" align="middle" alt="Little Jizō, the Irodori app icon"> _Personal photo editing_
 
 Irodori (彩り, Japanese for “an arrangement of colors”) is a desktop photo editor for the pictures you keep in your own folders. Lift the shadows with a slider, or ask the optional online **Codex Console** to do it and fine-tune the result by hand. Both use the same edit history. The edits travel with the folder; the original stays untouched.
 
