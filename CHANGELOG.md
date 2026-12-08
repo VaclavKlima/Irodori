@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.4 — Before and After in the Editor
+
+- Choose **Before**, **After**, or **Split** directly above the photo. The separate **Auto / SDR / HDR** picker controls the display; the info button explains what is being shown. Crop remains under **Geometry**.
+- Drag the Split line or its wider center grip without losing it after the first movement. You can reverse direction or move past a photo edge without panning or changing your edits. [Compare light and detail](docs/using-irodori.md#compare-light-and-detail).
+
 ## 0.3.3 — Watched photo folders
 
 - Choose **Open and Watch Folder…**, or enable **Watch for new photos** for an existing folder in Library. Irodori discovers new photos in place on launch and about every two minutes while running.

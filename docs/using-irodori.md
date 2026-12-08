@@ -28,8 +28,6 @@ Manual editing works locally without sign-in. If you want help, install a compat
 
 ## Compare light and detail
 
-In the **0.3.3 download**, the Before and Split controls are inside the **SDR/HDR** badge. In newer source builds they are on the toolbar:
-
 - Above the photo, click **Before** to see it without your adjustments and **After** to see your current edit. Before keeps your framing and lens corrections. Choose **Split** and drag the line left or right to compare the same detail. With the line focused, use the arrow keys to move it in 1% steps, or Home/End to reach either edge.
 - With the photo focused, `\` toggles Before and **Y** toggles Split. Neither the buttons nor the shortcuts change your edit history.
 - The adjacent **Auto / SDR / HDR** picker changes only the preview display preference. **Auto · SDR**, for example, means Auto is selected and the photo is shown in SDR. Click the **ⓘ** button for display details.

@@ -2,29 +2,29 @@
 
 ## Linux download
 
-The [v0.3.3 release](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.3) includes an unsigned, portable **Linux x86-64** app tested on Bazzite. You need `sha256sum`, `tar` and `zstd` to verify and unpack it, but no npm, Rust, `camera-runtime` or source download.
+The [v0.3.4 release](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.4) includes an unsigned, portable **Linux x86-64** app tested on Bazzite. You need `sha256sum`, `tar` and `zstd` to verify and unpack it, but no npm, Rust, `camera-runtime` or source download.
 
-1. Download the [app archive](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.3/Irodori-0.3.3-linux-x64.tar.zst) and [SHA256SUMS](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.3/SHA256SUMS) into the same folder.
+1. Download the [app archive](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.4/Irodori-0.3.4-linux-x64.tar.zst) and [SHA256SUMS](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.4/SHA256SUMS) into the same folder.
 2. Open a terminal there and verify the download:
 
    ```sh
    sha256sum --check --ignore-missing SHA256SUMS
    ```
 
-   Continue only if it prints `Irodori-0.3.3-linux-x64.tar.zst: OK`.
+   Continue only if it prints `Irodori-0.3.4-linux-x64.tar.zst: OK`.
 
 3. Extract into a **new directory** and launch:
 
    ```sh
    mkdir -p "$HOME/.local/opt"
-   mkdir "$HOME/.local/opt/irodori-0.3.3" &&
-     tar --zstd -xf Irodori-0.3.3-linux-x64.tar.zst -C "$HOME/.local/opt/irodori-0.3.3" --strip-components=1 &&
-     "$HOME/.local/opt/irodori-0.3.3/irodori"
+   mkdir "$HOME/.local/opt/irodori-0.3.4" &&
+     tar --zstd -xf Irodori-0.3.4-linux-x64.tar.zst -C "$HOME/.local/opt/irodori-0.3.4" --strip-components=1 &&
+     "$HOME/.local/opt/irodori-0.3.4/irodori"
    ```
 
-   On later launches, run `~/.local/opt/irodori-0.3.3/irodori`. Keep the whole directory together. Unpacking does not install a desktop shortcut or import any photos. When you’re ready, [try your first edit](../README.md#try-your-first-edit).
+   On later launches, run `~/.local/opt/irodori-0.3.4/irodori`. Keep the whole directory together. Unpacking does not install a desktop shortcut or import any photos. When you’re ready, [try your first edit](../README.md#try-your-first-edit).
 
-**Washed-out menus on a Wayland SDR display?** Fully quit Irodori, then run `~/.local/opt/irodori-0.3.3/irodori --sdr-compatibility`. This changes window presentation, not your library, edits or exports. Quit and launch normally for HDR preview. See [launcher options and the older v0.3.1 workaround](desktop-integration.md#wayland-sdr-compatibility).
+**Washed-out menus on a Wayland SDR display?** Fully quit Irodori, then run `~/.local/opt/irodori-0.3.4/irodori --sdr-compatibility`. This changes window presentation, not your library, edits or exports. Quit and launch normally for HDR preview. See [launcher options and the older v0.3.1 workaround](desktop-integration.md#wayland-sdr-compatibility).
 
 **Select Sky model: noncommercial use only (CC BY-NC 4.0).** Do not use the bundled Meta sky weights for commercial work without separate permission. This does not restrict Select Background, manual tools or Irodori’s Apache-2.0 code. See the [credits and changes](../assets/app/object-selection/automatic/NOTICE) and [full model license](../assets/app/object-selection/automatic/LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt). The same terms apply to the model in v0.3.0; its MIT-only model notice was incomplete.
 
@@ -32,7 +32,7 @@ The [v0.3.3 release](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.3)
 
 You can build locally on **Apple Silicon macOS** or **Linux x86-64**. There is no signed or notarized macOS download; [Apple Silicon package verification](https://github.com/VaclavKlima/Irodori/issues/178) is tracked separately. Windows packaging is not supported.
 
-Download and extract the [v0.3.3 application source](https://github.com/VaclavKlima/Irodori/archive/refs/tags/v0.3.3.tar.gz), or use a Git clone if contributing. The source archive includes the build inputs but omits test photographs; a clone includes them. Run the following in the extracted `Irodori-0.3.3` directory or the root of your clone.
+Download and extract the [v0.3.4 application source](https://github.com/VaclavKlima/Irodori/archive/refs/tags/v0.3.4.tar.gz), or use a Git clone if contributing. The source archive includes the build inputs but omits test photographs; a clone includes them. Run the following in the extracted `Irodori-0.3.4` directory or the root of your clone.
 
 Install Node.js **24 or newer** (24 LTS recommended), npm, Rust with Cargo, Python 3, a C/C++ toolchain and an archiver. Linux also needs GNU Make, CMake, NASM, `patch`, `curl` and `tar`. Keep npm optional dependencies and install scripts enabled.
 
