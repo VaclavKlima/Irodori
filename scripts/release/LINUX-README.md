@@ -1,9 +1,13 @@
-# Irodori 0.3.4 for Linux x86-64
+# Irodori 0.3.5 for Linux x86-64
 
 This is the unsigned portable photo editor, tested on Bazzite. Extract the whole
 directory, keep it somewhere you own, then run `./irodori` from that directory.
 No root access, Node.js installation or build is needed. Choose **Open Folder**
 to work on your own photos. Do not copy just the executable.
+
+For raster photos, **Editor → Upscaling** uses the GPU budget in **Settings →
+Preview memory**. Leave it on **Automatic** to use the presenting GPU's budget.
+If an enlargement does not fit, the previous edit stays intact.
 
 In the Editor, click **Before**, **After** or **Split** above the photo. In Split
 view, grab the line or its center handle and drag to compare your edits. Use the
