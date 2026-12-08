@@ -1,7 +1,10 @@
 import { expect, test } from './electron.fixture'
 import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
-import { readdir } from 'node:fs/promises'
+import { hdrJpegFixture } from './hdr-jpeg.helpers'
+import { DisplayState } from '../src/main/display-state'
+import type { CompositorOutputMode } from '../src/shared/hdr'
+import { mkdir, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ElectronApplication, Page } from '@playwright/test'
 
@@ -192,6 +195,72 @@ test('explicit decoded JPEG preview preserves source view and preferences, and u
     await observer.evaluate((o) => o.restore())
     await observer.dispose()
   }
+})
+
+test('one decoded HDR proof follows compositor reports and releases an interrupted HDR source on confirmed SDR', async ({
+  irodori,
+}, info) => {
+  test.setTimeout(90000)
+  const { app, page } = irodori
+  const dir = info.outputPath('chart')
+  await mkdir(dir)
+  await importPhotos(app, page, [(await hdrJpegFixture(dir)).path], true, 'keyboard')
+  const dialog = await openOutputProof(page)
+  const viewport = page.getByTestId('output-proof-viewport')
+  const windowHandle = await app.browserWindow(page)
+  const workspace = await page.evaluate(() => window.irodori.getDisplayState())
+  // Isolate renderer routing, not hardware acceptance. Deliver main's real policy result
+  // above the generation of any live background probes; never change the desktop.
+  let generation = workspace.generation + 1000
+  async function report(mode: CompositorOutputMode, lost = false) {
+    const state = new DisplayState(
+      irodori.userDataDir,
+      () => {},
+      undefined,
+      () => mode,
+    )
+    const target = state.report({
+      monitor: { label: 'Test monitor', left: 0, top: 0, width: 1920, height: 1080, scale: 1 },
+      headroomStops: Math.log2(80 / 77),
+      hardware: !lost,
+      extended: !lost,
+      p3: false,
+      reason: lost ? 'Proof probe device lost.' : '',
+      failure: lost ? 'device-lost' : undefined,
+    })
+    await windowHandle.evaluate((w, t) => w.webContents.send('display:state', t), {
+      ...target,
+      generation: ++generation,
+    })
+  }
+  await report('sdr')
+  await activateButton(dialog.getByRole('button', { name: 'Preview output', exact: true }))
+  const readyPrimary = async () => {
+    await expect(viewport).toHaveAttribute('data-ready', 'true')
+    await expect(viewport.locator('canvas')).not.toHaveAttribute('data-backend', 'webgpu-hdr')
+    await expect(dialog).toContainText('Showing the embedded SDR primary.')
+  }
+  await expect(page.getByTestId('output-proof-metadata')).toContainText('HDR JPEG', {
+    timeout: 60000,
+  })
+  await readyPrimary()
+  const proofId = await viewport.getAttribute('data-proof-id')
+  await page.getByLabel('Output preview display', { exact: true }).selectOption('hdr')
+  await report('unknown')
+  await expect(dialog).toContainText('could not be confirmed')
+  await readyPrimary()
+  await report('hdr')
+  await expect(dialog).toContainText('Showing authored HDR output.')
+  await report('hdr', true)
+  await expect(dialog.getByRole('button', { name: 'Retry GPU' })).toBeVisible()
+  await expect(viewport).toHaveAttribute('data-ready', 'false')
+  await report('sdr', true)
+  await readyPrimary()
+  await expect(dialog.getByRole('button', { name: 'Retry GPU' })).toHaveCount(0)
+  expect(await viewport.getAttribute('data-proof-id')).toBe(proofId)
+  expect((await page.evaluate(() => window.irodori.getDisplayState())).requested).toBe(
+    workspace.requested,
+  )
 })
 
 test('batch proof starts at the active frozen photograph and navigates without changing selection', async ({

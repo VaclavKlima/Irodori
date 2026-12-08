@@ -46,7 +46,7 @@ void app
         webSecurity: true,
       },
     })
-    installWaylandDisplayRefresh(window)
+    installWaylandDisplayRefresh(window, app.commandLine.getSwitchValue('ozone-platform'))
     const allowed = (
       contents: Electron.WebContents | null,
       permission: string,

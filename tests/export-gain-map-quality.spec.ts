@@ -122,8 +122,9 @@ for (const backend of new Set([selectedExportEncoder(), 'wasm'] as const))
     }
   })
 
-test('Q100 stores achromatic unity gain without changing diffusion in other blocks', async () => {
+test('Q100 keeps unity gain neutral and the neighboring color gradient smooth', async () => {
   const { hdr, sdr } = await gradient(true)
+  const codec = await loadUltraHdr()
   for (const backend of new Set([selectedExportEncoder(), 'wasm'] as const)) {
     const directory = test.info().outputPath(backend)
     await mkdir(directory)
@@ -145,9 +146,18 @@ test('Q100 stores achromatic unity gain without changing diffusion in other bloc
       ).toBe(true)
       outside.update(row.subarray(0, 3 * blackStart)).update(row.subarray(3 * blackEnd))
     }
-    // Decoded non-stripe RGB samples from the committed v2 WASM encoder.
-    expect(outside.digest('hex')).toBe(
-      '368c2440f34126d905e5ceba9dc2be4f51402d6a421cd97e6aed98212d1729ef',
-    )
+    // This historical fingerprint is the WASM encoder's own v2 baseline. It
+    // is not a native color reference. Check both encoders against the chart.
+    const outsideSha256 = outside.digest('hex')
+    if (backend === 'wasm')
+      expect(outsideSha256).toBe('368c2440f34126d905e5ceba9dc2be4f51402d6a421cd97e6aed98212d1729ef')
+    const { pixels, stride } = codec.inspect(output, 4)
+    const { worstBias, worstStep } = skyErrors(pixels!, stride!, hdr)
+    expect(worstBias).toBeLessThan(0.02)
+    expect(worstStep).toBeLessThan(0.015)
+    await test.info().attach(`${backend}-neutral-and-gradient`, {
+      contentType: 'application/json',
+      body: JSON.stringify({ unityCode, outsideSha256, worstBias, worstStep }),
+    })
   }
 })

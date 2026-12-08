@@ -140,13 +140,129 @@ JPEGs (42,759,077 bytes), all SDR-primary pixels equal to an explicit SDR Q100
 export, unchanged original and edits, HDR recognition after restart.
 This tests file output, not physical HDR presentation or throughput.
 
-The v3 source requires a rebuilt, versioned native helper. The checked-in Mac
-binary is v2; it has **not** been relabelled. [Apple Silicon rebuild and native
-qualification](https://github.com/VaclavKlima/Irodori/issues/171) require the
-accepted C++ host on that device. [#165](https://github.com/VaclavKlima/Irodori/issues/165)
+The v3 source requires a rebuilt, versioned native helper. The Apple Silicon
+qualification is recorded below. [#165](https://github.com/VaclavKlima/Irodori/issues/165)
 records the Bazzite v3 result on Electron 44.3.0. [Windows x64 WASM qualification](https://github.com/VaclavKlima/Irodori/issues/172)
 and [Bazzite verification before adopting Electron 44.12.1](https://github.com/VaclavKlima/Irodori/issues/173)
 are tracked separately.
+
+## Apple Silicon v3 qualification — December 7, 2026
+
+**Decision: accept the v3 C++ encoder for production on Apple Silicon
+([#171](https://github.com/VaclavKlima/Irodori/issues/171)).** The original
+failure compared two different lossy encoders, not the old and new Mac
+releases. The owner clarified that photographic fidelity, not identical
+rounding patterns across engines, is the production requirement.
+
+- **Before vs after.** The previous Mac v2 executable (SHA-256 `45b131a7…`)
+  and the v3 rebuild below received identical frozen HDR pixels, SDR primary,
+  quality and headroom. The **entire Q100 JPEG was identical** on each of two
+  tracked photos: the edited Sony ZV-1 street scene (5422 × 3622; 43,844,071
+  bytes, `1d4930a965969ef4e2e1205a53f65722ce00cc4bf73277d5edaeff2e44122238`)
+  and the [ZV-1A fog and fur scene](../../assets/tests/images/raw/sony-zv-1a/fog-dogs/README.md)
+  with neutral edits (5496 × 3672; headroom 1.01; 51,099,047 bytes,
+  `608eaed9198a4dff43e54f526d3749e0c6e1ab02b6619cb975be0cee21632ee0`).
+  The earlier Q94 comparison also matched. These are measurements, not
+  golden JPEGs that every future update must reproduce.
+- **Where the update should differ.** On the exact-unity chart, 166 of the
+  4,160 decoded gain-map pixels in the v2 Mac black stripe had unequal RGB
+  channels. In v3 **all 4,160 had the intended neutral code**. Not one decoded
+  RGB code outside the stripe changed from Mac v2 to v3. The previously
+  failing non-stripe fingerprint was v2 **WASM**'s, not v2 **Mac**'s.
+- **Native vs WASM.** The differences are not uniformly subthreshold. Across
+  all 19,638,484 street-scene pixels at full gain, mean [ΔE_ITP](https://www.itu.int/rec/R-REC-BT.2124/en)
+  was 1.104, p99 ≤ 7.38, peak 57.18; mean absolute luminance difference was
+  0.148 cd/m² at the codec's nominal 203 cd/m² white. At headroom 1 they
+  matched; at 1.5 mean ΔE_ITP was 0.680. Requested 2 and 4 both applied the
+  full map (actual content headroom 1.975). On the fog scene the full-map
+  mean was 0.283. Native-scale proof crops of the peak pixel, worst block and
+  foliage showed fine color noise in the amplified difference, not a new
+  band or displaced detail. The crops used a common −1 EV SDR conversion;
+  this is not physical HDR display certification.
+- **Fidelity to the intended HDR image.** Against the same uncompressed
+  street-scene rendition, mean ΔE_ITP was **1.27824 native vs 1.27807 WASM**.
+  Both had p99 ≤ 6.20. The worst directional mean error over an 8 × 8 block
+  was 5.43 native vs 5.75 WASM. The production regression permits at most
+  **0.25 additional ΔE_ITP** in mean source error and **1 additional unit**
+  at p99, p99.9, the worst pixel and the worst block bias. One unit represents
+  a potentially noticeable color difference under sensitive viewing conditions;
+  these margins compare **quality loss against the source**, not a guarantee
+  that any particular pair of pixels looks identical. The analytical gradient's
+  absolute banding/bias limits and the exact achromatic stripe remain in force.
+- **Actual dependency update.** An unsigned package built from [PR #167 at
+  `8da96f9`](https://github.com/VaclavKlima/Irodori/pull/167) with this same
+  v3 binary used Electron 44.12.1, sharp 0.35.6 and MCP SDK 1.32.2. Its
+  Maximum/Custom Q100 JPEG and separate SDR export matched the corresponding
+  pre-update package outputs byte-for-byte; the packaged foreground
+  export/reopen and stdio MCP case passed. The runner reported 1,109 passed,
+  0 failed, 34 Linux-only skips (exit 2; 101.80 s). Production npm audit had
+  zero findings. No merge, signing, new release or other-device claim.
+
+On the main-source worktree the five targets `export-appearance`,
+`export-gain-map-quality`, `export-native-production-fullsize`,
+`export-encoder-selection` and `export-native` ran in background: **1,120
+passed, 0 failed, 37 Linux-only skips** (exit 2; 102.91 s). The independent
+sampled reconstruction error stayed below 0.02. The appearance controls reject
+a concentrated color patch and an isolated bad pixel but allow moving the
+same fine rounding pattern without increasing source error.
+
+### Original exact-comparison result
+
+The accepted C++ host was rebuilt at `6dd9aba` on Apple M4 Pro (16-core GPU),
+macOS 27.2.1, Xcode 27.2 / Apple Clang 21.0.0, CMake 4.3.1. Both archive hashes
+above passed. The unmodified v2 binary and manifest were refused. The arm64 v3
+executable (`7fd07326dc192422be87337f560410e8922f1b95e2306b0e3b27da1f8d7bd0ba`)
+passed the version, digest and executable checks and matched the copy in the
+unsigned local app (Electron 44.3.0, bundled Node 24.20.0). The binary was
+initially withheld pending the appearance comparison above. It was not rebuilt
+with different math to make an equality assertion pass.
+
+- **Full-size edited Sony RAW, 5422 × 3622.** With identical frozen binary16 and
+  SDR JPEG inputs, all 157,107,872 reconstructed bytes matched at headroom 1.
+  At **each** of 2 and 4, **23,237,963 binary16 words differed**. Maximum
+  independent sampled error was 0.00408147 (limit 0.02); that does not waive
+  full-image equality. Native peak RSS was 1,033,961,472 bytes; WASM heap
+  capacity was 842,203,136 bytes.
+- **Exact-unity stripe and legacy quality.** The stripe was neutral, but the
+  native decoded RGB hash outside it did not match the v2 WASM reference;
+  unchanged v3 WASM passed on the same Mac. The native failure reproduced on
+  its exact rerun. The original C++ v3 rebuild did preserve the v2 JPEG
+  byte-for-byte on the frozen photo at Q94.
+- **Actual packaged Editor, isolated profile.** Maximum and explicit Custom
+  HDR Q100 produced the same 42,762,410-byte JPEG
+  (`2c89cb1c79299bacef4b095cfd281753d41a7d4c529f1524d3d1d69e51a3d1d0`).
+  The separately exported Q100 SDR primary matched. After restart, Open Files
+  registered and presented the same output with authored HDR content above
+  white; the original and saved history survived. This is a file/workflow
+  check, not physical HDR or new photographic approval.
+
+**Why a build-flag fix was rejected.** The pinned upstream CMake recipe enables
+floating-point contraction. Disabling it reproduced the entire stripe-chart
+JPEG, but still left 21,964,076 differing words at headrooms 2 and 4 on the
+photo and changed 388 decoded Q94 gain-map components. A local diagnostic with
+contraction off, Emscripten 4.0.20's `log2f` at the Q100 gain calculation, and
+the reference inverse-sRGB lookup values reproduced the **whole** 43,845,106-byte
+WASM Q100 JPEG (`c5ba741ddcae1ab95cc851fba34b141998851798cfd959eb8fbd9889e784bfc3`).
+Seven of the host's 1,024 transfer table entries differed by one float ULP.
+The diagnostic still changed the legacy Q94 JPEG. Neither the global flags
+nor a captured lookup table were adopted.
+
+**Verification record.** The eight-target background batch stopped at the stripe
+failure (1,112 passed, 1 failed, 34 skipped; 58.35 s). The exact stripe rerun
+failed again; the production full-size target was then run directly. The five
+remaining targets (`export-native`, `export-rendering`, `export-proof-rendering`,
+`export-resources-encoder`, `hdr-jpeg`) ran separately with libjpeg-turbo 3.2.0:
+1,135 passed, 0 failed, 37 platform cases skipped; 92.22 s. The foreground
+`desktop-package` invocation had 1,109 passes, 0 failures and 34 platform skips
+in 97.47 s. Both latter invocations returned 2 (incomplete); their cheap checks
+overlap. On macOS, use a physical temporary-directory path if the shell supplies
+the `/var` symlink: `export TMPDIR="$(cd "$TMPDIR" && pwd -P)"`. No full
+checkpoint, new private photo inspection, Windows or physical HDR test was run.
+
+Deterministic cross-engine rounding would be a separate project, not a
+prerequisite for this upgrade. The `export-native-fullsize` Mac Rust-host
+experiment still requires an explicit candidate and exact reconstruction;
+this production decision does not qualify it.
 
 ## Earlier Linux codec acceptance
 

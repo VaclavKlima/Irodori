@@ -61,8 +61,19 @@ failed outcomes. Keep the original predicates and tolerances. Do not repeat opti
 experiments to obtain a pass. The latter requires an explicit candidate bundle on
 macOS; the accepted C++ production host remains separate.
 
+To qualify the **shipped** native HDR encoder, select
+`--target export-native-production-fullsize`. It tests the checksummed helper
+beside the built workers, not `IRODORI_NATIVE_CODEC_CANDIDATE_BUNDLE`. Both
+targets use the same frozen Sony inputs, SDR primary, independent ISO sample
+checks and memory limits. The research target retains exact reconstruction.
+The production target reports native/WASM differences at headrooms 1, 1.5,
+2 and 4, and compares each full HDR reconstruction to the **uncompressed
+rendition**, not to the other encoder's rounding pattern. See the
+[Q100 fidelity criteria and Mac measurements](../native/irodori-codec/README.md#apple-silicon-v3-qualification--december-7-2026).
+
 `desktop-package --foreground` verifies isolated offline startup, real RAW import,
-actual SDR export, restart and absence of retired presentation assets. Package
+Maximum and Custom HDR Q100 against an independent SDR export, reopening the
+published HDR file after restart, and absence of retired presentation assets. Package
 only the selected native mask/codec hosts and current workers; independent scalar
 references, experiment code and toolchains stay outside production bundles.
 

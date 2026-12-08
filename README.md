@@ -125,7 +125,7 @@ npm ci
 npm run dev
 ```
 
-`npm ci` installs the exact versions in `package-lock.json`. Use `npm install` when intentionally adding or updating dependencies, and include the resulting lockfile changes.
+`npm ci` installs the exact versions in `package-lock.json`. Keep optional dependencies and the project's install hook enabled: on macOS it makes the Console's bundled PTY helper executable before packaging. Use `npm install` when intentionally updating dependencies and include the lockfile changes.
 
 The shared [camera MCP registration](.codex/config.toml) starts automatically after
 trusting this checkout and refreshing Codex. Complete the per-machine
@@ -178,10 +178,12 @@ IRODORI_CODEC_ARCHIVE_DIR=/absolute/path/to/verified-codec-archives npm run buil
 
 The mask build needs Rust, a C++17 compiler, Python 3 and an archiver, with no Cargo crate downloads. macOS codec builds use CMake and the existing C++ host; Linux codec builds also use Rust.
 
-The HDR codec build also needs `patch`. On Apple Silicon the tracked helper is
-still v2: rebuild the accepted C++ host before a v3 development or desktop
-build. [Mac v3 qualification](https://github.com/VaclavKlima/Irodori/issues/171)
-is separate from the [Bazzite result](native/irodori-codec/README.md#v3-correction-and-bazzite-acceptance).
+The HDR codec build also needs `patch`. On Apple Silicon the supplied v3 C++
+helper and checksum are a pair; a stale v2 manifest is refused. The
+[Mac upgrade comparison](native/irodori-codec/README.md#apple-silicon-v3-qualification--december-7-2026)
+verified full-size photographic output against the previous Mac encoder and
+the packaged Editor. The [Bazzite qualification](native/irodori-codec/README.md#v3-correction-and-bazzite-acceptance)
+is separate.
 
 See the [current mask host contract](native/irodori-cpu-render/README.md#current-contract--2026-11-03), [RAW source host](native/raw-source/README.md) and [HDR encoder](native/irodori-codec/README.md#build-and-package) for required tools, exact archive names and hashes, licenses and tool overrides. The Linux builders use pinned inputs without downloading dependencies. Native compilation alone does not establish image quality or application acceptance.
 

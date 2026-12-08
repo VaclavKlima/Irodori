@@ -1,88 +1,88 @@
 import type { ElectronApplication, Page } from '@playwright/test'
 import { createEditorInputPacer, type EditorInputPacingMode } from './editor-input-pacing.helpers'
+import { expectsWaylandDisplayRefresh } from './wayland-display.helpers'
 
 export type SpatialGesture = 'pan' | 'zoom' | 'zoom-fit-native' | 'drag'
 
 /** Observe native interruptions without IPC or queue fences inside the input clock. */
 export async function startSpatialDiagnostics(app: ElectronApplication, page: Page) {
   const nativeWindow = await app.browserWindow(page)
-  const native = await nativeWindow.evaluateHandle((window) => {
-    const contents = window.webContents as Electron.WebContents & {
-      setEmbedder?: (embedder: Electron.WebContents) => void
-    }
-    const events: {
-      wallAt: number
-      reason: string
-      windowFocused: boolean
-      contentsFocused: boolean
-      type?: string
-      button?: string
-    }[] = []
-    let omitted = 0
-    const record = (reason: string, input?: Electron.MouseInputEvent) => {
-      if (events.length >= 256) {
-        omitted++
-        return
+  const native = await nativeWindow.evaluateHandle(
+    (window, refreshExpected) => {
+      const contents = window.webContents as Electron.WebContents & {
+        setEmbedder?: (embedder: Electron.WebContents) => void
       }
-      events.push({
-        wallAt: Date.now(),
-        reason,
-        windowFocused: window.isFocused(),
-        contentsFocused: contents.isFocused(),
-        type: input?.type,
-        button: input?.button,
-      })
-    }
-    const mouse = (_event: Electron.Event, input: Electron.MouseInputEvent) => {
-      if (input.type !== 'mouseMove') record('before-mouse-event', input)
-    }
-    const windowFocus = () => record('window:focus')
-    const windowBlur = () => record('window:blur')
-    const windowHide = () => record('window:hide')
-    const windowShow = () => record('window:show')
-    const windowMinimize = () => record('window:minimize')
-    const windowRestore = () => record('window:restore')
-    const contentsFocus = () => record('contents:focus')
-    const contentsBlur = () => record('contents:blur')
-    const original = contents.setEmbedder
-    const enabled =
-      process.platform === 'linux' &&
-      Boolean(process.env.WAYLAND_DISPLAY) &&
-      process.versions.electron === '44.3.0' &&
-      !!original
-    const wrapped = (embedder: Electron.WebContents) => {
-      record('setEmbedder:before')
-      original!.call(contents, embedder)
-      record('setEmbedder:after')
-    }
-    contents.on('before-mouse-event', mouse)
-    contents.on('focus', contentsFocus)
-    contents.on('blur', contentsBlur)
-    window.on('focus', windowFocus)
-    window.on('blur', windowBlur)
-    window.on('hide', windowHide)
-    window.on('show', windowShow)
-    window.on('minimize', windowMinimize)
-    window.on('restore', windowRestore)
-    if (enabled) contents.setEmbedder = wrapped
-    record('start')
-    return {
-      stop: () => {
-        record('stop')
-        if (enabled && contents.setEmbedder === wrapped) contents.setEmbedder = original
-        contents.off('before-mouse-event', mouse)
-        contents.off('focus', contentsFocus)
-        contents.off('blur', contentsBlur)
-        window.off('focus', windowFocus)
-        window.off('blur', windowBlur)
-        window.off('hide', windowHide)
-        window.off('show', windowShow)
-        window.off('minimize', windowMinimize)
-        window.off('restore', windowRestore)
-        return { events, omitted, limit: 256, embedderObserved: enabled }
-      },
-    }
-  })
+      const events: {
+        wallAt: number
+        reason: string
+        windowFocused: boolean
+        contentsFocused: boolean
+        type?: string
+        button?: string
+      }[] = []
+      let omitted = 0
+      const record = (reason: string, input?: Electron.MouseInputEvent) => {
+        if (events.length >= 256) {
+          omitted++
+          return
+        }
+        events.push({
+          wallAt: Date.now(),
+          reason,
+          windowFocused: window.isFocused(),
+          contentsFocused: contents.isFocused(),
+          type: input?.type,
+          button: input?.button,
+        })
+      }
+      const mouse = (_event: Electron.Event, input: Electron.MouseInputEvent) => {
+        if (input.type !== 'mouseMove') record('before-mouse-event', input)
+      }
+      const windowFocus = () => record('window:focus')
+      const windowBlur = () => record('window:blur')
+      const windowHide = () => record('window:hide')
+      const windowShow = () => record('window:show')
+      const windowMinimize = () => record('window:minimize')
+      const windowRestore = () => record('window:restore')
+      const contentsFocus = () => record('contents:focus')
+      const contentsBlur = () => record('contents:blur')
+      const original = contents.setEmbedder
+      const enabled = refreshExpected && !!original
+      const wrapped = (embedder: Electron.WebContents) => {
+        record('setEmbedder:before')
+        original!.call(contents, embedder)
+        record('setEmbedder:after')
+      }
+      contents.on('before-mouse-event', mouse)
+      contents.on('focus', contentsFocus)
+      contents.on('blur', contentsBlur)
+      window.on('focus', windowFocus)
+      window.on('blur', windowBlur)
+      window.on('hide', windowHide)
+      window.on('show', windowShow)
+      window.on('minimize', windowMinimize)
+      window.on('restore', windowRestore)
+      if (enabled) contents.setEmbedder = wrapped
+      record('start')
+      return {
+        stop: () => {
+          record('stop')
+          if (enabled && contents.setEmbedder === wrapped) contents.setEmbedder = original
+          contents.off('before-mouse-event', mouse)
+          contents.off('focus', contentsFocus)
+          contents.off('blur', contentsBlur)
+          window.off('focus', windowFocus)
+          window.off('blur', windowBlur)
+          window.off('hide', windowHide)
+          window.off('show', windowShow)
+          window.off('minimize', windowMinimize)
+          window.off('restore', windowRestore)
+          return { events, omitted, limit: 256, embedderObserved: enabled }
+        },
+      }
+    },
+    await expectsWaylandDisplayRefresh(app),
+  )
   try {
     const renderer = await page.evaluateHandle(() => {
       const viewport = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!

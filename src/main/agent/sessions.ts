@@ -13,6 +13,7 @@ import {
 } from '../../shared/agent'
 import {
   agentEnvironment,
+  agentLocalTransport,
   bundledNodeExecutable,
   discoverCodex,
   prepareAgentConfig,
@@ -225,7 +226,7 @@ export class AgentSessions {
           type: 'start',
           executable: this.executable!,
           args: [
-            '--no-daemon',
+            agentLocalTransport,
             '--strict-config',
             '--no-alt-screen',
             ...policyOverrides,

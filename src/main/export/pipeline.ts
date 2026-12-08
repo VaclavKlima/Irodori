@@ -18,7 +18,7 @@ export function exportPipeline(): OutputProofPipeline {
     hdrContent: HDR_CONTENT_VERSION,
     adjustments: ADJUSTMENT_VERSION,
     lens: LENS_RENDER_VERSION,
-    sdrEncoder: 'sharp-0.35.4-baseline-444-srgb',
+    sdrEncoder: 'sharp-0.35.6-baseline-444-srgb',
     crop: { ...exportCropPolicy },
     detail: { ...exportDetailPolicy },
     resize: { ...exportResizePolicy },

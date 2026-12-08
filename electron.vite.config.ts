@@ -2,7 +2,7 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'electron-vite'
 import { randomBytes } from 'node:crypto'
 import { cp, mkdir } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { nativeEncoderPath } from './src/main/export/encoder'
 import { nativeCpuExecutable } from './src/main/native-cpu-executable'
 import { prepareNativeRawExecutable } from './src/main/native-raw-executable'
@@ -16,6 +16,8 @@ export default defineConfig(({ command }) => {
         {
           name: 'irodori-opencv-runtime',
           async closeBundle() {
+            const codecBundle = resolve('vendor/ultrahdr')
+            const encoder = await nativeEncoderPath(codecBundle)
             if (process.platform === 'linux' && process.arch === 'x64') {
               const raw = await prepareNativeRawExecutable(resolve('vendor'))
               if (raw.status !== 'ready')
@@ -30,7 +32,7 @@ export default defineConfig(({ command }) => {
               (process.platform === 'linux' && process.arch === 'x64') ||
               (process.platform === 'darwin' && process.arch === 'arm64')
             ) {
-              if (!(await nativeEncoderPath(resolve('vendor/ultrahdr'))))
+              if (!encoder)
                 throw new Error(
                   'The native HDR codec is missing. Supply the pinned source archives and run npm run build:export-native before building Irodori.',
                 )
@@ -57,7 +59,13 @@ export default defineConfig(({ command }) => {
             await cp('scripts/agent-hook.mjs', 'out/main/agent-hook.mjs')
             await mkdir('out/main/opencv', { recursive: true })
             await cp('vendor/opencv', 'out/main/opencv', { recursive: true })
-            await cp('vendor/ultrahdr', 'out/main/ultrahdr', { recursive: true })
+            // The WASM runtime and notices are shared; ship only the validated host's native codec.
+            const nativeCodecs = join(codecBundle, 'native')
+            const selectedHost = encoder && dirname(encoder)
+            await cp(codecBundle, 'out/main/ultrahdr', {
+              recursive: true,
+              filter: (source) => dirname(source) !== nativeCodecs || source === selectedHost,
+            })
             await cp('vendor/merge-kernels', 'out/main/merge-kernels', { recursive: true })
           },
         },

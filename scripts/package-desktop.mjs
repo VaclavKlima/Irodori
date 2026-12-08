@@ -40,6 +40,7 @@ try {
   )
   await cp('out', join(stage, 'out'), { recursive: true })
   await cp('LICENSE', join(stage, 'LICENSE'))
+  await cp('NOTICE', join(stage, 'NOTICE'))
   await mkdir(join(stage, 'licenses'), { recursive: true })
   await cp('assets/app/fonts/lato/OFL.txt', join(stage, 'licenses/Lato-OFL.txt'))
   await cp('assets/app/icons/manifest.json', join(stage, 'licenses/Little-Jizo-provenance.json'))

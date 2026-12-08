@@ -5,6 +5,7 @@ import sharp from 'sharp'
 import { test, expect } from './electron.fixture'
 import { foregroundTest } from './foreground'
 import { importPhotos } from './import.helpers'
+import { expectsWaylandDisplayRefresh } from './wayland-display.helpers'
 import {
   captureNativeEditor,
   nativeEditorInput,
@@ -50,13 +51,8 @@ for (const scenario of scenarios)
       test.setTimeout(120000)
       const { app, page } = irodori
       test.skip(
-        !(await app.evaluate(
-          () =>
-            process.platform === 'linux' &&
-            Boolean(process.env.WAYLAND_DISPLAY) &&
-            process.versions.electron === '44.3.0',
-        )),
-        'This regression exercises the pinned Electron 44.3.0 native Wayland refresh.',
+        !(await expectsWaylandDisplayRefresh(app)),
+        'Requires a pinned Electron runtime with the native Wayland display refresh.',
       )
       let failed = false
       const captures: { name: string; path?: string; error?: string }[] = []

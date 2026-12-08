@@ -1,7 +1,7 @@
 import type { FullPreview, LinearAsset } from './contracts'
 import { validateCurrentExportOptions, type ExportOptions } from './export'
 import { SDR_TARGET, type DisplayTarget } from './hdr'
-import { linearHeadroom, type PreviewPreference } from './hdr-display'
+import { hdrDisplaySupport, type PreviewPreference } from './hdr-display'
 import { outputSharpeningMode, type OutputSharpeningMode } from './output-sharpening'
 import {
   validateInspectionOptions,
@@ -130,23 +130,24 @@ export function outputProofDisplayTarget(
   preference: PreviewPreference,
   generation: number,
 ): DisplayTarget {
-  const caps = display.capabilities,
-    headroom = linearHeadroom(caps?.headroomStops)
-  const hdr =
-    preference !== 'sdr' && !!caps?.hardware && !!caps.extended && headroom !== null && headroom > 1
+  const { capabilities: caps, compositorMode } = display
+  const { headroom, unavailable } = hdrDisplaySupport(caps, compositorMode)
+  const hdr = preference !== 'sdr' && unavailable === null
   return {
     ...SDR_TARGET,
     capabilities: caps,
+    compositorMode,
     generation,
     requested: preference,
     mode: hdr ? 'hdr' : 'sdr',
     colorSpace: hdr && caps?.p3 ? 'display-p3' : 'srgb',
     peak: hdr ? Math.min(100, headroom!) : 1,
     headroom,
-    reason: hdr
-      ? 'Authored HDR output; physical luminance is unverified.'
-      : preference === 'sdr'
+    reason:
+      preference === 'sdr'
         ? 'Embedded SDR primary selected.'
-        : caps?.reason || 'HDR presentation is unavailable; showing the embedded SDR primary.',
+        : unavailable === null
+          ? 'Authored HDR output; physical luminance is unverified.'
+          : caps?.reason || unavailable,
   }
 }

@@ -129,6 +129,35 @@ test('proof local display selection preserves the saved preference and reports a
   expect(display.requested).toBe('auto')
 })
 
+test('proof Auto and HDR respect the compositor signal independently of the workspace preference', () => {
+  const display = {
+    ...SDR_TARGET,
+    capabilities: {
+      hardware: true,
+      extended: true,
+      p3: true,
+      headroomStops: Math.log2(80 / 77),
+      reason: '',
+    },
+  }
+  for (const preference of ['auto', 'hdr'] as const) {
+    for (const compositorMode of ['sdr', 'unknown', 'hdr'] as const) {
+      const target = outputProofDisplayTarget({ ...display, compositorMode }, preference, 7)
+      expect(target).toMatchObject({
+        compositorMode,
+        mode: compositorMode === 'hdr' ? 'hdr' : 'sdr',
+        peak: compositorMode === 'hdr' ? 80 / 77 : 1,
+        headroom: 80 / 77,
+        requested: preference,
+      })
+    }
+    // Platforms without a compositor mode continue to use their existing window probe.
+    expect(outputProofDisplayTarget(display, preference, 8).mode).toBe('hdr')
+  }
+  expect(outputProofDisplayTarget({ ...display, compositorMode: 'hdr' }, 'sdr', 9).mode).toBe('sdr')
+  expect(display.requested).toBe('sdr')
+})
+
 test('native output pixels keep Fit bounded and retain normalized framing across output dimensions', () => {
   const viewport = { width: 100, height: 80 },
     image = { width: 400, height: 200 }

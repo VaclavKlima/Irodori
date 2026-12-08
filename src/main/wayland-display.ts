@@ -145,19 +145,41 @@ export class WaylandDisplayRefresh {
   }
 }
 
-/** Work around stale ScreenInfos in Electron 44.3.0 on Wayland. */
-export function installWaylandDisplayRefresh(window: BrowserWindow): void {
+/** Exact runtimes whose renderer can retain the previous wl_surface output's ScreenInfos. */
+export function needsWaylandDisplayRefresh(runtime: {
+  platform: string
+  electron: string
+  waylandDisplay: string | undefined
+  ozonePlatform: string
+  sessionType: string | undefined
+}): boolean {
+  const backend =
+    !runtime.ozonePlatform || runtime.ozonePlatform === 'auto'
+      ? runtime.sessionType
+      : runtime.ozonePlatform
+  return (
+    runtime.platform === 'linux' &&
+    !!runtime.waylandDisplay &&
+    backend === 'wayland' &&
+    (runtime.electron === '44.3.0' || runtime.electron === '44.12.1')
+  )
+}
+
+export function installWaylandDisplayRefresh(window: BrowserWindow, ozonePlatform: string): void {
   if (
-    process.platform !== 'linux' ||
-    !process.env.WAYLAND_DISPLAY ||
-    process.versions.electron !== '44.3.0'
+    !needsWaylandDisplayRefresh({
+      platform: process.platform,
+      electron: process.versions.electron,
+      waylandDisplay: process.env.WAYLAND_DISPLAY,
+      ozonePlatform,
+      sessionType: process.env.XDG_SESSION_TYPE,
+    })
   )
     return
 
-  // This internal method is deliberately confined to the verified, pinned runtime.
   // With the same contents as embedder it retains the existing owner window and
-  // synchronously calls WasHidden/WasShown, refreshing native ScreenInfos without
-  // reloading, remapping the Wayland surface, or emulating a different display.
+  // calls WasHidden/WasShown. Chromium then queries this mapped view's entered
+  // Wayland output; the renderer still reads the real currentScreen and its headroom.
   // Recheck this workaround when upgrading Electron; see docs/hdr-processing.md.
   const contents = window.webContents as DisplayRefreshContents
   if (typeof contents.setEmbedder !== 'function') return

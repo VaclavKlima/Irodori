@@ -316,32 +316,25 @@ function ProofCanvas({
     view: INITIAL_VIEW,
   })
   const current = useRef(model),
-    [failureState, setFailureState] = useState({ key: '', reason: '' }),
+    [renderFailure, setFailure] = useState(''),
     [hdrDemand, setHdrDemand] = useState(''),
     [attempt, setAttempt] = useState(0),
     [pixelsReady, setReady] = useState(false)
-  const failureKey = `${proof?.id}:${preference}`
   const hdrDemandKey = JSON.stringify([proof?.id, target.capabilities?.monitor])
   const capabilityFailure = ['device-lost', 'adapter-unavailable', 'canvas-unsupported'].includes(
     target.capabilities?.failure ?? '',
   )
-  const holdHdr =
-    !!proof?.linear?.hdr && preference !== 'sdr' && hdrDemand === hdrDemandKey && capabilityFailure
+  const holdHdr = hdrDemand === hdrDemandKey && capabilityFailure && target.compositorMode !== 'sdr'
+  const hdr = !!proof?.linear?.hdr && preference !== 'sdr' && (target.mode === 'hdr' || holdHdr)
   const failure =
-    (failureState.key === failureKey ? failureState.reason : '') ||
-    (holdHdr ? target.capabilities?.reason || 'HDR presentation failed. Retry GPU.' : '')
+    renderFailure ||
+    (hdr && holdHdr ? target.capabilities?.reason || 'HDR presentation failed. Retry GPU.' : '')
   const ready = pixelsReady && !failure
   useLayoutEffect(() => {
-    if (proof?.linear?.hdr && preference !== 'sdr' && target.mode === 'hdr') {
-      // Keep active authored content through capability loss on this monitor.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setHdrDemand(hdrDemandKey)
-    }
-  }, [proof, preference, target.mode, hdrDemandKey])
-  const setFailure = useCallback(
-    (reason: string) => setFailureState({ key: failureKey, reason }),
-    [failureKey],
-  )
+    // Keep an active HDR source through GPU loss, but not across a real switch to SDR.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setHdrDemand(hdr ? hdrDemandKey : '')
+  }, [hdr, hdrDemandKey])
   const frame = usePreviewFrame(() => {
     const m = current.current
     owner.current?.draw(m.image, m.viewport, m.view, neutralAdjustments)
@@ -395,7 +388,6 @@ function ProofCanvas({
   useLayoutEffect(() => {
     frame.schedule()
   }, [model, frame])
-  const hdr = !!proof?.linear?.hdr && preference !== 'sdr' && (target.mode === 'hdr' || !!failure)
   const failed = useCallback(
     (reason: string) => {
       setFailure(reason)
@@ -405,9 +397,10 @@ function ProofCanvas({
   )
   const loaded = useCallback(() => setReady(true), [])
   useLayoutEffect(() => {
-    // A new completed JPEG or presentation route must produce its own ready receipt.
+    // A new JPEG, rendition or retry owns its own error and ready receipt.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setReady(false)
+    setFailure('')
   }, [proof, hdr, attempt])
   async function retry() {
     try {

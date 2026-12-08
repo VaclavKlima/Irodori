@@ -1,8 +1,14 @@
 # Preview runtime and distribution
 
-The image worker is built as `out/main/preview-worker.js` and started with `child_process.fork` using a pinned Node 24.20.0 binary from the matching optional `node-{platform}-{arch}` package. Supported package targets are Linux, macOS, and Windows on x64 and arm64. Windows package names use `win`. This avoids Electron's [Linux GLib symbol conflict with sharp](https://sharp.pixelplumbing.com/install/#electron-and-linux).
+The image worker is built as `out/main/preview-worker.js` and started with `child_process.fork` using a pinned Node 24.23.0 binary from the matching optional `node-{platform}-{arch}` package. Supported package targets are Linux, macOS, and Windows on x64 and arm64. Windows package names use `win`. This avoids Electron's [Linux GLib symbol conflict with sharp](https://sharp.pixelplumbing.com/install/#electron-and-linux).
 
 `npm ci` must include optional dependencies for the target platform. The runtime packages contain their binaries directly and do not need a second download at application launch. No installed system Node runtime is used by the photo worker. Keep `package-lock.json` committed; installing native dependencies for a different target requires that target's npm platform/architecture settings.
+
+On macOS, the repository's `postinstall` restores execute permission on the
+host `node-pty` prebuilt `spawn-helper`. The upstream archive supplies that
+file without execute permission. Skipping install scripts requires running
+`node scripts/prepare-node-pty.mjs` before development or packaging. The
+installed application never rewrites its own native helpers at startup.
 
 ## Full-resolution display rendering
 
@@ -14,7 +20,7 @@ These PNGs are disposable SDR display assets, not high-bit-depth editing interme
 
 ## Packaging contract
 
-This repository currently builds an unpacked development application, not installers. When adding a packager:
+The [host-native desktop package](desktop-integration.md) is an unpacked, unsigned application, not a public installer:
 
 - Ship `out/` and all production and matching optional dependencies, including `sharp`, `@img/*`, `exiftool-vendored`, `exiftool-vendored.pl` or `exiftool-vendored.exe`, `@colorhythm/libraw-wasm`, `typed-cstruct`, and the matching `node-*` runtime.
 - Keep the worker and its dependency tree outside ASAR. A plain Node child cannot load Electron's ASAR filesystem. Preserve relative package layout and executable permissions.
@@ -54,6 +60,6 @@ The build emits `out/main/export-worker.js` and copies `vendor/ultrahdr` beside 
 
 Ship the complete `ultrahdr` directory outside ASAR with the worker. Its pinned libultrahdr **2.0.2** / libjpeg-turbo **3.1.0** WASM module is Node-only, single-threaded and checksummed. The macOS arm64 native helper under `native/darwin-arm64/` has its own checksum manifest and executable mode; preserve both. Native encoding uses ARM NEON and up to four threads, with the same accurate integer DCT, best-quality preset and full-resolution multichannel map. Both variants enable ISO 21496-1 and disable gain-map XMP. Other platforms and native-helper failures retain WASM encoding. `npm run build:export-native` reproducibly builds the helper from the same verified source archives; no runtime download or system codec is used. Emscripten **4.0.20** build/link scripts, source archive hashes, the 2 GiB heap cap and licenses are retained in [vendor/ultrahdr](../vendor/ultrahdr/README.md). Retain its `LICENSE`, MIT/Apache licenses, Adobe gain-map technology notice and libjpeg-turbo/IJG notices in every distribution.
 
-JPEG primary encoding uses sharp 0.35.4 / its bundled libvips codecs with baseline sRGB 4:4:4 settings. SDR source metadata is allowlisted before HDR packaging. Required ICC/ISO reconstruction metadata is never stripped by the privacy choices. [File compatibility](features/hdr-file-support.md#enabled-export-variants) remains distinct from display hardware, broader HDR import and installer certification. The preview worker also uses the pinned WASM decoder for bounded ISO gain-map JPEG import; it remains outside Electron.
+JPEG primary encoding uses sharp 0.35.6 / its bundled libvips codecs with baseline sRGB 4:4:4 settings. SDR source metadata is allowlisted before HDR packaging. Required ICC/ISO reconstruction metadata is never stripped by the privacy choices. [File compatibility](features/hdr-file-support.md#enabled-export-variants) remains distinct from display hardware, broader HDR import and installer certification. The preview worker also uses the pinned WASM decoder for bounded ISO gain-map JPEG import; it remains outside Electron.
 
 Export GPU rendering uses the existing external native `webgpu`/Dawn dependency in the isolated Node worker. Keep its native files and the matching Node runtime outside ASAR. Renderer sandboxing and the typed export bridge are unchanged. Native encoder input/output paths are owned job scratch paths created by the Node worker; no command runner or arbitrary paths are exposed to the renderer or MCP. Cancellation kills the encoder process group, including the native helper.

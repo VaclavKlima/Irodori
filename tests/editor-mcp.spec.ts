@@ -21,16 +21,20 @@ test('stdio editing tools share persisted history with UI without a development 
   const client = new Client({ name: 'irodori-editor-test', version: '1' })
   try {
     await client.connect(transport)
-    const previewTool = (await client.listTools()).tools.find(
-      (tool) => tool.name === 'irodori_request_merge_preview',
-    )!
+    const listed = (await client.listTools()).tools
+    const previewTool = listed.find((tool) => tool.name === 'irodori_request_merge_preview')!
     expect(Object.keys(previewTool.inputSchema.properties!)).toEqual([
       'reviewId',
       'expectedRevision',
     ])
     expect(previewTool.inputSchema.required).toEqual(['reviewId', 'expectedRevision'])
-    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual([
+    // Independent inventory of the standalone server, not the managed Console allowlist.
+    expect(listed.map((tool) => tool.name)).toEqual([
       'irodori_get_editor_context',
+      'irodori_get_editing_guidance',
+      'irodori_get_photo_presentation_context',
+      'irodori_get_mask_preview',
+      'irodori_get_preview_context',
       'irodori_get_photo_preview',
       'irodori_get_output_proof',
       'irodori_get_edit_clipboard',
@@ -81,6 +85,7 @@ test('stdio editing tools share persisted history with UI without a development 
       'irodori_get_preview_diagnostics',
       'irodori_get_display_state',
       'irodori_set_preview_preference',
+      'irodori_get_photo_diagnostics',
       'irodori_get_photo_statistics',
       'irodori_get_photo_pixel',
       'irodori_list_photos',
@@ -90,6 +95,14 @@ test('stdio editing tools share persisted history with UI without a development 
       'irodori_propose_white_balance',
       'irodori_sample_curve_tone',
       'irodori_get_edit_history',
+      'irodori_propose_retouch',
+      'irodori_get_mask_context',
+      'irodori_sample_mask_range',
+      'irodori_get_object_selection_context',
+      'irodori_create_object_selection',
+      'irodori_accept_object_selection',
+      'irodori_cancel_object_selection',
+      'irodori_mutate_masks',
       'irodori_update_edits',
       'irodori_undo_edit',
       'irodori_redo_edit',
@@ -101,6 +114,15 @@ test('stdio editing tools share persisted history with UI without a development 
       'irodori_prepare_preset_application',
       'irodori_start_preset_application',
       'irodori_dispose_preset_preparation',
+      'irodori_list_edit_checkpoints',
+      'irodori_get_edit_checkpoint',
+      'irodori_create_edit_checkpoint',
+      'irodori_rename_edit_checkpoint',
+      'irodori_delete_edit_checkpoint',
+      'irodori_restore_edit_checkpoint',
+      'irodori_prepare_edit_comparison',
+      'irodori_get_edit_comparison_preview',
+      'irodori_dispose_edit_comparison',
     ])
     const call = async (name: string, args = {}) => {
       const result = await client.callTool({ name, arguments: args })

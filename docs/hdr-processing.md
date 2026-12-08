@@ -89,6 +89,11 @@ Native Wayland tracing then reproduced a separate Electron 44.3.0 / Chromium 152
 
 The source paths explaining the behavior are [Electron's SetEmbedder implementation](https://github.com/electron/electron/blob/v44.3.0/shell/browser/api/electron_api_web_contents.cc) and [Chromium's ShowWithVisibility / UpdateScreenInfo path](https://github.com/chromium/chromium/blob/152.0.7977.78/content/browser/renderer_host/render_widget_host_view_aura.cc). Native reproduction evidence is retained in `artifacts/monitor-followup/`, including the pre-fix snapshots, Wayland trace, renderer-reload comparison, and in-place native refresh result. The isolated test profile is separate from the user's library.
 
+The [44.12.1 Bazzite follow-up](desktop-integration.md#wayland-current-output-fix)
+reproduced the same stale snapshot on that exact build. Both pins use the
+guarded refresh; do not extend it to an Electron major or select a display by
+headroom, dimensions, primary status or pointer position.
+
 The presentation budget previously summed transient upload buffers with later canvas/analysis storage. Resource lifetime now enforces separate upload and presentation phases and budgets their maximum. A native 20 MP texture with a 2,900 × 1,000 backing surface remains on the GPU. A larger surface still falls back, then automatically recovers when resized below the bound. The 512 MiB limit, Float32 source precision and native zoom mapping are unchanged.
 
 `npm run verify -- preview ui` passed **122 tests, 0 failures/skips**, all eight stages, in **399.3 s**. This includes the new monitor/allocation regressions, real Sony preview routes, CPU/GPU agreement, cache/restart/deletion coverage, and renderer interaction. Evidence: `artifacts/verification/2026-09-25T07-00-25.994Z-check-UE7cC5/`. These simulated monitor events do not certify every compositor's physical output selection.

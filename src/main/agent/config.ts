@@ -218,6 +218,8 @@ export async function prepareAgentConfig(
 }
 
 type AgentFeature = { stage: string; enabled: boolean }
+// Feature inspection, strict config/read and the actual PTY must use the same local transport.
+export const agentLocalTransport = '--no-daemon'
 // Codex routes MCP tools through its execution host even when code mode is not opted in.
 // This infrastructure does not enable shell tools or add any MCP capabilities.
 const enabledAgentFeatures = new Set(['hooks', 'code_mode_host', 'code_mode_interrupt'])
@@ -234,7 +236,7 @@ async function agentFeatures(executable: string, workspace: string, env: Record<
     ;({ stdout } = await promisify(execFile)(
       executable,
       [
-        '--no-daemon',
+        agentLocalTransport,
         ...(await agentConfigOverrides(env.CODEX_HOME)),
         '-C',
         workspace,
@@ -294,19 +296,28 @@ async function restrictAgentFeatures(
     features.size !== effective.size ||
     [...features].some(([name, feature]) => {
       const actual = effective.get(name)
-      return (
-        !actual ||
-        actual.stage !== feature.stage ||
-        (actual.stage !== 'removed' &&
-          actual.enabled !== enabledAgentFeatures.has(name) &&
-          // Newer CLIs force this execution-engine selector on. It cannot expose
-          // command tools while the separately verified shell_tool capability is off.
-          !(
-            name === 'unified_exec' &&
-            effective.get('shell_tool')?.enabled === false &&
-            effective.get('unified_exec_tty')?.enabled === false
-          ))
-      )
+      if (!actual || actual.stage !== feature.stage) return true
+      if (actual.stage === 'removed' || actual.enabled === enabledAgentFeatures.has(name))
+        return false
+      // Mandatory execution-engine selection cannot expose a shell tool or allocate a terminal.
+      if (name === 'unified_exec')
+        return (
+          effective.get('shell_tool')?.enabled !== false ||
+          effective.get('unified_exec_tty')?.enabled !== false
+        )
+      // Codex 0.174 reports machine policy here. --no-daemon prevents automatic
+      // startup, not a user-confirmed daemon update. Require in_app_updates off
+      // here and both session overrides false in strict config/read.
+      if (
+        name === 'daemon_updates' &&
+        actual.stage === 'stable' &&
+        feature.enabled &&
+        actual.enabled
+      ) {
+        const updates = effective.get('in_app_updates')
+        return !updates || updates.stage === 'removed' || updates.enabled
+      }
+      return true
     })
   )
     throw new Error(
@@ -337,7 +348,7 @@ export async function verifyAgentConfig(
   const featureRestrictions = await restrictAgentFeatures(executable, workspace, env)
   // Strict preflight and the terminal use the identical generated policy overrides.
   const args = [
-    '--no-daemon',
+    agentLocalTransport,
     '--strict-config',
     ...(await agentConfigOverrides(env.CODEX_HOME)),
     '-C',

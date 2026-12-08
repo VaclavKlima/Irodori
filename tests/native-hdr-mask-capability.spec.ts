@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import reference from '../native/irodori-cpu-render/mask-reference.json' with { type: 'json' }
 import { nativeCpuMaskCapability } from '../src/main/native-cpu-executable'
 import { observed, processExists, sha, valueOf } from './native-mask-controller.helpers'
 
@@ -16,12 +17,6 @@ test.skip(
   'Bundled native mask capabilities require the supported Linux x64 or macOS arm64 host.',
 )
 test.setTimeout(20000)
-const reference = {
-  electron: '44.3.0',
-  v8: '15.2.124.19-electron.0',
-  chromium: '152.0.7977.78',
-  llvmLibcRevision: '3ea89f4304312567e31a8eb45e0737577e65b676',
-}
 const sourceNames = [
   'provenance/electron-DEPS',
   'provenance/chromium-DEPS',

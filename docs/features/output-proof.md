@@ -30,6 +30,9 @@ included, otherwise the first target. Changing photograph resets to Fit. Updatin
 the same photograph retains its normalized center, including after resizing.
 Local Auto/HDR/SDR display choice persists through batch proof navigation and
 starts from the current workspace display preference. It writes no preference.
+The proof uses the Editor's monitor capability rules: on GNOME Wayland, an SDR
+or unconfirmed output shows the embedded SDR primary even if the screen reports
+positive headroom. Switching the display does not re-encode the JPEG.
 
 The underlying Editor stays mounted. The existing suspension path stops its
 processing and presentation while Custom proofing is open and preserves its view.

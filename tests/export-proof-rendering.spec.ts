@@ -62,6 +62,7 @@ async function compare(
   try {
     const proof = await f.proofs.request('dialog', { ...f.request(), options })
     expect(proof.pipeline.codec).toBe(EXPORT_CODEC_VERSION)
+    expect(proof.pipeline.sdrEncoder).toBe(`sharp-${sharp.versions.sharp}-baseline-444-srgb`)
     const primary = f.proofs.acquire(new URL(proof.primary.url))!
     const actual = await readFile(primary.path)
     primary.release()

@@ -1,21 +1,28 @@
 import { expect, test } from '@playwright/test'
-import { fork } from 'node:child_process'
+import { execFileSync, fork } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { access, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import sharp from 'sharp'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import {
   assertTestWindowPolicy,
   launchPackagedTestElectron,
 } from '../scripts/electron-test-launch.mjs'
+import maskReference from '../native/irodori-cpu-render/mask-reference.json' with { type: 'json' }
 import type {
   PreviewResult,
   PreviewWorkerRequest,
   PreviewWorkerResponse,
 } from '../src/main/preview-types'
-import { defaultExportOptions } from '../src/shared/export'
+import { validatePrimary } from '../src/main/export/jpeg'
+import { defaultExportOptions, type ExportOptions } from '../src/shared/export'
+import { agentCliFixture } from './agent-cli.helpers'
+import { readGainJpeg } from './export-reference'
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { foregroundTest, requiresForeground } from './foreground'
 import { importPhotos } from './import.helpers'
 import { completedTask } from './professional-editing-acceptance.helpers'
@@ -29,8 +36,20 @@ const executable =
       : `dist/Irodori-linux-${process.arch}/irodori`,
   )
 
+function productionModules(directory: string) {
+  return execFileSync('npm', ['ls', '--omit=dev', '--all', '--parseable'], {
+    cwd: directory,
+    encoding: 'utf8',
+  })
+    .trim()
+    .split('\n')
+    .map((path) => relative(directory, path))
+    .filter(Boolean)
+    .sort()
+}
+
 test(
-  'unsigned packaged application starts offline, imports RAW, selects an object, exports mask edits, excludes retired assets, decodes fallback and restarts',
+  'unsigned packaged application starts offline, imports RAW, exports mask edits and reopens its Maximum quality HDR JPEG after restart',
   foregroundTest(
     'Actual host-native packaged startup and desktop identity require the original packaged main entry in the foreground.',
   ),
@@ -77,6 +96,9 @@ test(
         root: app.getAppPath(),
         packaged: app.isPackaged,
         name: app.getName(),
+        electron: process.versions.electron,
+        chromium: process.versions.chrome,
+        v8: process.versions.v8,
         security: (
           BrowserWindow.getAllWindows()[0].webContents as unknown as {
             getLastWebPreferences: () => Record<string, unknown>
@@ -85,6 +107,11 @@ test(
       }))
       expect(runtime.packaged).toBe(true)
       expect(runtime.name).toBe('Irodori')
+      expect(runtime).toMatchObject({
+        electron: maskReference.electron,
+        chromium: maskReference.chromium,
+        v8: maskReference.v8,
+      })
       expect(runtime.security).toMatchObject({
         contextIsolation: true,
         sandbox: true,
@@ -93,6 +120,8 @@ test(
       expect(runtime.root).toContain(
         join(process.platform === 'darwin' ? 'Resources' : 'resources', 'app'),
       )
+      for (const name of ['LICENSE', 'NOTICE'])
+        expect(await readFile(join(runtime.root, name), 'utf8')).toBe(await readFile(name, 'utf8'))
       for (const path of [
         'out/main/preview-worker.js',
         'out/main/catalog-worker.js',
@@ -111,6 +140,23 @@ test(
           await readFile(join(runtime.root, 'node_modules/onnxruntime-node/package.json'), 'utf8'),
         ).version,
       ).toBe('1.31.1')
+      const lock = JSON.parse(await readFile('package-lock.json', 'utf8'))
+      const shipped = productionModules(runtime.root)
+      expect(shipped).toEqual(productionModules(process.cwd()))
+      for (const path of shipped) {
+        expect(
+          JSON.parse(await readFile(join(runtime.root, path, 'package.json'), 'utf8')).version,
+          path,
+        ).toBe(lock.packages[path].version)
+      }
+      const nativeHost =
+        (process.platform === 'linux' && process.arch === 'x64') ||
+        (process.platform === 'darwin' && process.arch === 'arm64')
+      expect(await readdir(join(runtime.root, 'out/main/ultrahdr/native'))).toEqual(
+        nativeHost ? [`${process.platform}-${process.arch}`] : [],
+      )
+      if (nativeHost)
+        expect(await page.evaluate(() => window.irodori.getHdrMaskBackend())).toBe('native')
       for (const path of ['tests', 'assets/tests', 'node_modules/electron', 'app.asar'])
         expect(
           await access(join(runtime.root, path)).then(
@@ -131,9 +177,97 @@ test(
       const photo = (await page.evaluate(() => window.irodori.listPhotos())).photos[0]
       expect(photo).toMatchObject({ camera: 'ZV-1', previewSource: 'embedded' })
       const original = await readFile('tests/fixtures/sony-zv1.ARW')
-      expect(await readFile(join(profile, 'library/originals', photo.id, 'original.arw'))).toEqual(
-        original,
+      const source = registeredFixtureSource(join(profile, 'folder-library-v1'), photo.id)
+      expect((await readFile(source)).equals(original)).toBe(true)
+
+      // Reopen the output from an external photo folder, never from the app's private profile.
+      const destination = info.outputPath('package-exports')
+      await mkdir(destination)
+      await app.evaluate(({ dialog }, path) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+      }, destination)
+      const grant = await page.evaluate(() => window.irodori.chooseExportDestination())
+      expect(grant?.available).toBe(true)
+      const exportedFile = async (job: string) => {
+        expect(await completedTask(page, job)).toMatchObject({
+          status: 'completed',
+          export: { exported: 1, failed: 0 },
+        })
+        const { results } = await page.evaluate((id) => window.irodori.getExportResults(id), job)
+        expect(results).toHaveLength(1)
+        expect(results[0]).toMatchObject({ status: 'exported', photoId: photo.id })
+        return join(destination, results[0].outputName!)
+      }
+      const publish = async (options: ExportOptions) => {
+        const job = await page.evaluate(
+          async ({ id, destinationId, options }) => {
+            const preparation = await window.irodori.prepareExport([id])
+            return window.irodori.startExport({
+              preparationId: preparation.id,
+              destinationId,
+              action: 'custom',
+              options,
+            })
+          },
+          { id: photo.id, destinationId: grant!.id, options },
+        )
+        return exportedFile(job)
+      }
+      const exportQ100FromEditor = async (action: 'maximum' | 'custom') => {
+        const exportIds = () =>
+          page.evaluate(async () =>
+            (await window.irodori.listTasks()).filter((t) => t.kind === 'export').map((t) => t.id),
+          )
+        const previous = new Set(await exportIds())
+        await page.getByRole('button', { name: 'Export photo', exact: true }).click()
+        const chooser = page.getByRole('dialog', { name: 'Export JPEG', exact: true })
+        if (action === 'maximum')
+          await chooser.getByRole('button', { name: /Maximum quality/ }).click()
+        else {
+          await chooser.getByRole('button', { name: /Custom…/ }).click()
+          const custom = page.getByRole('dialog', { name: 'Custom JPEG export' })
+          await custom.getByRole('combobox', { name: 'Output', exact: true }).selectOption('hdr')
+          const quality = custom.getByRole('spinbutton', { name: 'JPEG quality value' })
+          await quality.fill('100')
+          await quality.press('Enter')
+          await custom.getByRole('button', { name: 'Export', exact: true }).click()
+        }
+        await expect(page.getByRole('dialog')).toHaveCount(0)
+        const jobs = (await exportIds()).filter((id) => !previous.has(id))
+        expect(jobs).toHaveLength(1)
+        return exportedFile(jobs[0])
+      }
+      const maximum = await exportQ100FromEditor('maximum')
+      const maximumBytes = await readFile(maximum)
+      const fingerprint = createHash('sha256').update(maximumBytes).digest('hex')
+      const customHdr = await exportQ100FromEditor('custom')
+      expect(maximumBytes.equals(await readFile(customHdr)), 'Maximum and explicit HDR Q100').toBe(
+        true,
       )
+      const directSdr = await publish({ ...defaultExportOptions, output: 'sdr', quality: 100 })
+      validatePrimary(maximumBytes, await readFile(directSdr))
+      const { metadata, gain } = readGainJpeg(maximumBytes)
+      expect(metadata.sdrOffset).toEqual([1 / 64, 1 / 64, 1 / 64])
+      expect(metadata.hdrOffset).toEqual(metadata.sdrOffset)
+      expect(metadata.alternateHeadroom).toBeGreaterThan(0)
+      for (const bytes of [maximumBytes, gain])
+        expect(await sharp(bytes).metadata()).toMatchObject({
+          width: 5422,
+          height: 3622,
+          channels: 3,
+        })
+
+      // Q100 above uses the ordinary package policy. The separate full-RAW
+      // object model needs more than the Automatic 2 GiB unknown-GPU budget.
+      const beforeSelection = await page.evaluate(() => window.irodori.getResourceSettings())
+      const needsSelectionBudget = beforeSelection.policy.vram.basis === 'automatic-unknown-gpu'
+      if (needsSelectionBudget) {
+        const selected = await page.evaluate(
+          (settings) => window.irodori.setResourceSettings({ ...settings, vramMiB: 4096 }),
+          beforeSelection.settings,
+        )
+        expect(selected.policy.vram.effectiveBytes).toBe(4096 * 1024 ** 2)
+      }
       const selection = await page.evaluate(async (photoId) => {
         const context = await window.irodori.getObjectSelectionContext(photoId, 0)
         const proposal = await window.irodori.createObjectSelection({
@@ -221,33 +355,20 @@ test(
         contentType: 'application/json',
         body: JSON.stringify({ ...selection, revision: edited.revision, coverage }),
       })
-      const destination = join(profile, 'package-exports')
-      await mkdir(destination)
-      await app.evaluate(({ dialog }, path) => {
-        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
-      }, destination)
-      const grant = await page.evaluate(() => window.irodori.chooseExportDestination())
-      expect(grant?.available).toBe(true)
-      const preparation = await page.evaluate((id) => window.irodori.prepareExport([id]), photo.id)
-      const exportId = await page.evaluate((request) => window.irodori.startExport(request), {
-        preparationId: preparation.id,
-        destinationId: grant!.id,
-        action: 'custom' as const,
-        options: {
-          ...defaultExportOptions,
-          output: 'sdr' as const,
-          size: { mode: 'longest' as const, edge: 320 },
-          metadata: 'none' as const,
-        },
+      const editedSdr = await publish({
+        ...defaultExportOptions,
+        output: 'sdr',
+        size: { mode: 'longest', edge: 320 },
+        metadata: 'none',
       })
-      expect(await completedTask(page, exportId)).toMatchObject({
-        status: 'completed',
-        export: { exported: 1, failed: 0 },
-      })
-      const jpeg = (await readdir(destination)).find((name) => name.endsWith('.jpg'))!
-      const exported = await sharp(join(destination, jpeg)).metadata()
+      const exported = await sharp(editedSdr).metadata()
       expect(exported.format).toBe('jpeg')
       expect(Math.max(exported.width!, exported.height!)).toBe(320)
+      if (needsSelectionBudget)
+        await page.evaluate(
+          (settings) => window.irodori.setResourceSettings(settings),
+          beforeSelection.settings,
+        )
       await page.getByTestId('console-toggle').click()
       const native = await app.browserWindow(page)
       await native.evaluate((w) => {
@@ -255,9 +376,31 @@ test(
         w.setContentSize(1100, 700)
       })
       await captureWindow(app, page, info.outputPath('packaged-minimum.png'))
+      // Start the packaged PTY worker with a local stand-in, never a user's CLI or account.
+      const fixture = await agentCliFixture(
+        profile,
+        '0.174.0',
+        {},
+        {
+          featureDefaults: { daemon_updates: true, in_app_updates: true },
+          ignoredFeatures: ['daemon_updates'],
+        },
+      )
+      await app.evaluate(({ dialog }, path) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+      }, fixture)
+      expect(await page.evaluate(() => window.irodori.chooseAgentExecutable())).toBe(true)
+      await page.getByRole('button', { name: 'Connect Codex', exact: true }).click()
+      await expect(page.locator('.xterm-rows')).toContainText('IRODORI TEST CODEX')
+      await page.getByRole('button', { name: 'Stop', exact: true }).click()
+      await expect(page.locator('.xterm-rows')).toContainText('INTERRUPTED')
+
       // Exercise the exact shipped Node binary, dependencies and worker with explicit decoder fallback.
       const platform = process.platform === 'win32' ? 'win' : process.platform
-      const binary = join(runtime.root, `node_modules/node-${platform}-${process.arch}/bin/node`)
+      const nodePackage = `node_modules/node-${platform}-${process.arch}`
+      const binary = join(runtime.root, nodePackage, 'bin/node')
+      const workerNode = execFileSync(binary, ['--version'], { encoding: 'utf8' }).trim()
+      expect(workerNode).toBe(`v${lock.packages[nodePackage].version}`)
       const output = info.outputPath('fallback')
       await mkdir(output, { recursive: true })
       const child = fork(join(runtime.root, 'out/main/preview-worker.js'), [], {
@@ -326,11 +469,92 @@ test(
       const restarted = await session.app.firstWindow()
       await expect(restarted.getByTestId('preview-filename')).toHaveText(photo.filename)
       await expect(restarted.getByTestId('console-panel')).toBeVisible()
+      expect(
+        (await restarted.evaluate(() => window.irodori.getResourceSettings())).settings,
+      ).toEqual(beforeSelection.settings)
       expect((await restarted.evaluate(() => window.irodori.listPhotos())).total).toBe(1)
       expect(
         await restarted.evaluate((id) => window.irodori.getEditHistory(id), photo.id),
       ).toMatchObject(savedHistory)
       expect((await readdir(join(runtime.root, 'node_modules'))).includes('@electron')).toBe(false)
+      await session.app.evaluate(({ dialog }, path) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+      }, maximum)
+      await restarted.getByRole('button', { name: 'More open options' }).click()
+      await restarted.getByRole('menuitem', { name: 'Open Files…' }).click()
+      await expect
+        .poll(() =>
+          restarted.evaluate(
+            async (hash) =>
+              (await window.irodori.listPhotos()).photos.some((p) => p.sourceSha256 === hash),
+            fingerprint,
+          ),
+        )
+        .toBe(true)
+      const reopened = (await restarted.evaluate(() => window.irodori.listPhotos())).photos.find(
+        (p) => p.sourceSha256 === fingerprint,
+      )
+      expect(reopened).toBeDefined()
+      expect(registeredFixtureSource(join(profile, 'folder-library-v1'), reopened!.id)).toBe(
+        maximum,
+      )
+      // Registration precedes the Editor's source switch. Do not start a
+      // competing cold statistics request until this exact photo is presented.
+      await expect
+        .poll(
+          () =>
+            restarted.evaluate(
+              async () => (await window.irodori.getPreviewDiagnostics()).presentation,
+            ),
+          { timeout: 60000 },
+        )
+        .toMatchObject({ photoId: reopened!.id, revision: 0, stage: 'presented' })
+      const stats = await restarted.evaluate(
+        (id) => window.irodori.getPhotoStatistics(id, 0, { domain: 'content-hdr' }),
+        reopened!.id,
+      )
+      expect(stats.content).toMatchObject({ rendering: 'authored', referenceWhiteNits: 203 })
+      expect(stats.aboveWhite).toBeGreaterThan(0)
+      expect((await readFile(source)).equals(original)).toBe(true)
+      // Exercise the shipped stdio server with its bundled Node, not the checkout's MCP script.
+      const client = new Client({ name: 'packaged-editor-test', version: '1' })
+      const transport = new StdioClientTransport({
+        command: binary,
+        args: [join(runtime.root, 'out/main/editor-mcp.js')],
+        cwd: runtime.root,
+        env: { IRODORI_PROFILE: profile },
+      })
+      try {
+        await client.connect(transport)
+        expect((await client.listTools()).tools.map((tool) => tool.name)).toContain(
+          'irodori_get_edits',
+        )
+        const edits = await client.callTool({
+          name: 'irodori_get_edits',
+          arguments: { photoId: photo.id },
+        })
+        expect(edits.isError).not.toBe(true)
+        expect(edits.structuredContent).toMatchObject({
+          revision: savedHistory.revision,
+          settings: savedHistory.settings,
+        })
+      } finally {
+        await client.close()
+        await transport.close()
+      }
+      await info.attach('packaged-maximum-quality', {
+        contentType: 'application/json',
+        body: JSON.stringify({
+          workerNode,
+          productionModuleCount: shipped.length,
+          bytes: maximumBytes.length,
+          fingerprint,
+          metadata,
+          aboveWhite: stats.aboveWhite,
+          exportPolicy: beforeSelection.policy,
+          selectionGpuMiB: needsSelectionBudget ? 4096 : beforeSelection.settings.vramMiB,
+        }),
+      })
     } finally {
       try {
         if (session) {

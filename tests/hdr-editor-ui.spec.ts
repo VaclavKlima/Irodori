@@ -7,6 +7,7 @@ import { foregroundTest } from './foreground'
 import { assertHdrMemory, readHdrMemory } from './hdr-memory-policy.helpers'
 import { importPhotos } from './import.helpers'
 import { openPreviewOptions } from './preview-options.helpers'
+import { expectsWaylandDisplayRefresh } from './wayland-display.helpers'
 test.use({ hdrDisplay: true })
 
 test(
@@ -16,13 +17,8 @@ test(
     test.setTimeout(120000)
     const { app, page } = irodori
     test.skip(
-      !(await app.evaluate(
-        () =>
-          process.platform === 'linux' &&
-          Boolean(process.env.WAYLAND_DISPLAY) &&
-          process.versions.electron === '44.3.0',
-      )),
-      'The native workaround is specific to Electron 44.3.0 on Wayland.',
+      !(await expectsWaylandDisplayRefresh(app)),
+      'Requires a pinned Electron runtime with the native Wayland display refresh.',
     )
     await importPhotos(app, page, ['tests/fixtures/sony-zv1.ARW'], false)
     const preview = page.getByTestId('main-preview')
@@ -112,9 +108,7 @@ test(
     await pressNativeKey('Tab')
     await expect(preview).not.toBeFocused()
     await page.getByTestId('console-toggle').click()
-    const consoleInput = page.getByRole('textbox', {
-      name: 'Agent console output, disconnected and read only',
-    })
+    const consoleInput = page.getByRole('textbox', { name: 'Codex terminal', exact: true })
     await consoleInput.focus()
     const beforeConsole = await calls.evaluate((value) => value.count)
     await expect
@@ -685,6 +679,12 @@ test('monitor tracking survives pending GPU probes and missed compositor events'
   irodori,
 }) => {
   const { page } = irodori
+  // These synthetic labels have no matching Mutter output. Tracking must still follow
+  // their events, but a renderer-only report cannot authorize an actual GNOME HDR target.
+  const syntheticHdr =
+    (await page.evaluate(() => window.irodori.getDisplayState())).compositorMode === undefined
+      ? { mode: 'hdr' }
+      : { mode: 'sdr', compositorMode: 'unknown' }
   await page.addInitScript(() => {
     const sdr = Object.assign(new EventTarget(), {
       label: 'SDR monitor',
@@ -752,7 +752,7 @@ test('monitor tracking survives pending GPU probes and missed compositor events'
   await expect
     .poll(() => page.evaluate(() => window.irodori.getDisplayState()))
     .toMatchObject({
-      mode: 'hdr',
+      ...syntheticHdr,
       capabilities: { monitor: { label: 'HDR monitor', scale: 1.25 }, headroomStops: 3 },
     })
   await page.evaluate(() =>
@@ -773,7 +773,10 @@ test('monitor tracking survives pending GPU probes and missed compositor events'
   )
   await expect
     .poll(() => page.evaluate(() => window.irodori.getDisplayState()))
-    .toMatchObject({ mode: 'hdr' })
+    .toMatchObject({
+      ...syntheticHdr,
+      capabilities: { monitor: { label: 'HDR monitor' }, headroomStops: 3 },
+    })
   await page.evaluate(() =>
     (window as unknown as { monitorTest: { zeroHeadroom(): void } }).monitorTest.zeroHeadroom(),
   )
