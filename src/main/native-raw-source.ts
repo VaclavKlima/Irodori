@@ -2,6 +2,7 @@ import { Socket } from 'node:net'
 import type { SendHandle } from 'node:child_process'
 import { readGpuSource, type RawSensorReader, type RawSource } from './gpu/raw-source'
 import { cameraProfile } from './processing/cameras'
+import { expectedLibRaw } from './processing/formats'
 import { NativeRawPipeReader, nativeRawPipeLimits, type NativeRawSnapshot } from './native-raw-pipe'
 import type { NativeRawWorkerContext, NativeRawMainMessage } from './preview-types'
 
@@ -158,7 +159,7 @@ export class NativeRawSourceClient {
         value = result.header.unpacked,
         kernel = result.header.rowKernel
       if (
-        value.libraryVersion !== '0.22.1-Release' ||
+        value.libraryVersion !== expectedLibRaw ||
         value.unpackFunction !== 'sony_arw2_load_raw()' ||
         !cameraProfile(value.make, value.model)?.gpu ||
         result.header.opened.make !== value.make ||

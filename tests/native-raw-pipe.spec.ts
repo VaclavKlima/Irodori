@@ -32,7 +32,7 @@ const realSonyHeader: NativeRawPipeHeader = {
     },
   },
   opened: {
-    libraryVersion: '0.22.1-Release',
+    libraryVersion: '0.22.3-Release',
     make: 'Sony',
     model: 'ZV-1A',
     unpackFunction: 'sony_arw2_load_raw()',
@@ -66,7 +66,7 @@ const realSonyHeader: NativeRawPipeHeader = {
     linearMax: [15360, 15360, 15360, 15360],
   },
   unpacked: {
-    libraryVersion: '0.22.1-Release',
+    libraryVersion: '0.22.3-Release',
     make: 'Sony',
     model: 'ZV-1A',
     unpackFunction: 'sony_arw2_load_raw()',

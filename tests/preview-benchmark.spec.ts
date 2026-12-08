@@ -31,7 +31,7 @@ test(
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
-import { LibRaw } from '@colorhythm/libraw-wasm';
+import { LibRaw } from '@irodori/libraw-wasm';
 sharp.concurrency(1); sharp.cache({memory:32,files:0,items:20});
 process.on('message',async ({path,output,type})=>{
  if(type==='close') process.exit(0);

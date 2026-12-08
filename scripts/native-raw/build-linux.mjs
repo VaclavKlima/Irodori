@@ -1,4 +1,4 @@
-// Build only from an explicit pinned archive. No decoder, test or benchmark is run.
+// Both RAW consumers build from the same verified source archive. No runtime downloads.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -15,24 +15,26 @@ import {
 import { cpus, release } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import inputs from '../../vendor/libraw/sources.json' with { type: 'json' }
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const [archiveArg, noStage, ...extra] = process.argv.slice(2)
+const args = process.argv.slice(2)
+const noStage = args.at(-1) === '--no-stage'
+if (noStage) args.pop()
 if (
-  !archiveArg ||
-  extra.length ||
-  (noStage !== undefined && noStage !== '--no-stage') ||
+  args.length > 1 ||
+  args[0]?.startsWith('-') ||
   process.platform !== 'linux' ||
   process.arch !== 'x64'
 )
   throw new Error(
-    'Usage on Linux x64: node scripts/native-raw/build-linux.mjs PINNED_LIBRAW_ARCHIVE [--no-stage]',
+    'Usage on Linux x64: node scripts/native-raw/build-linux.mjs [PINNED_LIBRAW_ARCHIVE] [--no-stage]',
   )
-const archive = resolve(archiveArg)
+const archive = resolve(args[0] ?? join(root, 'vendor/libraw/sources', inputs.libraw.archive))
 const started = performance.now()
-const archiveSha256 = 'a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786'
+const archiveSha256 = inputs.libraw.sha256
 const pinned = {
-  'bridge.cpp': 'de11acca7a065ba1c8a3fba228c57b70ba01772176c0e55f09e2e6f4c95e4f6f',
+  'bridge.cpp': 'e98a6d388dd6a4046d84ed42076223471c2fb271e5dde443dae02eb3b827fd14',
   'rows-abi.h': '91b4dbc0765451ea532a201b3be90b40a8ab9411af720a1e5c4078f67633e559',
   'src/rows.rs': '9597328a7638cf5e01ae14f2cf053db19f8863904d85c6802d7d4dc945f3a89a',
   'src/parent_guard.rs': '5fe394a55f7bf54a396c83c8cdeb69d34da2e55854d476d984c61bcf3fb769fb',
@@ -47,21 +49,7 @@ const bounded = (path, maximum) => {
 const hash = (path, maximum = 16 * 1024 ** 2) => digest(bounded(path, maximum))
 if (hash(archive, 64 * 1024 ** 2) !== archiveSha256)
   throw new Error('Pinned LibRaw archive mismatch.')
-const sourceNames = [
-  'Cargo.toml',
-  'Cargo.lock',
-  'build.rs',
-  'README.md',
-  'bridge.cpp',
-  'rows-abi.h',
-  'src/main.rs',
-  'src/parent_guard.rs',
-  'src/retirement.rs',
-  'src/rows.rs',
-  'licenses/COPYRIGHT',
-  'licenses/LICENSE.CDDL',
-  'licenses/LICENSE.LGPL',
-]
+const sourceNames = inputs.nativeHostFiles
 const host = join(root, 'native/raw-source')
 for (const [name, expected] of Object.entries(pinned))
   if (hash(join(host, name)) !== expected)
@@ -70,9 +58,12 @@ const buildRoot = join(root, 'artifacts/native-raw-source-build')
 mkdirSync(buildRoot, { recursive: true })
 const working = mkdtempSync(join(buildRoot, 'build-'))
 const snapshot = join(working, 'host-source'),
-  source = join(working, 'LibRaw-0.22.1')
+  source = join(working, `LibRaw-${inputs.libraw.version}`)
 mkdirSync(snapshot)
-const sources = { 'scripts/native-raw/build-linux.mjs': hash(fileURLToPath(import.meta.url)) }
+const sources = {
+  'scripts/native-raw/build-linux.mjs': hash(fileURLToPath(import.meta.url)),
+  'vendor/libraw/sources.json': hash(join(root, 'vendor/libraw/sources.json')),
+}
 for (const name of sourceNames) {
   const bytes = bounded(join(host, name), 16 * 1024 ** 2)
   const path = join(snapshot, name)
@@ -115,7 +106,7 @@ const report = {
   startedAt: new Date().toISOString(),
   sources,
   pinnedSources: pinned,
-  sourceArchive: { path: archive, sha256: archiveSha256, version: '0.22.1' },
+  sourceArchive: { path: archive, sha256: archiveSha256, version: inputs.libraw.version },
   hostSourceSnapshot: snapshot,
   versions: {},
   steps: [],
@@ -241,10 +232,11 @@ try {
       join(destination, 'licenses/NOTICE.txt'),
       [
         'Irodori main-owned native RAW sensor source',
-        'LibRaw 0.22.1; upstream LGPL/CDDL notices are included unchanged.',
-        'Source: https://github.com/LibRaw/LibRaw/tree/0.22.1',
+        `LibRaw ${inputs.libraw.version}; upstream LGPL/CDDL notices are included unchanged.`,
+        `Source: https://github.com/LibRaw/LibRaw/tree/${inputs.libraw.revision}`,
         'Irodori adds the pinned Sony dispatch hook, bounded Rust row kernel and owned FD/start entry.',
-        `Corresponding original/modified LibRaw and host source: ${working}`,
+        'The application includes the original source, exact modification recipe and host sources',
+        'under sources/libraw; run node scripts/native-raw/build-linux.mjs from that directory.',
         'No test, pixel/lifecycle acceptance or application performance is implied by staging.',
         '',
       ].join('\n'),
@@ -265,7 +257,39 @@ try {
   save()
   if (report.status === 'built-unverified' && report.staged) {
     try {
-      copyFileSync(manifest, join(report.staged, 'build-manifest.json'))
+      // Keep local paths, command logs and machine information in the local build record.
+      const {
+        implementation,
+        status,
+        platform,
+        arch,
+        entry,
+        maximumTotalThreads,
+        binarySha256,
+        staticLibrarySha256,
+        sources,
+        patch,
+      } = report
+      writeFileSync(
+        join(report.staged, 'build-manifest.json'),
+        JSON.stringify(
+          {
+            implementation,
+            status,
+            platform,
+            arch,
+            entry,
+            maximumTotalThreads,
+            binarySha256,
+            staticLibrarySha256,
+            sources,
+            patch,
+            sourceArchive: { version: inputs.libraw.version, sha256: archiveSha256 },
+          },
+          null,
+          2,
+        ) + '\n',
+      )
     } catch (error) {
       report.status = 'failed'
       report.error = String(error)

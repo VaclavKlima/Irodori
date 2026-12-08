@@ -23,7 +23,7 @@ export async function provenance(sources: string[]) {
     packageLockSha256: sha(await readFile('package-lock.json')),
     runtimePackages: Object.fromEntries(
       await Promise.all(
-        ['webgpu', 'sharp', '@colorhythm/libraw-wasm', 'electron'].map(async (name) => [
+        ['webgpu', 'sharp', '@irodori/libraw-wasm', 'electron'].map(async (name) => [
           name,
           JSON.parse(await readFile(`node_modules/${name}/package.json`, 'utf8')).version,
         ]),

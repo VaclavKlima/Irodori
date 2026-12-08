@@ -13,6 +13,7 @@ import {
   launchPackagedTestElectron,
 } from '../scripts/electron-test-launch.mjs'
 import maskReference from '../native/irodori-cpu-render/mask-reference.json' with { type: 'json' }
+import rawSources from '../vendor/libraw/sources.json' with { type: 'json' }
 import type {
   PreviewResult,
   PreviewWorkerRequest,
@@ -141,6 +142,21 @@ test(
         ).version,
       ).toBe('1.31.1')
       const lock = JSON.parse(await readFile('package-lock.json', 'utf8'))
+      const sourceRoot = join(runtime.root, 'sources/libraw')
+      for (const source of [rawSources.libraw, rawSources.wrapper]) {
+        expect(
+          createHash('sha256')
+            .update(await readFile(join(sourceRoot, 'vendor/libraw/sources', source.archive)))
+            .digest('hex'),
+        ).toBe(source.sha256)
+      }
+      for (const file of [
+        'scripts/native-raw/build-linux.mjs',
+        'vendor/libraw/rebuild.sh',
+        ...rawSources.nativeHostFiles.map((name) => `native/raw-source/${name}`),
+      ]) {
+        expect(await readFile(join(sourceRoot, file), 'utf8')).toBe(await readFile(file, 'utf8'))
+      }
       const shipped = productionModules(runtime.root)
       expect(shipped).toEqual(productionModules(process.cwd()))
       for (const path of shipped) {
@@ -401,6 +417,16 @@ test(
       const binary = join(runtime.root, nodePackage, 'bin/node')
       const workerNode = execFileSync(binary, ['--version'], { encoding: 'utf8' }).trim()
       expect(workerNode).toBe(`v${lock.packages[nodePackage].version}`)
+      const engineVersion = execFileSync(
+        binary,
+        [
+          '--input-type=module',
+          '-e',
+          "import {LibRaw} from '@irodori/libraw-wasm'; await LibRaw.initialize(); console.log(LibRaw.version())",
+        ],
+        { cwd: runtime.root, encoding: 'utf8' },
+      ).trim()
+      expect(engineVersion).toBe(`${rawSources.libraw.version}-Release`)
       const output = info.outputPath('fallback')
       await mkdir(output, { recursive: true })
       const child = fork(join(runtime.root, 'out/main/preview-worker.js'), [], {

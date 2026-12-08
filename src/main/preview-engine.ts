@@ -1,5 +1,5 @@
 import { composeDepth } from './depth-blur/gpu'
-import { LibRaw } from '@colorhythm/libraw-wasm'
+import { initializeLibRaw } from './processing/decoders/libraw'
 import { ExifTool, type Tags } from 'exiftool-vendored'
 import { createHash } from 'node:crypto'
 import { readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -78,7 +78,7 @@ export class PreviewEngine {
       const wasmStarted = performance.now()
       try {
         // Module initialization opens no photograph and creates no LibRaw decoder session.
-        await LibRaw.initialize()
+        await initializeLibRaw()
       } finally {
         timings.wasmMs = performance.now() - wasmStarted
       }

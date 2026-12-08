@@ -1,16 +1,22 @@
 import { readFile, stat } from 'node:fs/promises'
-import { LibRaw } from '@colorhythm/libraw-wasm'
+import { LibRaw } from '@irodori/libraw-wasm'
 import type { RawDecoder, LinearFrame } from '../contracts'
 import { readGpuSource } from '../../gpu/raw-source'
-import { rawDecoderDefinitions } from '../formats'
+import { expectedLibRaw, rawDecoderDefinitions } from '../formats'
 import { cameraProfile } from '../cameras'
+
+export async function initializeLibRaw() {
+  await LibRaw.initialize()
+  if (LibRaw.version() !== expectedLibRaw)
+    throw new Error(`The bundled WASM decoder must use LibRaw ${expectedLibRaw}.`)
+}
 
 export const librawDecoder: RawDecoder = {
   ...rawDecoderDefinitions[0],
   async open(path) {
     if ((await stat(path)).size > 512 * 1024 * 1024)
       throw new Error('This RAW exceeds the 512 MB decoder limit.')
-    await LibRaw.initialize()
+    await initializeLibRaw()
     const decoder = new LibRaw()
     await decoder.waitUntilReady()
     try {

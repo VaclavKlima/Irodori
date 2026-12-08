@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { installLauncher } from './desktop-launcher.mjs'
+import { stageRawSources } from './desktop-raw-sources.mjs'
 
 const root = resolve('.'),
   require = createRequire(import.meta.url)
@@ -20,6 +21,7 @@ await mkdir(stageRoot, { recursive: true })
 const stage = await mkdtemp(join(stageRoot, 'stage-'))
 try {
   const pkg = JSON.parse(await readFile('package.json', 'utf8'))
+  const lock = JSON.parse(await readFile('package-lock.json', 'utf8')).packages
   await writeFile(
     join(stage, 'package.json'),
     JSON.stringify(
@@ -31,7 +33,13 @@ try {
         type: 'module',
         main: pkg.main,
         license: pkg.license,
-        dependencies: pkg.dependencies,
+        // A sealed package contains the dependency, not the checkout's file: tarball path.
+        dependencies: Object.fromEntries(
+          Object.entries(pkg.dependencies).map(([name, spec]) => [
+            name,
+            spec.startsWith('file:') ? lock[`node_modules/${name}`].version : spec,
+          ]),
+        ),
         optionalDependencies: pkg.optionalDependencies,
       },
       null,
@@ -41,6 +49,7 @@ try {
   await cp('out', join(stage, 'out'), { recursive: true })
   await cp('LICENSE', join(stage, 'LICENSE'))
   await cp('NOTICE', join(stage, 'NOTICE'))
+  await stageRawSources(root, stage)
   await mkdir(join(stage, 'licenses'), { recursive: true })
   await cp('assets/app/fonts/lato/OFL.txt', join(stage, 'licenses/Lato-OFL.txt'))
   await cp('assets/app/icons/manifest.json', join(stage, 'licenses/Little-Jizo-provenance.json'))

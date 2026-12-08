@@ -1,0 +1,30 @@
+{
+  "libraw": {
+    "version": "0.22.3",
+    "archive": "LibRaw-0.22.3.tar.gz",
+    "url": "https://www.libraw.org/data/LibRaw-0.22.3.tar.gz",
+    "revision": "cf02d66eb5c19d4e46df7aee0582e47a4918509a",
+    "sha256": "789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4"
+  },
+  "nativeHostFiles": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "build.rs",
+    "README.md",
+    "bridge.cpp",
+    "rows-abi.h",
+    "src/main.rs",
+    "src/parent_guard.rs",
+    "src/retirement.rs",
+    "src/rows.rs",
+    "licenses/COPYRIGHT",
+    "licenses/LICENSE.CDDL",
+    "licenses/LICENSE.LGPL"
+  ],
+  "wrapper": {
+    "archive": "colorhythm-9b0f59a.tar.gz",
+    "url": "https://codeload.github.com/colorhythm/libraw-wasm/tar.gz/9b0f59a5e0f6d3d12a8f6fa594015ef4f30a6e95",
+    "revision": "9b0f59a5e0f6d3d12a8f6fa594015ef4f30a6e95",
+    "sha256": "58de7e723dfd86beb9bf31aa6fd10d6c19022a28688ecf25cfed7b3959838863"
+  }
+}

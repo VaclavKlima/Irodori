@@ -41,14 +41,15 @@ Main retains bounded exit/signal/stderr diagnostics; renderer errors include the
 exit status without native stderr. See the [startup investigation](../../docs/native-raw-startup.md)
 for the reproduced failure, focused checks and retained evidence.
 
-From the repository root, an explicit pinned archive is required:
+From the repository root (or `resources/app/sources/libraw` in a Linux package):
 
 ```sh
-node scripts/native-raw/build-linux.mjs /absolute/path/LibRaw-0.22.1.tar.gz
+node scripts/native-raw/build-linux.mjs
 ```
 
-No dependency is downloaded. Required archive SHA-256 is
-`a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786`.
+No dependency is downloaded. The default [pristine archive](../../vendor/libraw/sources.json)
+is the same LibRaw 0.22.3 source used by the WASM decoder. An optional archive argument
+must match SHA-256 `789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4`.
 The build snapshots host sources, retains original and modified LibRaw source,
 records tool versions/commands/logs/source and binary hashes under a fresh
 `artifacts/native-raw-source-build/build-*`, and stages the owned binary, checksums,
@@ -57,9 +58,9 @@ only the fresh build. `CARGO`, `RUSTC`, `CXX` and `AR` select build tools only.
 The build is explicitly `built-unverified`; a successful compile certifies no
 pixel, lifecycle, memory or application performance gate.
 
-LibRaw 0.22.1 is available under its LGPL/CDDL alternatives. Preserve all files in
+LibRaw 0.22.3 is available under its LGPL/CDDL alternatives. Preserve all files in
 `licenses/`, the upstream source and the exact dispatch patch. Upstream source is
-https://www.libraw.org/ and https://github.com/LibRaw/LibRaw/tree/0.22.1.
+https://www.libraw.org/ and https://github.com/LibRaw/LibRaw/tree/0.22.3.
 The dispatch changes only the Sony function entry; the build verifies both the
 original decoder hash and exact patched hash. Build artifacts retain the full
 corresponding source needed to inspect or rebuild the statically linked library.

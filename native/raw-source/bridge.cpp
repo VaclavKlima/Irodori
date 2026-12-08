@@ -16,8 +16,8 @@
 #include <chrono>
 #include "rows-abi.h"
 
-static_assert(LIBRAW_MAJOR_VERSION == 0 && LIBRAW_MINOR_VERSION == 22 && LIBRAW_PATCH_VERSION == 1,
-              "The isolated RAW bridge requires pinned LibRaw 0.22.1.");
+static_assert(LIBRAW_MAJOR_VERSION == 0 && LIBRAW_MINOR_VERSION == 22 && LIBRAW_PATCH_VERSION == 3,
+              "The isolated RAW bridge requires pinned LibRaw 0.22.3.");
 
 namespace {
 constexpr uint64_t maximumInput = 512ULL * 1024 * 1024;

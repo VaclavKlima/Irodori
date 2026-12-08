@@ -18,7 +18,7 @@ To build a local app on **Linux x86-64** (tested on Bazzite) or **Apple Silicon 
    npm run setup:electron
    ```
 
-3. Build the [native helpers for your platform](#native-prerequisites). This step is required even if `npm ci` succeeded.
+3. Build the native helpers for your platform. Follow the [v0.3.0 instructions](https://github.com/VaclavKlima/Irodori/blob/v0.3.0/README.md#native-prerequisites) for that release, or the [instructions below](#native-prerequisites) for this checkout. This step is required even if `npm ci` succeeded.
 4. Package and open the app:
 
    - **Linux:** Run `npm run package:desktop -- --install-launcher`, then choose **Irodori** from Applications. You can also run `./dist/Irodori-linux-x64/irodori`. Keep the whole `dist/Irodori-linux-x64` directory in place: the menu entry points there. For an optional GNOME desktop shortcut, copy `io.github.vaclavklima.Irodori.desktop` from `~/.local/share/applications/` (or `$XDG_DATA_HOME/applications/`) to your Desktop folder, mark the copy executable, and choose **Allow Launching** if prompted. This needs desktop icons enabled; the Applications entry does not.
@@ -197,14 +197,13 @@ From the extracted source directory or repository root, build the HDR clipping-m
 npm run build:cpu-native
 ```
 
-**Linux x64 only:** fetch the pinned source archives and build the RAW and HDR JPEG helpers. The builders verify the exact archive SHA-256 values before compiling; a different upstream version is not a substitute.
+**Linux x64 only:** this checkout already contains the pinned [LibRaw source](vendor/libraw/README.md) for both decoders. Fetch the two HDR JPEG source archives and build the helpers. The builders verify the exact archive SHA-256 values before compiling; a different upstream version is not a substitute.
 
 ```sh
 mkdir -p artifacts/release-inputs
-curl -fL https://www.libraw.org/data/LibRaw-0.22.1.tar.gz -o artifacts/release-inputs/LibRaw-0.22.1.tar.gz
 curl -fL https://codeload.github.com/google/libultrahdr/tar.gz/refs/tags/v2.0.2 -o artifacts/release-inputs/source.tar.gz
 curl -fL https://codeload.github.com/libjpeg-turbo/libjpeg-turbo/tar.gz/refs/tags/3.1.0 -o artifacts/release-inputs/jpeg.tar.gz
-npm run build:raw-native -- "$PWD/artifacts/release-inputs/LibRaw-0.22.1.tar.gz"
+npm run build:raw-native
 IRODORI_CODEC_ARCHIVE_DIR="$PWD/artifacts/release-inputs" npm run build:export-native
 ```
 

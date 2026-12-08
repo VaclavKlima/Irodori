@@ -38,7 +38,7 @@ function jsonFrame(magic: string, value: unknown) {
 }
 function protocolFixture(fallback = false, wrongLibrary = false) {
   const snapshot: NativeRawSnapshot = {
-    libraryVersion: wrongLibrary ? '0.99.0-Release' : '0.22.1-Release',
+    libraryVersion: wrongLibrary ? '0.22.1-Release' : '0.22.3-Release',
     make: 'Sony',
     model: 'ZV-1A',
     unpackFunction: 'sony_arw2_load_raw()',
