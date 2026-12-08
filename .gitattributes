@@ -1,0 +1,8 @@
+# Source downloads build the application; photographic test inputs stay in the
+# repository under their individual terms. Keep numeric build inputs such as
+# tests/fixtures/aces-reference.json in the archive.
+/assets/tests/images export-ignore
+/tests/fixtures/research-sony/originals export-ignore
+/tests/fixtures/hdrplus export-ignore
+/tests/fixtures/photos export-ignore
+/tests/fixtures/sony-zv1.ARW export-ignore
