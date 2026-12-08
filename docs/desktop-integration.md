@@ -256,11 +256,11 @@ resource preferences survived the test. The complete original display
 configuration was restored, the rollback timer was disarmed, and the test
 window closed. No absolute luminance was measured.
 
-[#173](https://github.com/VaclavKlima/Irodori/issues/173) is blocked on
-correctly identifying the active Wayland output on this mixed-monitor setup,
-not on finding HDR hardware or moving the window. Verify the corrected
-candidate with a real generation-matched SDR → HDR → SDR presentation;
-do not select whichever monitor reports the most headroom.
+At this revision [#173](https://github.com/VaclavKlima/Irodori/issues/173)
+was blocked on identifying the active Wayland output, not on finding HDR
+hardware or moving the window. The [corrective result](#physical-mixed-monitor-acceptance--december-8-2026)
+below verifies actual presented frames rather than selecting whichever
+monitor reports the most headroom.
 
 #### Wayland current-output fix
 
@@ -356,6 +356,42 @@ bindings stop the run; it does not install a daemon, change permissions,
 unlock the session, or guess placement from the cursor. The application
 and its renderer have no access to the placement helper. Keep an
 independent rollback armed before changing the MSI's physical color mode.
+
+#### Physical mixed-monitor acceptance — December 8, 2026
+
+**All five stages passed without human input.** The exact `desktop-wayland-hdr`
+case ran against the [unchanged `ac0940b` package](https://github.com/VaclavKlima/Irodori/commit/ac0940bc127d5ffe5faae949d0fff445bc80eae7)
+with the [idle placement harness](https://github.com/VaclavKlima/Irodori/commit/7c0f3265fe9d213627e87f2710ae94f8951cf9d7):
+one passed, zero failed or skipped, 14.25 s including Playwright startup.
+The separate background `desktop-integration` verification passed 1,154
+checks with zero failures or skips in 60.94 s, including typecheck, lint,
+formatting and the placement safety tests.
+The same isolated Sony RAW, +0.25 EV edit at revision 1, saved history and
+Automatic resource preferences were held throughout. Each row is a new,
+visible `rgba16float` frame with matching target, presentation and canvas generations.
+
+| Test window | MSI connector | LG connector | Reported stops on the window's monitor | Canvas tone mapping | Generation |
+| ----------- | ------------- | ------------ | -------------------------------------- | ------------------- | ---------- |
+| MSI         | SDR           | SDR          | 0.05514                                | standard            | 5          |
+| MSI         | BT.2100 / PQ  | SDR          | 5.62238                                | extended            | 7          |
+| LG          | BT.2100 / PQ  | SDR          | 0                                      | standard            | 8          |
+| MSI         | BT.2100 / PQ  | SDR          | 5.62238                                | extended            | 9          |
+| MSI         | SDR           | SDR          | 0.05514                                | standard            | 11         |
+
+Wayland surface-enter events and the native maximized widths (3440/1920)
+confirmed placement. DRM `HDR_OUTPUT_METADATA` independently confirmed PQ
+(EOTF 2) on `DP-2` throughout all three middle frames and no HDR metadata
+on `HDMI-2`. The first manual move was not attempted; it had qualified only
+the initial two stages. The first automated rehearsal moved correctly, but
+GNOME relocated the window during the later modeset. The final harness
+checks placement while waiting for the frame and allows one guarded
+correction per stage after two consecutive off-target width samples.
+Issuing a shortcut alone never counts as a pass.
+
+The original SDR modes, layout, scales, refresh rates, RGB ranges and primary
+display were restored. The rollback timer, test window, temporary input
+device and isolated profile were removed. This completes the Bazzite device
+check; it does not certify luminance, Windows, signing or deployment.
 
 ## Electron 44.12.1 on Bazzite — December 6, 2026
 
