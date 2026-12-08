@@ -8,7 +8,6 @@ export interface PreviewToolsState {
   hdrOverlay: number
   hdrRanges: boolean
   mode: ComparisonMode
-  split: number
   shadows: boolean
   highlights: boolean
   hover: 'shadows' | 'highlights' | null
@@ -23,7 +22,6 @@ const initial: PreviewToolsState = {
   hdrOverlay: 0,
   hdrRanges: false,
   mode: 'after',
-  split: 0.5,
   shadows: false,
   highlights: false,
   hover: null,

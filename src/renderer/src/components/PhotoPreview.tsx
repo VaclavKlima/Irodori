@@ -1,7 +1,7 @@
 import { isUpscaled } from '../../../shared/upscaling'
 import { DepthBlurPreview } from './DepthBlurPreview'
 import type { DepthController } from '../hooks/useDepthBlur'
-import { ChevronLeft, ChevronRight, FileImage, Layers, Scan } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ChevronsLeftRight, FileImage, Layers, Scan } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -299,8 +299,9 @@ function CurrentPhotoPreview({
   const [brushCursor, setBrushCursor] = useState<{ x: number; y: number } | null>(null)
   const brushOutput = useRef({ x: 0, y: 0 })
   const [brushPath, setBrushPath] = useState<{ x: number; y: number }[]>([])
+  const [split, setSplit] = useState(0.5)
   const divider = useRef<HTMLDivElement>(null)
-  const dividerPointer = useRef<number | null>(null)
+  const dividerDrag = useRef<{ pointerId: number; offsetX: number } | null>(null)
   const [maskState, setMaskState] = useState<{ key: string; value: ClippingMask }>()
   const viewport = useRef<HTMLDivElement>(null)
   const curvePointer = useRef<number | null>(null)
@@ -517,7 +518,7 @@ function CurrentPhotoPreview({
       dpr: window.devicePixelRatio || 1,
       view: model.view,
       comparison: tools.mode,
-      split: tools.split,
+      split,
       hdrRanges: tools.hdrRanges,
       kernel: 'linear64',
       // The hook captures live existing owners after earlier presenters drain.
@@ -535,7 +536,7 @@ function CurrentPhotoPreview({
     model.viewport,
     model.view,
     tools.mode,
-    tools.split,
+    split,
     tools.hdrRanges,
     cropping,
   ])
@@ -752,7 +753,7 @@ function CurrentPhotoPreview({
   const live = useWorkingPreview(full.preview, sourceReady && !suspended, !!depthPhoto)
   const { generation } = live
   const working = live.working
-  const { mode, split, hdrRanges, analyze, update } = tools
+  const { mode, hdrRanges, analyze, update } = tools
   const cancelRangeMask = masks?.cancel
   const rangeTransient = masks?.rangePicking || masks?.rangeCreating
   const rangeAfterSeen = useRef(false)
@@ -1233,23 +1234,26 @@ function CurrentPhotoPreview({
       return beginActivity()
   }, [activityPhotoId, suspended, histogramError, ready, dragging, gesturing, beginActivity])
   const stopDrag = useCallback(() => {
-    if (
-      dividerPointer.current !== null &&
-      divider.current?.hasPointerCapture(dividerPointer.current)
-    )
-      divider.current.releasePointerCapture(dividerPointer.current)
-    dividerPointer.current = null
+    const drag = dividerDrag.current
+    dividerDrag.current = null
+    if (drag && divider.current?.hasPointerCapture(drag.pointerId))
+      divider.current.releasePointerCapture(drag.pointerId)
     stopPan()
   }, [stopPan])
+  function endDividerDrag(event: PointerEvent<HTMLDivElement>) {
+    event.stopPropagation()
+    if (dividerDrag.current?.pointerId === event.pointerId) stopDrag()
+  }
   useLayoutEffect(() => {
-    stopDrag()
     if (cropping && !framingView.current) {
+      stopDrag()
       framingView.current = {
         image: { ...current.current.image },
         view: { ...current.current.view },
       }
       change((value) => ({ ...value, view: INITIAL_VIEW }))
     } else if (!cropping && framingView.current) {
+      stopDrag()
       const saved = framingView.current
       framingView.current = null
       change((value) => ({
@@ -1272,7 +1276,6 @@ function CurrentPhotoPreview({
     displayTarget.generation,
     suspended,
     mode,
-    split,
     hdrRanges,
   ])
   useEffect(() => {
@@ -1332,10 +1335,11 @@ function CurrentPhotoPreview({
       resize(entry.contentRect.width, entry.contentRect.height),
     )
     observer.observe(element)
-    window.addEventListener('blur', stopDrag)
+    // A renderer-only blur (e.g. Wayland display refresh) isn't a window deactivation.
+    const unsubscribe = window.irodori.onWindowBlur(stopDrag)
     return () => {
       observer.disconnect()
-      window.removeEventListener('blur', stopDrag)
+      unsubscribe()
     }
   }, [change, stopDrag, suspended, photo, onViewChange, cropping, depth?.draft?.draftId])
 
@@ -1505,8 +1509,9 @@ function CurrentPhotoPreview({
   useEffect(() => {
     const activePresenter = presenter.current
     if (!(activePresenter instanceof HdrPresenter)) return
-    // Establish the current view before either an early surface or the full source arrives.
-    draw(current.current)
+    // Establish the view for startup or an early offer. Once the full source is on screen,
+    // ordinary split and viewport updates already draw it through the frame owner.
+    if (firstSurface || !working || !activePresenter.presentedGeometry) draw(current.current)
     if (suspended || !firstSurface || !full.isFirstSurfaceCurrent(firstSurface)) {
       activePresenter.invalidateFirstSurface()
       return
@@ -1982,7 +1987,10 @@ function CurrentPhotoPreview({
       return
     }
 
-    if ((cropping || retouch?.active) && ['\\', 'y', 'j'].includes(event.key.toLowerCase())) {
+    if (
+      (cropping || retouch?.active || depth?.draft) &&
+      ['\\', 'y', 'j'].includes(event.key.toLowerCase())
+    ) {
       event.preventDefault()
       return
     }
@@ -2211,8 +2219,7 @@ function CurrentPhotoPreview({
               toneCurves?.cancelTarget(false)
               return
             }
-            if (event.target === divider.current) stopDrag()
-            else pan.lostCapture()
+            pan.lostCapture()
           }}
           onDoubleClick={(event) => {
             if (
@@ -2499,7 +2506,7 @@ function CurrentPhotoPreview({
                   />
                 )}
               {working && mode !== 'after' && <span className={styles.beforeLabel}>Before</span>}
-              {working && mode === 'split' && (
+              {ready && mode === 'split' && (
                 <>
                   <span className={styles.afterLabel}>After</span>
                   <div
@@ -2513,50 +2520,67 @@ function CurrentPhotoPreview({
                     aria-valuemax={100}
                     aria-valuenow={Math.round(split * 100)}
                     aria-orientation="horizontal"
+                    title="Drag to compare. Use the arrow keys for fine adjustments."
                     onPointerDown={(event) => {
+                      if (
+                        !navigationReady ||
+                        !event.isPrimary ||
+                        event.button !== 0 ||
+                        dividerDrag.current
+                      )
+                        return
                       event.stopPropagation()
                       event.preventDefault()
-                      event.currentTarget.focus()
-                      dividerPointer.current = event.pointerId
+                      stopPan()
+                      event.currentTarget.focus({ preventScroll: true })
+                      const grip = event.currentTarget.getBoundingClientRect()
+                      dividerDrag.current = {
+                        pointerId: event.pointerId,
+                        offsetX: event.clientX - (grip.left + grip.width / 2),
+                      }
                       event.currentTarget.setPointerCapture(event.pointerId)
                     }}
                     onPointerMove={(event) => {
                       event.stopPropagation()
-                      if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+                      const drag = dividerDrag.current
+                      if (
+                        drag?.pointerId !== event.pointerId ||
+                        !event.currentTarget.hasPointerCapture(event.pointerId)
+                      )
+                        return
                       const box = viewport.current!.getBoundingClientRect()
-                      update({
-                        split: Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)),
-                      })
+                      setSplit(
+                        Math.max(
+                          0,
+                          Math.min(1, (event.clientX - drag.offsetX - box.left) / box.width),
+                        ),
+                      )
                     }}
-                    onPointerUp={(event) => {
-                      event.stopPropagation()
-                      if (event.currentTarget.hasPointerCapture(event.pointerId))
-                        event.currentTarget.releasePointerCapture(event.pointerId)
-                    }}
-                    onPointerCancel={(event) => {
-                      event.stopPropagation()
-                      if (event.currentTarget.hasPointerCapture(event.pointerId))
-                        event.currentTarget.releasePointerCapture(event.pointerId)
-                    }}
+                    onPointerUp={endDividerDrag}
+                    onPointerCancel={endDividerDrag}
+                    onLostPointerCapture={endDividerDrag}
                     onDoubleClick={(event) => event.stopPropagation()}
                     onKeyDown={(event) => {
                       event.stopPropagation()
                       if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
                         event.preventDefault()
-                        update({
-                          split:
-                            event.key === 'Home'
-                              ? 0
-                              : event.key === 'End'
-                                ? 1
-                                : Math.max(
-                                    0,
-                                    Math.min(1, split + (event.key === 'ArrowLeft' ? -0.01 : 0.01)),
-                                  ),
-                        })
+                        const key = event.key
+                        stopPan()
+                        setSplit((previous) =>
+                          key === 'Home'
+                            ? 0
+                            : key === 'End'
+                              ? 1
+                              : Math.max(
+                                  0,
+                                  Math.min(1, previous + (key === 'ArrowLeft' ? -0.01 : 0.01)),
+                                ),
+                        )
                       }
                     }}
-                  />
+                  >
+                    <ChevronsLeftRight size={18} aria-hidden="true" />
+                  </div>
                 </>
               )}
               {placeholder?.placeholderUrl && (

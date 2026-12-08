@@ -1,5 +1,4 @@
 import { registeredFixtureSource } from './folder-storage.helpers'
-import { openPreviewOptions } from './preview-options.helpers'
 import { openInspectorTool } from './inspector.helpers'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -175,7 +174,6 @@ test('the hidden application shares detail UI/MCP history, shows original Before
     await revision(2)
     await gate.evaluate((control) => control.arm())
     const before = page.getByRole('button', { name: 'Before', exact: true })
-    await openPreviewOptions(page)
     await activateButton(before)
     await expect.poll(() => gate.evaluate((control) => control.held())).toBe(true)
     await expect(page.getByTestId('main-preview')).toHaveCSS('visibility', 'hidden')
@@ -183,7 +181,6 @@ test('the hidden application shares detail UI/MCP history, shows original Before
     await activateButton(page.getByRole('button', { name: 'Show After', exact: true }))
     await gate.evaluate((control) => control.release())
     expect((await image(page)).pixels).toEqual(filtered.pixels)
-    await openPreviewOptions(page)
     await activateButton(before)
     await expect(page.getByTestId('main-preview')).toHaveAttribute('data-comparison', 'before')
     const unfiltered = await image(page)
@@ -192,10 +189,7 @@ test('the hidden application shares detail UI/MCP history, shows original Before
       (await page.getByTestId('main-preview').getAttribute('data-spatial-comparison-binding'))!,
     )
     expect(binding[0]).not.toBe(binding[1])
-    await openPreviewOptions(page)
-    await activateButton(
-      page.getByRole('button', { name: 'Compare before and after', exact: true }),
-    )
+    await activateButton(page.getByRole('button', { name: 'Split', exact: true }))
     await expect(page.getByTestId('main-preview')).toHaveAttribute('data-comparison', 'split')
     const split = await image(page),
       expected = filtered.pixels.map((value, index) =>

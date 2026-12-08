@@ -1,4 +1,3 @@
-import { openPreviewOptions } from './preview-options.helpers'
 import { test, expect } from './electron.fixture'
 import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
@@ -112,8 +111,8 @@ test('resets use one photo-wide history step, preserve crop guards, and support 
     await activateButton(page.getByRole('button', { name: 'Redo', exact: true }))
     await expect.poll(state).toMatchObject({ settings: expected })
   }
-  await openPreviewOptions(page)
-  await activateButton(page.getByRole('button', { name: 'Crop photo', exact: true }))
+  await openInspectorTool(page, 'Crop')
+  await activateButton(page.getByRole('button', { name: 'Crop and straighten', exact: true }))
   await expect(page.getByRole('button', { name: 'Reset Geometry', exact: true })).toBeDisabled()
   await activateButton(page.getByRole('button', { name: 'Cancel crop', exact: true }))
 })

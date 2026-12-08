@@ -9,7 +9,7 @@ Irodori (彩り, Japanese for “an arrangement of colors”) is a desktop photo
 
 ## Install Irodori
 
-**[Download Irodori 0.3.3 for Linux x86-64](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.3/Irodori-0.3.3-linux-x64.tar.zst)** · [Verify, unpack and launch](docs/install.md#linux-download) · [Release notes](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.3)
+**[Download Irodori 0.3.4 for Linux x86-64](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.4/Irodori-0.3.4-linux-x64.tar.zst)** · [Verify, unpack and launch](docs/install.md#linux-download) · [Release notes](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.4)
 
 The download is an unsigned portable app tested on Bazzite. No developer tools or account are needed for manual editing. **Apple Silicon macOS** is [source-build only](docs/install.md#build-from-source). There is no Windows package or supported Windows packaging command.
 
@@ -22,7 +22,7 @@ The bundled **Select Sky** model is [noncommercial only (CC BY-NC 4.0)](assets/a
 Use your own photo or save [**Storm clouds over a field**](https://upload.wikimedia.org/wikipedia/commons/4/46/Storm_clouds_over_a_field.jpg) by Casimir Kromkowski ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)), shown above as published.
 
 1. Choose **Open Folder** and pick a writable folder containing the photo. **Import** is for copying photos from a card or drive instead.
-2. Select the photo in **Editor**. Under **Light**, raise **Shadows** until you can see detail beneath the trees. Focus the preview and press **Y** to compare before and after.
+2. Select the photo in **Editor**. Under **Light**, raise **Shadows** until you can see detail beneath the trees. Click **Before** and **After** above the photo to compare, or choose **Split** and drag the divider.
 3. Choose **Export → High quality** and pick a destination. You now have a separate JPEG to share; reopen the photo in Irodori to keep editing.
 
 ## What else can I do?

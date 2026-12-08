@@ -21,9 +21,8 @@ import { ResourceSettingsDialog } from './components/ResourceSettingsDialog'
 import type { ResourceSettings } from '../../shared/resource-policy'
 import { groupMergeUnavailable, type MergeMode } from '../../shared/merge'
 import type { PhotoActionId, PhotoActionsContext } from '../../shared/photo-actions'
-import { DisplayDetails } from './components/DisplayDetails'
+import { PreviewDisplayControls } from './components/PreviewDisplayControls'
 import { useDisplayState } from './hooks/useDisplayState'
-import type { PreviewPreference } from '../../shared/hdr-display'
 import { usePreviewTools } from './hooks/usePreviewTools'
 import { useEdits } from './hooks/useEdits'
 import { useEditCheckpoints } from './hooks/useEditCheckpoints'
@@ -40,8 +39,6 @@ import {
   MoreHorizontal,
   ArrowDownToLine,
   Download,
-  Columns2,
-  Crop,
   Images,
   Redo2,
   Settings,
@@ -103,6 +100,12 @@ interface MergeHandoff {
 const loadResourceSettings = () => window.irodori.getResourceSettings()
 const saveResourceSettings = (settings: ResourceSettings) =>
   window.irodori.setResourceSettings(settings)
+
+const comparisonModes = [
+  ['before', 'Before', 'Show before edits (\\)'],
+  ['after', 'After', 'Show current edits'],
+  ['split', 'Split', 'Compare before and after (Y)'],
+] as const
 
 export function App() {
   useEffect(
@@ -629,21 +632,22 @@ export function App() {
     [getSelection, flushEdits],
   )
   const cropTool = { ...crop, start: startCrop }
-  const presentationTools =
+  const comparisonLocked =
     crop.active ||
     checkpoints.active ||
     retouch.active ||
-    (inspectorGroup === 'blur' && depth.draft)
-      ? {
-          ...previewTools,
-          mode: 'after' as const,
-          hdrRanges: false,
-          hdrOverlay: 0,
-          shadows: false,
-          highlights: false,
-          hover: null,
-        }
-      : previewTools
+    (inspectorGroup === 'blur' && !!depth.draft)
+  const presentationTools = comparisonLocked
+    ? {
+        ...previewTools,
+        mode: 'after' as const,
+        hdrRanges: false,
+        hdrOverlay: 0,
+        shadows: false,
+        highlights: false,
+        hover: null,
+      }
+    : previewTools
   const previewPresentationTools =
     diagnostics.scope === 'whole-photo'
       ? presentationTools
@@ -1548,84 +1552,46 @@ export function App() {
             }
           >
             <div className={styles.previewToolbar} hidden={!!checkpoints.comparison}>
-              <div className={styles.filename}>
-                <span data-testid="preview-filename" title={photo?.filename}>
-                  {photo?.filename ?? 'No photo selected'}
-                </span>
-                <DisplayDetails
-                  controls={
-                    <div className={styles.previewOptions}>
-                      <select
-                        aria-label="Preview display mode"
-                        value={displayTarget.requested}
-                        onChange={(event) => {
-                          void window.irodori
-                            .setPreviewPreference(event.target.value as PreviewPreference)
-                            .catch((error) => setError(String(error)))
-                        }}
-                      >
-                        <option value="auto">Auto</option>
-                        <option value="hdr">HDR</option>
-                        <option value="sdr">SDR</option>
-                      </select>
-                      <button
-                        className={styles.iconButton}
-                        disabled={
-                          !writable || !crop.supported || crop.pending || checkpoints.active
-                        }
-                        aria-label="Crop photo"
-                        aria-pressed={crop.active}
-                        onClick={() => (crop.active ? crop.cancel() : void startCrop())}
-                      >
-                        <Crop size={15} />
-                      </button>
-                      <button
-                        className={`${styles.iconButton} ${styles.beforeButton}`}
-                        disabled={
-                          checkpoints.active ||
-                          crop.active ||
-                          crop.pending ||
-                          !photo ||
-                          interactivePhoto !== photo.id
-                        }
-                        aria-pressed={previewTools.mode === 'before'}
-                        onClick={() =>
-                          previewTools.update({
-                            mode: previewTools.mode === 'before' ? 'after' : 'before',
-                          })
-                        }
-                        title="Before (\)"
-                      >
-                        Before
-                      </button>
-                      <button
-                        className={styles.iconButton}
-                        disabled={
-                          checkpoints.active ||
-                          crop.active ||
-                          crop.pending ||
-                          !photo ||
-                          interactivePhoto !== photo.id
-                        }
-                        aria-label="Compare before and after"
-                        aria-pressed={previewTools.mode === 'split'}
-                        onClick={() =>
-                          previewTools.update({
-                            mode: previewTools.mode === 'split' ? 'after' : 'split',
-                          })
-                        }
-                        title="Split (Y)"
-                      >
-                        <Columns2 size={15} />
-                      </button>
-                    </div>
-                  }
-                  target={displayTarget}
-                  photoId={photo?.id}
-                  hdr={edits.state?.settings.processing === 'hdr-v1'}
-                  hdrJpeg={edits.state?.hdrJpeg}
-                />
+              <span
+                className={styles.filename}
+                data-testid="preview-filename"
+                title={photo?.filename}
+              >
+                {photo?.filename ?? 'No photo selected'}
+              </span>
+              <div className={styles.comparisonModes} role="group" aria-label="Preview comparison">
+                {comparisonModes.map(([mode, label, title]) => {
+                  const returningToEdit = mode === 'after' && previewTools.mode !== 'after'
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      title={title}
+                      aria-pressed={presentationTools.mode === mode}
+                      disabled={
+                        comparisonLocked ||
+                        crop.pending ||
+                        !photo ||
+                        (interactivePhoto !== photo.id && !returningToEdit)
+                      }
+                      onClick={() => previewTools.update({ mode })}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
               </div>
+              <PreviewDisplayControls
+                target={displayTarget}
+                photoId={photo?.id}
+                hdr={edits.state?.settings.processing === 'hdr-v1'}
+                hdrJpeg={edits.state?.hdrJpeg}
+                onPreferenceChange={(preference) =>
+                  void window.irodori
+                    .setPreviewPreference(preference)
+                    .catch((error) => setError(String(error)))
+                }
+              />
               <div className={styles.previewActions}>
                 <button
                   className={styles.iconButton}

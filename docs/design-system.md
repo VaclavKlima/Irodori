@@ -196,9 +196,15 @@ selection and commands use the shared photo menu. Reserve the same row geometry
 before records load. Source order remains owned by the collection projection;
 never reorder or fabricate sample records to imitate the study's static library.
 
-The photograph menu is filename, display badge, Undo, Redo, Toggle hover, divider
-and More. Icon buttons are 28px high and Toggle hover is 24px. The badge opens display mode, crop/comparison controls and display
-information; it dismisses on outside pointer input or Escape. Group navigation
+The [approved preview toolbar](https://github.com/VaclavKlima/Irodori/issues/188)
+keeps the single 30px row: filename, **Before / After / Split**, native **Auto /
+SDR / HDR** picker, **Display details** info button, Undo, Redo, Toggle hover,
+divider and More. Truncate the filename before any control labels. The three
+comparison buttons select a view; selecting the active view does not toggle it.
+The display picker distinguishes the requested preference from what is actually
+presented. Info contains diagnostics only and dismisses on outside pointer input
+or Escape. Crop stays under Geometry. Undo, Redo and More are 28px high; the
+comparison buttons, picker, info and Toggle hover are 24px high. Group navigation
 is one lower-left capsule. Dimensions, native zoom selector and truthful task or
 frame feedback share one lower-right capsule. Keep zoom keyboard/wheel behavior;
 place no separate +/−/Fit button row or metadata strip below the photograph.

@@ -680,6 +680,8 @@ test('display details describe only a matching presented frame and fit at minimu
   await activateButton(page.getByTestId('console-toggle'))
   const { photos } = await page.evaluate(() => window.irodori.listPhotos())
   const target = await page.evaluate(() => window.irodori.getDisplayState())
+  const display = page.getByRole('combobox', { name: 'Preview display mode' })
+  await expect(display.locator('option:checked')).toHaveText('Auto · SDR')
   const summary = page.getByLabel('Display details')
   await summary.press('Enter')
   const popover = summary.locator('..').locator(':scope > div')
@@ -739,7 +741,9 @@ test('display details describe only a matching presented frame and fit at minimu
         },
       },
     )
-    await expect(summary).toHaveText(c.label)
+    await expect(display.locator('option:checked')).toHaveText(
+      c.label === 'HDR' ? 'HDR' : `HDR · ${c.label}`,
+    )
     await expect(summary).toHaveAccessibleDescription(c.label)
     await expect(popover.getByText(`Frame: ${c.frame}`, { exact: true })).toBeVisible()
     await expectInsideWindow(popover, 1100, 700)

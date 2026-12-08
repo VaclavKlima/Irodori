@@ -78,6 +78,11 @@ test(
         .getByRole('button', { name: 'Toggle hover', exact: true })
         .locator('../..')
       await expect(toolbar).toHaveCSS('height', '30px')
+      const comparison = toolbar.getByRole('group', { name: 'Preview comparison' })
+      for (const label of ['Before', 'After', 'Split'])
+        await expect(comparison.getByRole('button', { name: label })).toBeVisible()
+      await expect(toolbar.getByRole('combobox', { name: 'Preview display mode' })).toBeVisible()
+      expect(await toolbar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
       for (const name of ['Undo', 'Redo', 'Photo actions'])
         await expect(toolbar.getByRole('button', { name, exact: true })).toHaveCSS('height', '28px')
       await expect(toolbar.getByRole('button', { name: 'Toggle hover', exact: true })).toHaveCSS(
@@ -129,7 +134,6 @@ test(
       ).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)')
 
       await expect(page.getByRole('button', { name: 'Zoom in', exact: true })).toHaveCount(0)
-      await expect(page.getByRole('button', { name: 'Before', exact: true })).toBeHidden()
       await page.evaluate(() => document.fonts.ready)
       for (const tool of [
         'Light',

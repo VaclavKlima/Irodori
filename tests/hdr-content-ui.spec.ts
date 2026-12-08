@@ -1,4 +1,3 @@
-import { openPreviewOptions } from './preview-options.helpers'
 import { openInspectorTool } from './inspector.helpers'
 import { writeFile } from 'node:fs/promises'
 import { expect, test } from './electron.fixture'
@@ -139,7 +138,6 @@ test('HDR edits retain the photograph, histogram geometry and source upload thro
   await settledHistogram()
   const paths = await getPaths()
   for (const mode of ['sdr', 'hdr'] as const) {
-    await openPreviewOptions(page)
     await page.getByLabel('Preview display mode').selectOption(mode)
     await expect
       .poll(async () => {

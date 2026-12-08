@@ -1,4 +1,3 @@
-import { openPreviewOptions } from './preview-options.helpers'
 import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import type { ElectronApplication, Page } from '@playwright/test'
@@ -237,7 +236,6 @@ async function numeric(page: Page, name: string, value: number) {
 }
 
 async function displayMode(page: Page, mode: 'hdr' | 'sdr') {
-  await openPreviewOptions(page)
   await page.getByRole('combobox', { name: 'Preview display mode' }).selectOption(mode)
   await expect
     .poll(() => page.evaluate(() => window.irodori.getDisplayState()))
@@ -249,14 +247,8 @@ async function comparison(page: Page, mode: 'before' | 'split' | 'after') {
   const canvas = page.getByTestId('main-preview')
   const current = await canvas.getAttribute('data-comparison')
   if (current === mode) return
-  await openPreviewOptions(page)
-  if (current === 'before') await page.getByRole('button', { name: 'Before', exact: true }).click()
-  else if (current === 'split')
-    await page.getByRole('button', { name: 'Compare before and after', exact: true }).click()
-  await expect(canvas).toHaveAttribute('data-comparison', 'after')
-  if (mode === 'before') await page.getByRole('button', { name: 'Before', exact: true }).click()
-  else if (mode === 'split')
-    await page.getByRole('button', { name: 'Compare before and after', exact: true }).click()
+  const label = { before: 'Before', split: 'Split', after: 'After' }[mode]
+  await page.getByRole('button', { name: label, exact: true }).click()
   await expect(canvas).toHaveAttribute('data-comparison', mode)
   await settled(page)
 }

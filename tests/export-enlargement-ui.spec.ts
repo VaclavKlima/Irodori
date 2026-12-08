@@ -9,7 +9,6 @@ import { test, expect } from './electron.fixture'
 import type { ElectronApplication, Page } from '@playwright/test'
 import { setEditorContentSize } from './editor-window-size.helpers'
 import { activateButton } from './button.helpers'
-import { openPreviewOptions } from './preview-options.helpers'
 import { importPhotos } from './import.helpers'
 import { identityCrop } from '../src/shared/crop'
 import { initialSettings, type EditHistory } from '../src/shared/edits'
@@ -267,15 +266,13 @@ test('Editor working size is keyboard-accessible and shared with Custom maxima, 
   await expect(viewport).toHaveAttribute('data-scale', '1')
   await expect(viewport).toHaveAttribute('data-image-height', '30')
   await expect(canvas).toHaveAttribute('data-editing', 'ready')
-  const compare = page.getByRole('button', { name: 'Compare before and after', exact: true })
-  await openPreviewOptions(page)
+  const compare = page.getByRole('button', { name: 'Split', exact: true })
   await activateButton(compare)
   await expect(compare).toHaveAttribute('aria-pressed', 'true')
   await expect(canvas).toHaveAttribute('data-comparison', 'split')
   await expect(canvas).toHaveAttribute('data-comparison-loading', 'false')
   await expect(viewport).toHaveAttribute('data-image-width', '18')
-  await openPreviewOptions(page)
-  await activateButton(compare)
+  await activateButton(page.getByRole('button', { name: 'After', exact: true }))
   await expect(canvas).toHaveAttribute('data-comparison', 'after')
   const tab = rail.getByRole('tab', { name: 'Upscaling' })
   expect(await tab.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)

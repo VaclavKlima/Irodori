@@ -30,6 +30,7 @@ import { completedTask } from './professional-editing-acceptance.helpers'
 import { captureWindow } from './window-capture.helpers'
 import { navigateInspector } from './inspector.helpers'
 import { setEditorContentSize } from './editor-window-size.helpers'
+import { verifySplitDrag } from './split-divider.helpers'
 import { skyModelNotice } from '../src/shared/sky-model-license'
 
 const executable =
@@ -214,6 +215,12 @@ test(
       const original = await readFile('tests/fixtures/sony-zv1.ARW')
       const source = registeredFixtureSource(join(profile, 'folder-library-v1'), photo.id)
       expect((await readFile(source)).equals(original)).toBe(true)
+
+      const comparison = page.getByRole('group', { name: 'Preview comparison' })
+      await comparison.getByRole('button', { name: 'Split', exact: true }).click()
+      await verifySplitDrag(app, page)
+      await comparison.getByRole('button', { name: 'After', exact: true }).click()
+      await expect(page.getByTestId('main-preview')).toHaveAttribute('data-comparison', 'after')
 
       // Reopen the output from an external photo folder, never from the app's private profile.
       const destination = info.outputPath('package-exports')

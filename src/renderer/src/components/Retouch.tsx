@@ -213,7 +213,7 @@ export function Retouch({
   const rawReviewNote =
     status?.source === 'sony-raw-hdr' && (status.enabled || draft)
       ? retouch.sdrReviewBlocked
-        ? 'Choose SDR under Display details to generate and review a repair.'
+        ? 'Choose SDR in the preview toolbar to generate and review a repair.'
         : 'Review uses SDR. Apply saves the repair in the HDR edit.'
       : undefined
   const focusPhoto = () =>

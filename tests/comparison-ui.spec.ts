@@ -5,6 +5,7 @@ import { activateButton } from './button.helpers'
 import { minimumAdjustmentWindow } from './adjustment-input.helpers'
 import { captureWindow } from './window-capture.helpers'
 import { foregroundTest } from './foreground'
+import { verifySplitDrag } from './split-divider.helpers'
 
 const title =
   'histogram, clipping and comparison preserve edits and view, with accessible split and explicit GPU recovery'
@@ -39,22 +40,53 @@ test(title, requiresForeground, async ({ irodori }, info) => {
     (photo) => photo.filename === filename,
   )!.id
   const initial = await page.evaluate((id) => window.irodori.getEdits(id), id)
+  const comparison = page.getByRole('group', { name: 'Preview comparison' })
+  await expect(comparison.getByRole('button', { name: 'After' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await comparison.getByRole('button', { name: 'Before' }).click()
+  await expect(canvas).toHaveAttribute('data-comparison', 'before')
+  await activateButton(comparison.getByRole('button', { name: 'After' }))
+  await expect(canvas).toHaveAttribute('data-comparison', 'after')
   await canvas.focus()
   await canvas.press('y')
   await expect(canvas).toHaveAttribute('data-comparison', 'split')
   const divider = page.getByRole('slider', { name: 'Before and After divider' })
-  const pan = await viewport.getAttribute('data-pan-x')
   await divider.focus()
   await divider.press('ArrowRight')
   await expect(divider).toHaveAttribute('aria-valuenow', '51')
-  const box = await divider.boundingBox(),
-    area = await viewport.boundingBox()
-  await page.mouse.move(box!.x + 4, box!.y + box!.height / 2)
+  await verifySplitDrag(irodori.app, page)
+  // An interrupted capture must not keep tracking this mouse or block the next grab.
+  const grip = (await divider.boundingBox())!
+  const x = grip.x + grip.width / 2,
+    y = grip.y + grip.height / 2
+  await page.mouse.move(x, y)
+  const interrupt = await divider.evaluateHandle((el) => {
+    let pointer: number | undefined
+    el.addEventListener(
+      'pointerdown',
+      (event) => {
+        pointer = (event as PointerEvent).pointerId
+      },
+      { once: true },
+    )
+    return () => {
+      if (pointer === undefined || !el.hasPointerCapture(pointer))
+        throw new Error('Divider did not capture the new drag.')
+      el.releasePointerCapture(pointer)
+    }
+  })
   await page.mouse.down()
-  await page.mouse.move(area!.x + area!.width * 0.7, box!.y + box!.height / 2)
-  await page.mouse.up()
-  await expect(divider).toHaveAttribute('aria-valuenow', '70')
-  await expect(viewport).toHaveAttribute('data-pan-x', pan!)
+  try {
+    await page.mouse.move(x - 1, y)
+    await interrupt.evaluate((release) => release())
+    await page.mouse.move(x - 8, y)
+    await expect(divider).toHaveAttribute('aria-valuenow', '70')
+  } finally {
+    await page.mouse.up()
+    await interrupt.dispose()
+  }
   await canvas.focus()
   await canvas.press('j')
   await expect(page.getByRole('button', { name: 'Shadow clipping', exact: true })).toHaveAttribute(
@@ -71,24 +103,18 @@ test(title, requiresForeground, async ({ irodori }, info) => {
   await exposure.fill('1')
   await exposure.press('Enter')
   await expect(canvas).toHaveAttribute('data-comparison', 'after')
-  const state = await page.evaluate((id) => window.irodori.getEdits(id), id)
+  // The preview changes on input; statistics belong to the committed revision.
   await expect
-    .poll(async () => {
-      try {
-        return (
-          await page.evaluate(
-            ({ id, revision }) => window.irodori.getPhotoStatistics(id, revision),
-            {
-              id,
-              revision: state.revision,
-            },
-          )
-        ).visiblePixels
-      } catch {
-        return 0
-      }
-    })
-    .toBeGreaterThan(0)
+    .poll(() => page.evaluate((id) => window.irodori.getEdits(id), id))
+    .toMatchObject({ revision: initial.revision + 1, settings: { exposureEv: 1 } })
+  const state = await page.evaluate((id) => window.irodori.getEdits(id), id)
+  await expect(async () => {
+    const stats = await page.evaluate(
+      ({ photoId, revision }) => window.irodori.getPhotoStatistics(photoId, revision),
+      { photoId: id, revision: state.revision },
+    )
+    expect(stats.visiblePixels).toBeGreaterThan(0)
+  }).toPass({ timeout: 7500 })
   await expect(
     page.evaluate(({ id, revision }) => window.irodori.getPhotoStatistics(id, revision), {
       id,
@@ -123,8 +149,7 @@ test(title, requiresForeground, async ({ irodori }, info) => {
       panY: (element as HTMLElement).dataset.panY,
     })),
   ).toEqual(view)
-  await canvas.focus()
-  await canvas.press('y')
+  await comparison.getByRole('button', { name: 'Split' }).click()
   await expect(canvas).toHaveAttribute('data-comparison', 'split')
   await minimumAdjustmentWindow(irodori.app, page)
   await captureWindow(irodori.app, page, info.outputPath('comparison.png'))
