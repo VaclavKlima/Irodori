@@ -1,0 +1,11 @@
+This is Irodori's build, not a release by Colorhythm, TOMIKAWA Sotaro, or LibRaw.
+The TypeScript bindings retain the upstream MIT LICENSE and credits. Irodori
+rebuilds the 1.1.1 wrapper at 9b0f59a5e0f6d3d12a8f6fa594015ef4f30a6e95
+with LibRaw 0.22.3 instead of 0.22.1, regenerates the bindings, and supplies
+its own package name, metadata and notice. No runtime download is required.
+
+LibRaw is copyright LibRaw LLC and includes dcraw and other credited code.
+See LibRaw/COPYRIGHT, LibRaw/LICENSE.CDDL and LibRaw/LICENSE.LGPL. Irodori uses
+the CDDL-1.0 alternative; this does not change upstream licensing choices.
+The original source archives and exact build recipe are in vendor/libraw in
+the Irodori source distribution and in sources/libraw in the desktop package.

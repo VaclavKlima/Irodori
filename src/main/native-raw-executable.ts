@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access, open, type FileHandle } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
+import rawSources from '../../vendor/libraw/sources.json' with { type: 'json' }
 
 export type NativeRawExecutable =
   | { status: 'ready'; path: string; sha256: string; validationMs: number }
@@ -89,6 +90,8 @@ export async function prepareNativeRawExecutable(
       manifest.arch !== 'x64' ||
       manifest.entry !== '--owned-rows-v1' ||
       manifest.maximumTotalThreads !== 8 ||
+      manifest.sourceArchive?.version !== rawSources.libraw.version ||
+      manifest.sourceArchive?.sha256 !== rawSources.libraw.sha256 ||
       manifest.binarySha256 !== sha256
     )
       throw new Error('The native RAW build manifest does not match the owned entry.')

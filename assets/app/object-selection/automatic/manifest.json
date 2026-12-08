@@ -34,7 +34,9 @@
       ],
       "sourceRepository": "https://huggingface.co/ShaderError/perspectra-mask2former",
       "sourceRevision": "fe51622c751dcb93f8778f0e80abe5a685ffe416",
-      "license": "MIT",
+      "license": "CC-BY-NC-4.0",
+      "conversionLicense": "MIT",
+      "weightsLicenseSource": "https://github.com/facebookresearch/Mask2Former/blob/9b0651c6c1d5b3af2e6da0589b719c514ec0d69a/MODEL_ZOO.md#license",
       "changes": "Sky graph: static shape simplification, FP32 sampling-coordinate arithmetic, exact FP32 boolean counts, exact GELU expansion and equivalent opset-18 bilinear GridSample. Background graph unchanged.",
       "originalGraph": {
         "file": "mask2former_swint_ade_512.onnx",

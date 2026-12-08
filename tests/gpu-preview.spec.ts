@@ -1,5 +1,5 @@
 import { detailPreviewFixture } from './detail-preview.helpers'
-import { LibRaw } from '@colorhythm/libraw-wasm'
+import { LibRaw } from '@irodori/libraw-wasm'
 import { expect, test } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { LibRaw } from '@colorhythm/libraw-wasm'
+import { LibRaw } from '@irodori/libraw-wasm'
 import { readFile } from 'node:fs/promises'
 import { syntheticMerge } from './merge.helpers'
 import { point } from '../src/main/merge/matrix'

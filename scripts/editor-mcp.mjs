@@ -3,6 +3,7 @@ import { maskBrushIdSchema, maskStrokeSchema } from '../src/shared/mask-brush.ts
 import { presetGroupKeys } from '../src/shared/preset-controls.ts'
 import { presetIcons, presetColors } from '../src/shared/preset-appearance.ts'
 import { retouchLimits } from '../src/shared/retouch.ts'
+import { skyModelNotice } from '../src/shared/sky-model-license.ts'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
@@ -952,7 +953,7 @@ let tools = [
         gridIdentity: { type: 'string', pattern: '^[a-f0-9]{64}$' },
         maskId: { type: 'string', format: 'uuid' },
         selectionTarget,
-        selection: { type: 'string', enum: ['sky', 'background'] },
+        selection: { type: 'string', enum: ['sky', 'background'], description: skyModelNotice },
         prompts: schema(
           {
             box: {

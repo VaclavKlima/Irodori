@@ -23,6 +23,7 @@ import type { ObjectSelectionContext, ObjectSelectionTarget } from '../src/share
 import { DatabaseSync } from 'node:sqlite'
 import { CATALOG_VERSION } from '../src/main/catalog/editing-migration'
 import { transferFixture } from './edit-transfer.helpers'
+import { fixtureFolder } from './folder-storage.helpers'
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
@@ -44,6 +45,41 @@ function selectionLibrary(root: string) {
   )
   args[16] = new PreviewProcess(resolve('out/main/preview-worker.js'))
   return new PhotoLibrary(...args)
+}
+
+async function registerSelectionPhoto(
+  library: PhotoLibrary,
+  root: string,
+  path: string,
+  original: Buffer,
+) {
+  const directory = join(root, 'photos')
+  const publish = await fixtureFolder(library.catalogCommands, directory)
+  const worker = new PreviewProcess(resolve('out/main/preview-worker.js'))
+  try {
+    const metadata = await worker.inspect(path, new AbortController().signal)
+    const dimensions = await sharp(original).metadata()
+    const filename = basename(path)
+    await publish(
+      {
+        id: hash(original),
+        filename,
+        format: 'JPEG',
+        width: dimensions.width!,
+        height: dimensions.height!,
+        bytes: original.length,
+        importedAt: '2026-11-08T00:00:00Z',
+        previewSource: 'image',
+        thumbnailUrl: '',
+        previewUrl: '',
+      },
+      original,
+      metadata,
+    )
+    return { dimensions, registeredPath: join(directory, filename) }
+  } finally {
+    await worker.close(true)
+  }
 }
 
 test('catalog 32 startup preserves brush history at 1× and rejects disguised working sizes before recovery writes', async () => {
@@ -141,10 +177,6 @@ test('actual managed MCP delivers a native proposal and preserves manual edits t
   const path = resolve('tests/fixtures/photos/alpine-lake.jpg')
   const original = await readFile(path),
     photoId = hash(original)
-  const metadataWorker = new PreviewProcess(resolve('out/main/preview-worker.js'))
-  const metadata = await metadataWorker.inspect(path, new AbortController().signal)
-  await metadataWorker.close(true)
-  const dimensions = await sharp(path).metadata()
   let inferenceCount = 0
   const createLibrary = () => selectionLibrary(root)
   let library = createLibrary()
@@ -174,29 +206,12 @@ test('actual managed MCP delivers a native proposal and preserves manual edits t
     await library.open()
     library.cropAdmission = async () => cropAdmission()
     relocateSelectionWorkers()
-    const directory = join(root, 'library', 'originals', photoId)
-    await mkdir(directory, { recursive: true })
-    await writeFile(join(directory, 'original.jpg'), original)
-    await library.catalogCommands.command({
-      operation: 'original.publish',
-      payload: {
-        photo: {
-          id: photoId,
-          filename: 'alpine-lake.jpg',
-          format: 'JPEG',
-          width: dimensions.width!,
-          height: dimensions.height!,
-          bytes: original.length,
-          importedAt: '2026-11-08T00:00:00Z',
-          previewSource: 'image',
-          thumbnailUrl: '',
-          previewUrl: '',
-        },
-        metadata,
-        processingIdentity: 'display-referred-v1',
-        createdAt: '2026-11-08T00:00:00Z',
-      },
-    })
+    const { dimensions, registeredPath } = await registerSelectionPhoto(
+      library,
+      root,
+      path,
+      original,
+    )
     const snapshot: EditorContextSnapshot = {
       workspace: 'editor',
       activePhotoId: photoId,
@@ -413,6 +428,7 @@ test('actual managed MCP delivers a native proposal and preserves manual edits t
       photoId,
       expectedRevision: confirmed.revision,
     })
+    expect(skyContext.capabilities.automaticModelNotices.sky).toContain('noncommercial use only')
     const sky = await call<Proposal>('irodori_create_object_selection', {
       photoId,
       expectedRevision: confirmed.revision,
@@ -506,7 +522,7 @@ test('actual managed MCP delivers a native proposal and preserves manual edits t
     } finally {
       await proof.close()
     }
-    expect(await readFile(join(directory, 'original.jpg'))).toEqual(original)
+    expect(await readFile(registeredPath)).toEqual(original)
     expect(await readFile(path)).toEqual(original)
   } finally {
     gate?.stop()
@@ -527,7 +543,6 @@ test('managed Background selection freezes its compound destination and commits 
   const original = await readFile(path),
     photoId = hash(original)
   const library = selectionLibrary(root)
-  const metadataWorker = new PreviewProcess(resolve('out/main/preview-worker.js'))
   const runtime = new ObjectSelectionProcess({
     workerPath: resolve('out/main/object-selection-worker.js'),
     modelDirectory: resolve('out/main/object-selection-model'),
@@ -536,9 +551,6 @@ test('managed Background selection freezes its compound destination and commits 
   let endpoint: Awaited<ReturnType<typeof startEditorEndpoint>> | undefined
   let gate: AgentRequestGate | undefined
   try {
-    const metadata = await metadataWorker.inspect(path, new AbortController().signal)
-    await metadataWorker.close(true)
-    const dimensions = await sharp(path).metadata()
     await library.open()
     library.cropAdmission = async () => cropAdmission()
     const dependencies = library.objectSelections as unknown as {
@@ -547,29 +559,12 @@ test('managed Background selection freezes its compound destination and commits 
     }
     dependencies.runtime = runtime
     dependencies.decoder = new PreviewProcess(resolve('out/main/preview-worker.js'))
-    const directory = join(root, 'library', 'originals', photoId)
-    await mkdir(directory, { recursive: true })
-    await writeFile(join(directory, 'original.jpeg'), original)
-    await library.catalogCommands.command({
-      operation: 'original.publish',
-      payload: {
-        photo: {
-          id: photoId,
-          filename: basename(path),
-          format: 'JPEG',
-          width: dimensions.width!,
-          height: dimensions.height!,
-          bytes: original.length,
-          importedAt: '2026-11-16T00:00:00Z',
-          previewSource: 'image',
-          thumbnailUrl: '',
-          previewUrl: '',
-        },
-        metadata,
-        processingIdentity: 'display-referred-v1',
-        createdAt: '2026-11-16T00:00:00Z',
-      },
-    })
+    const { dimensions, registeredPath } = await registerSelectionPhoto(
+      library,
+      root,
+      path,
+      original,
+    )
     const maskId = randomUUID(),
       siblingId = randomUUID(),
       componentId = randomUUID()
@@ -703,13 +698,12 @@ test('managed Background selection freezes its compound destination and commits 
       beforeHistory.snapshots.length + 1,
     )
     expect(await readFile(path)).toEqual(original)
-    expect(await readFile(join(directory, 'original.jpeg'))).toEqual(original)
+    expect(await readFile(registeredPath)).toEqual(original)
   } finally {
     gate?.stop()
     await gate?.settled()
     await client?.close()
     await endpoint?.close()
-    await metadataWorker.close(true)
     await library.close()
     await runtime.close()
     await rm(root, { recursive: true, force: true })

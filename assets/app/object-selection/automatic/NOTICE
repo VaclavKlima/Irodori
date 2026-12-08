@@ -1,7 +1,13 @@
-Mask2Former: Copyright (c) 2022 Meta, Inc. MIT License; see LICENSE-Mask2Former.txt.
-https://github.com/facebookresearch/Mask2Former
+Mask2Former project code: Copyright (c) 2022 Meta, Inc. MIT License for the
+code covered by LICENSE-Mask2Former.txt. This is not the weights license.
+Select Sky weights: Mask2Former Swin-T ADE20K, Meta and the Mask2Former authors.
+Meta's published model zoo specifies Creative Commons Attribution-NonCommercial
+4.0 International for its downloadable models:
+https://github.com/facebookresearch/Mask2Former/blob/9b0651c6c1d5b3af2e6da0589b719c514ec0d69a/MODEL_ZOO.md#license
+https://creativecommons.org/licenses/by-nc/4.0/
+See LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt.
 ONNX source: ShaderError/perspectra-mask2former, revision
-fe51622c751dcb93f8778f0e80abe5a685ffe416 (MIT).
+fe51622c751dcb93f8778f0e80abe5a685ffe416 (conversion labelled MIT).
 Irodori modified graph operators for static native WebGPU compatibility; weights
 remain FP32. Source and modifications are recorded in manifest.json and the
 research recipe.
@@ -12,4 +18,5 @@ ONNX export: CoderViking/birefnet-lite-onnx, revision
 dc06453148f01ef4131f17e9b791345e32e8ee78 (MIT), bundled unchanged.
 
 These models and their licenses are separate from Irodori's Apache-2.0 license.
+Neither the conversion nor Irodori grants commercial rights to the sky weights.
 Photographic test fixtures carry their own attribution and redistribution terms.

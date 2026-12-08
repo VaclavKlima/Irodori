@@ -40,6 +40,11 @@
 .menu button span {
   min-width: 0;
 }
+.description {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
 .menu p {
   margin: 0;
   padding: 7px 9px;

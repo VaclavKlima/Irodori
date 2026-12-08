@@ -6,3 +6,9 @@
 /tests/fixtures/hdrplus export-ignore
 /tests/fixtures/photos export-ignore
 /tests/fixtures/sony-zv1.ARW export-ignore
+
+# These are verbatim upstream texts, not project formatting.
+/assets/app/licenses/desktop-runtime/onnxruntime/** -text -whitespace
+/assets/app/licenses/desktop-runtime/sharp-libvips/** -text -whitespace
+/assets/app/licenses/desktop-runtime/exiftool/** -text -whitespace
+/assets/app/object-selection/automatic/LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt -text -whitespace

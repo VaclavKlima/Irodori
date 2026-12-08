@@ -13,6 +13,7 @@ import {
   launchPackagedTestElectron,
 } from '../scripts/electron-test-launch.mjs'
 import maskReference from '../native/irodori-cpu-render/mask-reference.json' with { type: 'json' }
+import rawSources from '../vendor/libraw/sources.json' with { type: 'json' }
 import type {
   PreviewResult,
   PreviewWorkerRequest,
@@ -27,6 +28,9 @@ import { foregroundTest, requiresForeground } from './foreground'
 import { importPhotos } from './import.helpers'
 import { completedTask } from './professional-editing-acceptance.helpers'
 import { captureWindow } from './window-capture.helpers'
+import { navigateInspector } from './inspector.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
+import { skyModelNotice } from '../src/shared/sky-model-license'
 
 const executable =
   process.env.IRODORI_PACKAGED_EXECUTABLE ??
@@ -141,8 +145,37 @@ test(
         ).version,
       ).toBe('1.31.1')
       const lock = JSON.parse(await readFile('package-lock.json', 'utf8'))
+      const sourceRoot = join(runtime.root, 'sources/libraw')
+      for (const source of [rawSources.libraw, rawSources.wrapper]) {
+        expect(
+          createHash('sha256')
+            .update(await readFile(join(sourceRoot, 'vendor/libraw/sources', source.archive)))
+            .digest('hex'),
+        ).toBe(source.sha256)
+      }
+      for (const file of [
+        'scripts/native-raw/build-linux.mjs',
+        'vendor/libraw/rebuild.sh',
+        ...rawSources.nativeHostFiles.map((name) => `native/raw-source/${name}`),
+      ]) {
+        expect(await readFile(join(sourceRoot, file), 'utf8')).toBe(await readFile(file, 'utf8'))
+      }
       const shipped = productionModules(runtime.root)
       expect(shipped).toEqual(productionModules(process.cwd()))
+      const onnxBinaries = join(runtime.root, 'node_modules/onnxruntime-node/bin/napi-v6')
+      expect(await readdir(onnxBinaries)).toEqual([process.platform])
+      expect(await readdir(join(onnxBinaries, process.platform))).toEqual([process.arch])
+      for (const file of [
+        'onnxruntime/LICENSE',
+        'onnxruntime/ThirdPartyNotices.txt',
+        'sharp-libvips/GPL-3.0.txt',
+        'sharp-libvips/LGPL-3.0.txt',
+        'sharp-libvips/THIRD-PARTY-NOTICES.md',
+      ]) {
+        expect(await readFile(join(runtime.root, 'licenses/desktop-runtime', file), 'utf8')).toBe(
+          await readFile(join('assets/app/licenses/desktop-runtime', file), 'utf8'),
+        )
+      }
       for (const path of shipped) {
         expect(
           JSON.parse(await readFile(join(runtime.root, path, 'package.json'), 'utf8')).version,
@@ -370,12 +403,20 @@ test(
           beforeSelection.settings,
         )
       await page.getByTestId('console-toggle').click()
-      const native = await app.browserWindow(page)
-      await native.evaluate((w) => {
-        w.unmaximize()
-        w.setContentSize(1100, 700)
-      })
+      await setEditorContentSize(app, page, 1100, 700)
       await captureWindow(app, page, info.outputPath('packaged-minimum.png'))
+      await navigateInspector(page, 'Masks')
+      await page.getByRole('button', { name: 'Create mask', exact: true }).click()
+      const chooser = page.getByRole('menu', { name: 'Create mask', exact: true })
+      const sky = chooser.getByRole('menuitem', { name: 'Select Sky', exact: true })
+      await expect(sky).toBeEnabled()
+      await expect(sky).toHaveAccessibleDescription(skyModelNotice)
+      await expect(sky.getByText(skyModelNotice, { exact: true })).toBeInViewport({ ratio: 1 })
+      await expect(
+        chooser.getByRole('menuitem', { name: 'Select Background', exact: true }),
+      ).not.toHaveAccessibleDescription(/noncommercial/i)
+      await captureWindow(app, page, info.outputPath('packaged-select-sky-terms.png'))
+      await page.keyboard.press('Escape')
       // Start the packaged PTY worker with a local stand-in, never a user's CLI or account.
       const fixture = await agentCliFixture(
         profile,
@@ -401,6 +442,16 @@ test(
       const binary = join(runtime.root, nodePackage, 'bin/node')
       const workerNode = execFileSync(binary, ['--version'], { encoding: 'utf8' }).trim()
       expect(workerNode).toBe(`v${lock.packages[nodePackage].version}`)
+      const engineVersion = execFileSync(
+        binary,
+        [
+          '--input-type=module',
+          '-e',
+          "import {LibRaw} from '@irodori/libraw-wasm'; await LibRaw.initialize(); console.log(LibRaw.version())",
+        ],
+        { cwd: runtime.root, encoding: 'utf8' },
+      ).trim()
+      expect(engineVersion).toBe(`${rawSources.libraw.version}-Release`)
       const output = info.outputPath('fallback')
       await mkdir(output, { recursive: true })
       const child = fork(join(runtime.root, 'out/main/preview-worker.js'), [], {
@@ -526,9 +577,12 @@ test(
       })
       try {
         await client.connect(transport)
-        expect((await client.listTools()).tools.map((tool) => tool.name)).toContain(
-          'irodori_get_edits',
-        )
+        const { tools } = await client.listTools()
+        expect(tools.map((tool) => tool.name)).toContain('irodori_get_edits')
+        expect(
+          tools.find((tool) => tool.name === 'irodori_create_object_selection')?.inputSchema
+            .properties?.selection,
+        ).toMatchObject({ description: skyModelNotice })
         const edits = await client.callTool({
           name: 'irodori_get_edits',
           arguments: { photoId: photo.id },

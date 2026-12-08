@@ -11,6 +11,9 @@ package-lock.json
 vendor/opencv/
 vendor/ultrahdr/*.mjs
 vendor/ultrahdr/licenses/
+# Verbatim upstream notices. Their bytes are verified before packaging.
+assets/app/licenses/desktop-runtime/onnxruntime/
+assets/app/licenses/desktop-runtime/sharp-libvips/
 
 # Immutable, hash-pinned research protocol and independently generated oracle.
 assets/tests/references/masked-texture/protocol.json

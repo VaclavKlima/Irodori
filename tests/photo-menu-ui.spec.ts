@@ -2,6 +2,7 @@ import { cp } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test, expect } from './electron.fixture'
 import { importPhotos } from './import.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { activateButton } from './button.helpers'
 import { isolateTrash } from './photo-actions.helpers'
 import {
@@ -57,7 +58,7 @@ test('toolbar keyboard opening, roving focus, prefix search and normal Tab trave
   await expect(menu.getByRole('menuitem', { name: 'Select entire group' })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(menu).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Import photos', exact: true })).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Open Folder', exact: true })).toBeFocused()
   await actions.focus()
   await page.keyboard.press('ArrowUp')
   await expect(items.last()).toBeFocused()
@@ -303,13 +304,7 @@ test('long headings fit the native minimum window; unrelated imports persist and
   )
   await page.getByTestId(`photo-card-${long.id}`).click()
   await page.getByTestId('console-toggle').click()
-  await (
-    await app.browserWindow(page)
-  ).evaluate((w) => {
-    w.unmaximize()
-    w.setContentSize(1100, 700)
-  })
-  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1100, 700])
+  await setEditorContentSize(app, page, 1100, 700)
   await activateButton(page.getByRole('button', { name: 'Actions', exact: true }))
   const menu = page.getByRole('menu')
   await expect(menu.getByRole('group', { name: `Photo · ${filename}`, exact: true })).toBeVisible()
@@ -341,15 +336,20 @@ test('long headings fit the native minimum window; unrelated imports persist and
     },
     join(process.cwd(), groupSources[3]),
   )
-  await page.evaluate(async () => {
-    const id = await window.irodori.chooseSource('files', true)
-    if (!id) throw new Error('Expected isolated import session.')
+  const sessionId = await page.evaluate(() => window.irodori.chooseSource('files', true))
+  if (!sessionId) throw new Error('Expected isolated import session.')
+  await app.evaluate(({ dialog }, directory) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] })
+  }, test.info().outputPath('import-destination'))
+  await page.evaluate(async (id) => {
+    if (!(await window.irodori.chooseImportDestination(id)))
+      throw new Error('Expected an import destination.')
     for (;;) {
       if ((await window.irodori.getReview(id)).phase === 'review') break
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
     await window.irodori.importSelected(id)
-  })
+  }, sessionId)
   await expect
     .poll(async () => (await page.evaluate(() => window.irodori.listPhotos())).total)
     .toBe(4)

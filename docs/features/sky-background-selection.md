@@ -6,6 +6,11 @@ Add/Subtract/Intersect/replace menus. The same application API and
 `irodori_create_object_selection` MCP command accept `selection: "sky"` or
 `"background"` without points or boxes. Guided Select object remains available.
 
+**Select Sky model: noncommercial use only (CC BY-NC 4.0).** The chooser,
+refinement controls and editing API disclose this before inference. See the
+[credits and modifications](../../assets/app/object-selection/automatic/NOTICE).
+The restriction does not apply to Select Background or manual masking.
+
 ## Editable proposals
 
 Generation uses the confirmed canonical source before creative local edits. Sky
@@ -65,7 +70,8 @@ The 32 MiB combined retained photo-content and 256 MiB coverage-atlas bounds sta
 fixed. Oversized results are refused before publication. Existing mask-stack
 admission still accounts for decoded coverage and the raster presentation cap.
 
-Both MIT licenses, source revisions, official checkpoint digests, compatibility
+The sky weights' CC BY-NC 4.0 notice, code and background-model licenses,
+source revisions, official checkpoint digests, compatibility
 changes and every chunk/graph hash ship in the [model bundle](../../assets/app/object-selection/automatic/README.md).
 The additional offline payload is 353,762,781 compressed bytes. Setup never
 downloads models or runs Python. The [research recipe](../../scripts/research/sky-selection/README.md)

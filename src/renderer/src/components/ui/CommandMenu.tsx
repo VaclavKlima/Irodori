@@ -8,6 +8,7 @@ export type MenuInitialFocus = 'preferred' | 'first' | 'last'
 export interface CommandMenuAction<Id extends string = string> {
   id: Id
   label: string
+  description?: string
   icon?: LucideIcon
   disabledReason?: string
   destructive?: boolean
@@ -199,6 +200,7 @@ export function CommandMenu<Id extends string>({
             const Icon = action.icon
             const reason = action.disabledReason
             const descriptions = [
+              action.description ? `${idPrefix}-${action.id}-description` : '',
               reason ? `${idPrefix}-blocker-${blockers.indexOf(reason)}` : '',
               pending ? `${idPrefix}-pending` : '',
             ]
@@ -213,6 +215,7 @@ export function CommandMenu<Id extends string>({
                 className={action.destructive ? styles.trash : undefined}
                 tabIndex={action.id === (focused ?? preferred?.id) ? 0 : -1}
                 aria-disabled={pending || !!reason}
+                aria-label={action.description ? action.label : undefined}
                 aria-describedby={descriptions || undefined}
                 onPointerMove={() => {
                   if (
@@ -228,7 +231,17 @@ export function CommandMenu<Id extends string>({
                 }}
               >
                 {Icon && <Icon size={16} aria-hidden="true" />}
-                <span>{action.label}</span>
+                <span>
+                  {action.label}
+                  {action.description && (
+                    <small
+                      id={`${idPrefix}-${action.id}-description`}
+                      className={styles.description}
+                    >
+                      {action.description}
+                    </small>
+                  )}
+                </span>
                 {action.shortcut && <kbd aria-hidden="true">{action.shortcut}</kbd>}
               </button>
             )

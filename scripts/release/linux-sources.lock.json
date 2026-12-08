@@ -1,0 +1,298 @@
+{
+  "format": 1,
+  "sharpLibvips": {
+    "packageVersion": "1.3.5",
+    "library": "libvips-cpp.so.8.18.8",
+    "librarySha256": "b0c697d2c03b0da57649e2243be4b2a42c7f35a28c7fc97dfda94b22c26869cc",
+    "recipeRevision": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+    "buildJob": "https://github.com/lovell/sharp-libvips/actions/runs/46152652527/job/141002614071"
+  },
+  "librsvg": {
+    "archive": "rsvg-2.63.4.tar.xz",
+    "lockMember": "librsvg-2.63.4/Cargo.lock",
+    "lockSha256": "c927ee202cec8128a8b0c0b32f9ddfdf780e78bc9eefa6a9e046957c648bf901"
+  },
+  "sources": [
+    {
+      "component": "proxy-libintl",
+      "url": "https://github.com/frida/proxy-libintl/archive/0.5.tar.gz",
+      "file": "proxy-libintl-0.5.tar.gz",
+      "bytes": 13056,
+      "sha256": "f7a1cbd7579baaf575c66f9d99fb6295e9b0684a28b095967cfda17857595303"
+    },
+    {
+      "component": "zlib-ng",
+      "url": "https://github.com/zlib-ng/zlib-ng/archive/2.3.3.tar.gz",
+      "file": "zlib-ng-2.3.3.tar.gz",
+      "bytes": 2447397,
+      "sha256": "f9c65aa9c852eb8255b636fd9f07ce1c406f061ec19a2e7d508b318ca0c907d1"
+    },
+    {
+      "component": "ffi",
+      "url": "https://github.com/libffi/libffi/releases/download/v3.8.2/libffi-3.8.2.tar.gz",
+      "file": "ffi-3.8.2.tar.gz",
+      "bytes": 1676680,
+      "sha256": "a699fda2b090c4b46cb79cf60c4dacfce480eb05742c0de66acf3af174a47f92"
+    },
+    {
+      "component": "glib",
+      "url": "https://download.gnome.org/sources/glib/2.91/glib-2.91.0.tar.xz",
+      "file": "glib-2.91.0.tar.xz",
+      "bytes": 5935904,
+      "sha256": "f1bd54b70a58aabd408adf9bb48c5e9e2dfa7894c4c5be26ba508f088a704dcf"
+    },
+    {
+      "component": "xml2",
+      "url": "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz",
+      "file": "xml2-2.15.4.tar.xz",
+      "bytes": 3177444,
+      "sha256": "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821"
+    },
+    {
+      "component": "exif",
+      "url": "https://github.com/libexif/libexif/releases/download/v0.6.26/libexif-0.6.26.tar.xz",
+      "file": "exif-0.6.26.tar.xz",
+      "bytes": 1335488,
+      "sha256": "4a055ed6575e61ca46c3172be3c753cc16c9becd0f99ec71d58dd0e471476c0c"
+    },
+    {
+      "component": "lcms",
+      "url": "https://github.com/mm2/Little-CMS/releases/download/lcms2.20/lcms2-2.20.tar.gz",
+      "file": "lcms-2.20.tar.gz",
+      "bytes": 5477898,
+      "sha256": "18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9"
+    },
+    {
+      "component": "aom",
+      "url": "https://storage.googleapis.com/aom-releases/libaom-3.15.3.tar.gz",
+      "file": "aom-3.15.3.tar.gz",
+      "bytes": 6632070,
+      "sha256": "12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04"
+    },
+    {
+      "component": "heif",
+      "url": "https://github.com/strukturag/libheif/releases/download/v1.23.7/libheif-1.23.7.tar.gz",
+      "file": "heif-1.23.7.tar.gz",
+      "bytes": 2439383,
+      "sha256": "f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475"
+    },
+    {
+      "component": "mozjpeg",
+      "url": "https://github.com/mozilla/mozjpeg/archive/0826579.tar.gz",
+      "file": "mozjpeg-0826579.tar.gz",
+      "bytes": 2443542,
+      "sha256": "b680167bd5d9afebdd576a12f8c49d2c9066a3b92ef96a2b2c5f7829b8600fe5"
+    },
+    {
+      "component": "png",
+      "url": "https://github.com/pnggroup/libpng/archive/v1.6.59.tar.gz",
+      "file": "png-1.6.59.tar.gz",
+      "bytes": 1600400,
+      "sha256": "2540302a1844ad2b2b501977abecfa850f265f97b78f065a712ab4074a89f5b5"
+    },
+    {
+      "component": "imagequant",
+      "url": "https://github.com/lovell/libimagequant/archive/v2.4.1.tar.gz",
+      "file": "imagequant-2.4.1.tar.gz",
+      "bytes": 47445,
+      "sha256": "c38461991a42bb8c9745cb6ea96a0da55cc7fb510b35fc18803276afa59e63aa"
+    },
+    {
+      "component": "webp",
+      "url": "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz",
+      "file": "webp-1.6.0.tar.gz",
+      "bytes": 4296070,
+      "sha256": "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564"
+    },
+    {
+      "component": "tiff",
+      "url": "https://gitlab.com/libtiff/libtiff/-/archive/v4.7.2/libtiff-v4.7.2.tar.gz",
+      "file": "tiff-4.7.2.tar.gz",
+      "bytes": 2616788,
+      "sha256": "62b15f44c10106065211efa22a2dc77937bd97ee1f6e3afd2c9659010de112eb"
+    },
+    {
+      "component": "highway",
+      "url": "https://github.com/google/highway/archive/1.4.0.tar.gz",
+      "file": "highway-1.4.0.tar.gz",
+      "bytes": 3691240,
+      "sha256": "e72241ac9524bb653ae52ced768b508045d4438726a303f10181a38f764a453c"
+    },
+    {
+      "component": "freetype",
+      "url": "https://github.com/freetype/freetype/archive/VER-2-15-0.tar.gz",
+      "file": "freetype-2.15.0.tar.gz",
+      "bytes": 2591768,
+      "sha256": "87c7f1f8699b91e89f773f7dcfa505b044e1dae67f62a55d4e29c3afdcac4fb8"
+    },
+    {
+      "component": "expat",
+      "url": "https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz",
+      "file": "expat-2.11.0.tar.xz",
+      "bytes": 559812,
+      "sha256": "61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa"
+    },
+    {
+      "component": "archive",
+      "url": "https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz",
+      "file": "archive-3.8.11.tar.xz",
+      "bytes": 6754236,
+      "sha256": "a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2"
+    },
+    {
+      "component": "fontconfig",
+      "url": "https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/2.18.4/fontconfig-2.18.4.tar.gz",
+      "file": "fontconfig-2.18.4.tar.gz",
+      "bytes": 676378,
+      "sha256": "cecf4125622ed674d5630b6deaeff43e3695afe197bdcc560363a1820d858112"
+    },
+    {
+      "component": "harfbuzz",
+      "url": "https://github.com/harfbuzz/harfbuzz/archive/15.2.0.tar.gz",
+      "file": "harfbuzz-15.2.0.tar.gz",
+      "bytes": 39627971,
+      "sha256": "4e0a74d85b38a5ade5e4556e00d07fbfb9fa6b0ef24816949d46518fea89e2df"
+    },
+    {
+      "component": "pixman",
+      "url": "https://cairographics.org/releases/pixman-0.46.4.tar.gz",
+      "file": "pixman-0.46.4.tar.gz",
+      "bytes": 827198,
+      "sha256": "d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c"
+    },
+    {
+      "component": "cairo",
+      "url": "https://cairographics.org/releases/cairo-1.18.6.tar.xz",
+      "file": "cairo-1.18.6.tar.xz",
+      "bytes": 32725456,
+      "sha256": "1c767308174337a74694da0f3ec069c271452163a1ef4540964c50c301f157d4"
+    },
+    {
+      "component": "fribidi",
+      "url": "https://github.com/fribidi/fribidi/releases/download/v1.0.18/fribidi-1.0.18.tar.xz",
+      "file": "fribidi-1.0.18.tar.xz",
+      "bytes": 1222656,
+      "sha256": "1de5e8073d035388b71d0b2d452b1da1f8caeea8a7702997b401fe1b6250727f"
+    },
+    {
+      "component": "pango",
+      "url": "https://download.gnome.org/sources/pango/1.58/pango-1.58.2.tar.xz",
+      "file": "pango-1.58.2.tar.xz",
+      "bytes": 1918112,
+      "sha256": "342385b6ca3b7c73455d7c80a13b7dbe4489e00bc3bd4c5bd6ed4dce421e374a"
+    },
+    {
+      "component": "rsvg",
+      "url": "https://download.gnome.org/sources/librsvg/2.63/librsvg-2.63.4.tar.xz",
+      "file": "rsvg-2.63.4.tar.xz",
+      "bytes": 6823168,
+      "sha256": "31f07d9350dad3f8964fd613c31309ac160fdef13dfac59df6fd082de78d6e8f"
+    },
+    {
+      "component": "cgif",
+      "url": "https://github.com/dloebl/cgif/archive/v0.5.4.tar.gz",
+      "file": "cgif-0.5.4.tar.gz",
+      "bytes": 40028,
+      "sha256": "83a70a15bc2da41f081a44ebc58ee48e2e1d524a6d3fdb4a24064afa08d5ad4d"
+    },
+    {
+      "component": "uhdr",
+      "url": "https://github.com/google/libultrahdr/archive/v2.0.2.tar.gz",
+      "file": "uhdr-2.0.2.tar.gz",
+      "bytes": 1518872,
+      "sha256": "aa8d193bb887c348c419780511dd03b374f4e07af8812b6d3f80c8537cf1ef2c"
+    },
+    {
+      "component": "vips",
+      "url": "https://github.com/libvips/libvips/releases/download/v8.18.8/vips-8.18.8.tar.xz",
+      "file": "vips-8.18.8.tar.xz",
+      "bytes": 25432484,
+      "sha256": "7871fc98498d90879d866b7de46cb52209dc859de7662dd6f596e7b0ff95014b"
+    },
+    {
+      "component": "glib-without-gregex.patch",
+      "url": "https://gist.github.com/kleisauke/284d685efa00908da99ea6afbaaf39ae/raw/bdad5489a61c217850631571caf57f5db6ea8b2c/glib-without-gregex.patch",
+      "file": "glib-without-gregex.patch",
+      "bytes": 7759,
+      "sha256": "b1f2930a11292e529de137c7eb723850e0cc0969b1a2b0358196389312acd272"
+    },
+    {
+      "component": "f90668e0e4fb79c81e1f24a0ccc0e2090af761bf.patch",
+      "url": "https://github.com/mozilla/mozjpeg/commit/f90668e0e4fb79c81e1f24a0ccc0e2090af761bf.patch",
+      "file": "f90668e0e4fb79c81e1f24a0ccc0e2090af761bf.patch",
+      "bytes": 8103,
+      "sha256": "a65f87cadf3a6052e44d6314c906f6e2891352f82646b8a6f0b8fcf2c1891e7c"
+    },
+    {
+      "component": "7ffee24f286b40109f73fb32c17d9d8775d6c90b.patch",
+      "url": "https://github.com/google/libultrahdr/commit/7ffee24f286b40109f73fb32c17d9d8775d6c90b.patch",
+      "file": "7ffee24f286b40109f73fb32c17d9d8775d6c90b.patch",
+      "bytes": 6305,
+      "sha256": "03b30a16e5fc48152ef14110e04c01f34ae9cc87c66de0f60e0c5bd7b3a21cf2"
+    },
+    {
+      "component": "libvips-cpp-soversion.patch",
+      "url": "https://gist.githubusercontent.com/lovell/313a6901e9db1bf285f2a1f1180499e4/raw/3988223c7dfa4d22745d9392034b0117abef1446/libvips-cpp-soversion.patch",
+      "file": "libvips-cpp-soversion.patch",
+      "bytes": 514,
+      "sha256": "256b7d6f8c973bb53b20cff5171c7117d6b35d3aa4e72d22cb906f4fe1e2c890"
+    },
+    {
+      "component": "recipe",
+      "url": "https://codeload.github.com/lovell/sharp-libvips/tar.gz/2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+      "file": "sharp-libvips-1.3.5.tar.gz",
+      "bytes": 25219,
+      "sha256": "7671249371a1fb1519a53d3661ef4ebc114fa4d0fa8b16e5a3cb74bd16f1aab9"
+    },
+    {
+      "component": "electron",
+      "url": "https://codeload.github.com/electron/electron/tar.gz/0b7c738fb408a073b364397249afd6ac1d9b2bb6",
+      "file": "electron-44.12.1.tar.gz",
+      "bytes": 22887975,
+      "sha256": "c8b7d607625a0ceb2759555f091d3c4151a5bf0e05de97cfaef1725d72ade86d"
+    },
+    {
+      "component": "chromium-ffmpeg",
+      "url": "https://github.com/VaclavKlima/Irodori/releases/download/v0.3.1/ffmpeg-2b68d2ba.tar.gz",
+      "upstreamUrl": "https://chromium.googlesource.com/chromium/third_party/ffmpeg/+archive/2b68d2babae73714846961fb0ee47e3b3d2e39a9.tar.gz",
+      "file": "ffmpeg-2b68d2ba.tar.gz",
+      "bytes": 18820098,
+      "sha256": "1f401da813b2c0f649cb2cc370d36127cdffa0f2e42b483a19755b5126e7b09d"
+    },
+    {
+      "component": "exiftool",
+      "url": "https://codeload.github.com/exiftool/exiftool/tar.gz/2200871d9cef988051d2a99d67df3bda6cbb30a8",
+      "file": "exiftool-13.59.tar.gz",
+      "bytes": 8656890,
+      "sha256": "e1e2ad6c6fbf568afee5993ef8b2b91ab013d21698c9304e079e633ad82776f5"
+    },
+    {
+      "component": "node-webgpu",
+      "url": "https://codeload.github.com/dawn-gpu/node-webgpu/tar.gz/9e52a4b5eefbc08188fe4b7f9d96d2dd7040e513",
+      "file": "node-webgpu-0.6.2.tar.gz",
+      "bytes": 5704912,
+      "sha256": "0f154880acd9d03958cf7a445f4550578996258156151cd0c0db3dbffde9c05e"
+    },
+    {
+      "component": "dawn",
+      "url": "https://codeload.github.com/google/dawn/tar.gz/77f9a9aa5f7180958480de17680c61a84c006842",
+      "file": "dawn-77f9a9aa.tar.gz",
+      "bytes": 27399477,
+      "sha256": "dfa6c0985a01ae5aa56f64308b6ea07dd585b426d59cf4e0aa73a0f2224b2088"
+    },
+    {
+      "component": "irodori-hdr-codec",
+      "url": "https://codeload.github.com/google/libultrahdr/tar.gz/refs/tags/v2.0.2",
+      "file": "irodori-ultrahdr-2.0.2.tar.gz",
+      "bytes": 1518872,
+      "sha256": "aa8d193bb887c348c419780511dd03b374f4e07af8812b6d3f80c8537cf1ef2c"
+    },
+    {
+      "component": "irodori-jpeg-codec",
+      "url": "https://codeload.github.com/libjpeg-turbo/libjpeg-turbo/tar.gz/refs/tags/3.1.0",
+      "file": "irodori-libjpeg-turbo-3.1.0.tar.gz",
+      "bytes": 2507094,
+      "sha256": "35fec2e1ddfb05ecf6d93e50bc57c1e54bc81c16d611ddf6eff73fff266d8285"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "@irodori/libraw-wasm",
+  "version": "1.1.1-irodori.0.22.3",
+  "private": true,
+  "description": "Irodori build of the Colorhythm 1.1.1 bindings with LibRaw 0.22.3",
+  "type": "module",
+  "main": "dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./libraw.wasm": "./dist/libraw.wasm"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VaclavKlima/Irodori.git",
+    "directory": "vendor/libraw"
+  },
+  "license": "MIT AND CDDL-1.0",
+  "dependencies": {
+    "typed-cstruct": "^0.10.2"
+  }
+}

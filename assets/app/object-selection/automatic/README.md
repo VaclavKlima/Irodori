@@ -1,7 +1,7 @@
 # Automatic sky and background models
 
-Issue [#86](https://github.com/VaclavKlima/Irodori/issues/86) uses two MIT-licensed
-FP32 models through the existing **onnxruntime-node 1.31.1 native WebGPU** worker.
+Issue [#86](https://github.com/VaclavKlima/Irodori/issues/86) uses two FP32
+models through the existing **onnxruntime-node 1.31.1 native WebGPU** worker.
 Only the requested model is loaded. CPU inference fallback is disabled. Setup and
 production inference need neither Python nor network access.
 
@@ -11,6 +11,12 @@ production inference need neither Python nor network access.
 | Background | [CoderViking/birefnet-lite-onnx](https://huggingface.co/CoderViking/birefnet-lite-onnx/tree/dc06453148f01ef4131f17e9b791345e32e8ee78), `birefnet-lite-1024.onnx`                | ImageNet-normalized RGB 1024² → salient-foreground logits 1024², inverted for background |
 
 The sky source exports the official Meta Mask2Former Swin Tiny ADE20K weights.
+Meta's [model zoo](https://github.com/facebookresearch/Mask2Former/blob/9b0651c6c1d5b3af2e6da0589b719c514ec0d69a/MODEL_ZOO.md#license)
+places its downloadable weights under CC BY-NC 4.0; the MIT project-code
+license and the ONNX exporter's MIT label do not override those terms.
+See the [weights license](LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt)
+and [attribution and modifications](NOTICE). A general-use desktop download
+must not present these weights as cleared for commercial use.
 The background source exports official ZhengPeng7 BiRefNet Lite weights with
 deformable convolution expressed using GridSample and Conv. The background graph
 is bundled unchanged. Sky needs static shape simplification, FP32 sampling

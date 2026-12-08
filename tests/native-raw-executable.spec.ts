@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, open, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import rawSources from '../vendor/libraw/sources.json' with { type: 'json' }
 import {
   prepareNativeRawExecutable,
   type NativeRawExecutable,
@@ -35,6 +36,7 @@ async function bundle(runtime: string) {
     arch: 'x64',
     entry: '--owned-rows-v1',
     maximumTotalThreads: 8,
+    sourceArchive: { version: rawSources.libraw.version, sha256: rawSources.libraw.sha256 },
     binarySha256: hash(data),
   }
   await mkdir(directory, { recursive: true })
@@ -164,6 +166,7 @@ test.describe('Linux x64 trusted native RAW assets', () => {
     ['arch', 'arm64'],
     ['entry', '--rows-v1'],
     ['maximumTotalThreads', 9],
+    ['sourceArchive', { version: '0.22.1', sha256: rawSources.libraw.sha256 }],
     ['binarySha256', '0'.repeat(64)],
   ] as const)
     test(`a mismatched owned-entry ${key} cannot authorize even checksummed bytes`, async () => {
@@ -173,6 +176,20 @@ test.describe('Linux x64 trusted native RAW assets', () => {
         unavailable(await prepareNativeRawExecutable(directory), /build manifest/)
       })
     })
+
+  test('the right native release number alone does not establish source identity', async () => {
+    await scratch(async (directory) => {
+      const fixture = await bundle(directory)
+      await writeFile(
+        fixture.manifest,
+        JSON.stringify({
+          ...fixture.proof,
+          sourceArchive: { version: rawSources.libraw.version, sha256: '0'.repeat(64) },
+        }),
+      )
+      unavailable(await prepareNativeRawExecutable(directory), /build manifest/)
+    })
+  })
 
   test('malformed build JSON is unavailable and exposes no executable', async () => {
     await scratch(async (directory) => {

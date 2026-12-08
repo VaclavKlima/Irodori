@@ -22,6 +22,7 @@ import {
   type ResolvedMaskOperand,
 } from '../../../shared/masks'
 import { maskCoverageNodes } from '../../../shared/masks-gpu'
+import { skyModelNotice } from '../../../shared/sky-model-license'
 import type { MasksController } from '../hooks/useMasks'
 import type { ObjectSelectionController } from '../hooks/useObjectSelection'
 import { Button, IconButton } from './ui/Controls'
@@ -210,6 +211,7 @@ export function MaskParts({
             ...(['sky', 'background'] as const).map((id) => ({
               id,
               label: id === 'sky' ? 'Select Sky' : 'Select Background',
+              description: id === 'sky' ? skyModelNotice : undefined,
               disabledReason:
                 blocked ??
                 (!objectSelection?.available ? 'Automatic selection is unavailable.' : undefined) ??
