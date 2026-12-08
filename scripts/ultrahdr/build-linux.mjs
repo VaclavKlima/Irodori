@@ -146,10 +146,13 @@ const manifest = {
       'native/irodori-codec/src/main.rs',
     ].map((name) => [name, digest(join(root, name))]),
   ),
-  steps,
   binaryHash: digest(binary),
 }
-writeFileSync(join(working, 'build-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+// Commands retain absolute working paths for local diagnosis, not public distribution.
+writeFileSync(
+  join(working, 'build-manifest.json'),
+  `${JSON.stringify({ ...manifest, steps }, null, 2)}\n`,
+)
 const bundle =
   process.platform === 'darwin' ? join(working, 'candidate-bundle') : join(root, 'vendor/ultrahdr')
 if (process.platform === 'darwin') mkdirSync(bundle, { recursive: true })

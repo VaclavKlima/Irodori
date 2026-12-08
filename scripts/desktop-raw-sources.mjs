@@ -9,6 +9,11 @@ export async function stageRawSources(root, stage) {
   const destination = join(stage, 'sources/libraw')
   const files = [
     'scripts/native-raw/build-linux.mjs',
+    'third_party/libraw/LICENSE.CDDL',
+    'third_party/libraw/README.md',
+    ...['ahd-shader.ts', 'raw-renderer.ts', 'raw-source.ts', 'sensor-blend.ts'].map(
+      (name) => `src/main/gpu/${name}`,
+    ),
     ...inputs.nativeHostFiles.map((name) => `native/raw-source/${name}`),
     ...[
       'README.md',

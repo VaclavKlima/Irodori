@@ -183,7 +183,27 @@ writeFileSync(
   join(destination, 'SHA256SUMS'),
   `${manifest.executable.sha256}  irodori-cpu-render\n`,
 )
-writeFileSync(join(destination, 'build-manifest.json'), manifestBytes)
+// The retained build record contains the checkout, compiler stdout and build directories.
+// Only source/ABI identities and the binary digest belong next to the executable.
+writeFileSync(
+  join(destination, 'build-manifest.json'),
+  JSON.stringify(
+    {
+      implementation: manifest.implementation,
+      status: manifest.status,
+      platform: manifest.platform,
+      arch: manifest.arch,
+      acesRevision: manifest.acesRevision,
+      compilerFlags: manifest.compilerFlags,
+      maskCompilerFlags,
+      sources: manifest.sources,
+      nativeMask: manifest.nativeMask,
+      executable: { sha256: manifest.executable.sha256 },
+    },
+    null,
+    2,
+  ) + '\n',
+)
 writeFileSync(join(destination, 'capabilities.json'), capabilities)
 writeFileSync(join(destination, 'mask-arithmetic.json'), arithmetic)
 writeFileSync(join(licenses, 'aces-core-Apache-2.0.txt'), license)

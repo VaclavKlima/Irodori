@@ -159,6 +159,20 @@ test(
       }
       const shipped = productionModules(runtime.root)
       expect(shipped).toEqual(productionModules(process.cwd()))
+      const onnxBinaries = join(runtime.root, 'node_modules/onnxruntime-node/bin/napi-v6')
+      expect(await readdir(onnxBinaries)).toEqual([process.platform])
+      expect(await readdir(join(onnxBinaries, process.platform))).toEqual([process.arch])
+      for (const file of [
+        'onnxruntime/LICENSE',
+        'onnxruntime/ThirdPartyNotices.txt',
+        'sharp-libvips/GPL-3.0.txt',
+        'sharp-libvips/LGPL-3.0.txt',
+        'sharp-libvips/THIRD-PARTY-NOTICES.md',
+      ]) {
+        expect(await readFile(join(runtime.root, 'licenses/desktop-runtime', file), 'utf8')).toBe(
+          await readFile(join('assets/app/licenses/desktop-runtime', file), 'utf8'),
+        )
+      }
       for (const path of shipped) {
         expect(
           JSON.parse(await readFile(join(runtime.root, path, 'package.json'), 'utf8')).version,
