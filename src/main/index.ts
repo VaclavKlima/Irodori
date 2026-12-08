@@ -58,6 +58,7 @@ import { ResourceService } from './resource-service'
 import { PerformanceSampler } from './performance-sample'
 import { closeServices, editorAvailable, flushRenderer, ShutdownCoordinator } from './shutdown'
 import { installWaylandDisplayRefresh } from './wayland-display'
+import { configureWaylandGraphics } from './wayland-startup'
 import { createAppWindow, showMainWindow } from './window-presentation'
 
 const importDevices = new ImportDevices()
@@ -66,17 +67,12 @@ configureAppIdentity(app)
 configureDesktopIdentity()
 app.enableSandbox()
 app.commandLine.appendSwitch('enable-blink-features', 'ScreenDetailedHdrHeadroom')
-if (process.platform === 'linux' && process.env.WAYLAND_DISPLAY) {
-  app.commandLine.appendSwitch('ozone-platform', 'wayland')
-  const features = app.commandLine.getSwitchValue('enable-features').split(',').filter(Boolean)
-  // Share ANGLE's Vulkan device with the compositor so a submitted WebGL photo reaches the window.
-  app.commandLine.appendSwitch(
-    'enable-features',
-    [...new Set([...features, 'Vulkan', 'DefaultANGLEVulkan', 'VulkanFromANGLE'])].join(','),
-  )
-  app.commandLine.appendSwitch('enable-unsafe-webgpu')
-}
 if (process.env.IRODORI_HDR_TEST === '1') app.commandLine.removeSwitch('force-color-profile')
+const sdrCompatibility = configureWaylandGraphics(
+  app.commandLine,
+  process.platform,
+  process.env.WAYLAND_DISPLAY,
+)
 let displayState: DisplayState
 
 let mainWindow: BrowserWindow | null = null
@@ -585,8 +581,7 @@ app
         if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())
           mainWindow.webContents.send('display:state', state)
       },
-      refreshDisplay,
-      outputModes?.forMonitor,
+      { refresh: refreshDisplay, compositorMode: outputModes?.forMonitor, sdrCompatibility },
     )
     await displayState.open()
     if (outputModes) {

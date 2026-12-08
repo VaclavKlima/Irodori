@@ -27,6 +27,14 @@ mkdir "$HOME/.local/opt/irodori-0.3.1" &&
 
 On later launches, run `~/.local/opt/irodori-0.3.1/irodori`. Keep the whole directory together. First launch does not import photos: choose **Open Folder** when you're ready.
 
+**Washed-out menus or icons on an SDR Wayland monitor?** Fully quit Irodori first. For the published **v0.3.1** download, launch with:
+
+```sh
+"$HOME/.local/opt/irodori-0.3.1/irodori" --force-color-profile=srgb --disable-features=WaylandWpColorManagerV1
+```
+
+In **new builds from this checkout**, use `./irodori --sdr-compatibility` from the packaged directory instead, or choose **Open in SDR compatibility mode** from the generated Linux launcher's actions. This uses your usual library and GPU, not a separate profile. It changes how the whole window is displayed, not photo edits or JPEG export. Quit and launch normally for HDR preview. [Launcher details](docs/desktop-integration.md#wayland-sdr-compatibility)
+
 **Select Sky model: noncommercial use only (CC BY-NC 4.0).** Do not use the bundled Meta model for commercial work without separate permission. This is a restriction on the sky weights, not a change to Irodori's Apache-2.0 code license, Select Background or the manual tools. See the [credits and graph modifications](assets/app/object-selection/automatic/NOTICE) and [full weights license](assets/app/object-selection/automatic/LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt). The same terms apply to the model in v0.3.0; its MIT-only model notice was incomplete.
 
 ### Build from source

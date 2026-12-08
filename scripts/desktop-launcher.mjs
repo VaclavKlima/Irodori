@@ -1,7 +1,11 @@
 import { join, isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
 import { mkdir, writeFile, cp } from 'node:fs/promises'
-import { DESKTOP_FILE, DESKTOP_ID } from '../src/shared/desktop-identity.ts'
+import {
+  DESKTOP_FILE,
+  DESKTOP_ID,
+  SDR_COMPATIBILITY_SWITCH,
+} from '../src/shared/desktop-identity.ts'
 
 const escapeString = (value) => value.replaceAll('\\', '\\\\')
 const quote = (value) =>
@@ -15,7 +19,24 @@ export function desktopEntry(executable, icon) {
     throw new Error('Desktop paths must be absolute and contain no control characters.')
   if (executable.includes('='))
     throw new Error('Desktop executable paths cannot contain an equal sign.')
-  return `[Desktop Entry]\nType=Application\nVersion=1.0\nName=Irodori\nComment=Personal photo editing\nExec=${quote(executable)}\nIcon=${escapeString(icon)}\nTerminal=false\nCategories=Graphics;Photography;\nStartupNotify=true\nStartupWMClass=${DESKTOP_ID}\n`
+  const command = quote(executable)
+  return `[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Irodori
+Comment=Personal photo editing
+Exec=${command}
+Icon=${escapeString(icon)}
+Terminal=false
+Categories=Graphics;Photography;
+StartupNotify=true
+StartupWMClass=${DESKTOP_ID}
+Actions=SDRCompatibility;
+
+[Desktop Action SDRCompatibility]
+Name=Open in SDR compatibility mode
+Exec=${command} --${SDR_COMPATIBILITY_SWITCH}
+`
 }
 export async function installLauncher(
   applicationDirectory,

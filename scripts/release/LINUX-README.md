@@ -5,6 +5,12 @@ directory, keep it somewhere you own, then run `./irodori` from that directory.
 No root access, Node.js installation or build is needed. Choose **Open Folder**
 to work on your own photos. Do not copy just the executable.
 
+If the whole window looks washed out on an SDR Wayland monitor, **quit Irodori**
+and run `./irodori --sdr-compatibility`. This keeps GPU acceleration and your
+usual library, but presents the window in SDR/sRGB. It does not change monitor
+settings, edits, or HDR JPEG export. To use HDR preview again, quit and launch
+`./irodori` without the option. A second launch only focuses the running editor.
+
 **Select Sky model: noncommercial use only (CC BY-NC 4.0).** Meta and the
 Mask2Former authors trained the Swin-T ADE20K weights. ShaderError converted
 them to ONNX; Irodori adapted the graph for native WebGPU. The [credits and

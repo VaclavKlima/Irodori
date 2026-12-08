@@ -131,12 +131,13 @@ export function outputProofDisplayTarget(
   generation: number,
 ): DisplayTarget {
   const { capabilities: caps, compositorMode } = display
-  const { headroom, unavailable } = hdrDisplaySupport(caps, compositorMode)
+  const { headroom, unavailable } = hdrDisplaySupport(display)
   const hdr = preference !== 'sdr' && unavailable === null
   return {
     ...SDR_TARGET,
     capabilities: caps,
     compositorMode,
+    ...(display.sdrCompatibility && { sdrCompatibility: true }),
     generation,
     requested: preference,
     mode: hdr ? 'hdr' : 'sdr',
@@ -146,8 +147,6 @@ export function outputProofDisplayTarget(
     reason:
       preference === 'sdr'
         ? 'Embedded SDR primary selected.'
-        : unavailable === null
-          ? 'Authored HDR output; physical luminance is unverified.'
-          : caps?.reason || unavailable,
+        : (unavailable ?? 'Authored HDR output; physical luminance is unverified.'),
   }
 }

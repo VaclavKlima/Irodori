@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- On Linux/Wayland, `--sdr-compatibility` and the launcher's **Open in SDR compatibility mode** action offer an opt-in workaround for washed-out windows. Normal launches retain HDR and wide-gamut preview.
+
 ## 0.3.1 — First Bazzite/Linux x86-64 download
 
 - Run the unsigned portable Linux app without compiling. The release includes checksums, third-party notices and corresponding source directions.

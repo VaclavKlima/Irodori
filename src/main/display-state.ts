@@ -26,6 +26,7 @@ export class DisplayState {
   }
   private state: DisplayTarget = {
     ...SDR_TARGET,
+    capabilities: this.capabilities,
     requested: 'auto',
     reason: this.capabilities.reason,
   }
@@ -33,8 +34,11 @@ export class DisplayState {
   constructor(
     private profile: string,
     private changed: (state: DisplayTarget) => void,
-    private refresh?: () => void,
-    private compositorMode?: (monitor: DisplayCapabilities['monitor']) => CompositorOutputMode,
+    private readonly options: {
+      refresh?: () => void
+      compositorMode?: (monitor: DisplayCapabilities['monitor']) => CompositorOutputMode
+      sdrCompatibility?: boolean
+    } = {},
   ) {}
   async open() {
     try {
@@ -48,11 +52,11 @@ export class DisplayState {
     this.recompute()
   }
   get() {
-    return { ...this.state, capabilities: this.capabilities, presentation: this.presentation }
+    return { ...this.state, presentation: this.presentation }
   }
   retry() {
     this.recompute()
-    this.refresh?.()
+    this.options.refresh?.()
     return this.get()
   }
   set(preference: PreviewPreference) {
@@ -64,7 +68,7 @@ export class DisplayState {
       await rename(`${path}.tmp`, path)
       this.preference = preference
       this.recompute()
-      this.refresh?.()
+      this.options.refresh?.()
       return this.get()
     })
     this.tail = work.catch(() => undefined)
@@ -94,28 +98,31 @@ export class DisplayState {
     this.recompute()
   }
   compositorChanged() {
-    if (this.compositorMode?.(this.capabilities.monitor) !== this.state.compositorMode)
+    if (this.options.compositorMode?.(this.capabilities.monitor) !== this.state.compositorMode)
       this.recompute()
   }
   private recompute() {
-    const caps = this.capabilities,
-      compositorMode = this.compositorMode?.(caps.monitor)
-    const { headroom, unavailable } = hdrDisplaySupport(caps, compositorMode)
+    const caps = this.capabilities
+    const compositorMode = this.options.compositorMode?.(caps.monitor)
+    const environment = {
+      capabilities: caps,
+      ...(compositorMode !== undefined && { compositorMode }),
+      ...(this.options.sdrCompatibility && { sdrCompatibility: true }),
+    }
+    const { headroom, unavailable } = hdrDisplaySupport(environment)
     const hdr = this.preference !== 'sdr' && unavailable === null
     this.state = {
+      ...environment,
       generation: this.state.generation + 1,
       requested: this.preference,
       mode: hdr ? 'hdr' : 'sdr',
-      ...(compositorMode !== undefined && { compositorMode }),
-      colorSpace: caps.p3 && caps.hardware ? 'display-p3' : 'srgb',
+      colorSpace: !environment.sdrCompatibility && caps.p3 && caps.hardware ? 'display-p3' : 'srgb',
       peak: hdr ? Math.min(100, headroom!) : 1,
       headroom,
       reason:
         this.preference === 'sdr'
           ? 'SDR comparison selected.'
-          : unavailable === null
-            ? 'Experimental HDR; physical luminance is unverified.'
-            : caps.reason || unavailable,
+          : (unavailable ?? 'Experimental HDR; physical luminance is unverified.'),
       physicalOutputVerified: false,
       outputVersion: HDR_OUTPUT_VERSION,
     }

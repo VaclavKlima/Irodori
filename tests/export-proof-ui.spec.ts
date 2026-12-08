@@ -213,12 +213,7 @@ test('one decoded HDR proof follows compositor reports and releases an interrupt
   // above the generation of any live background probes; never change the desktop.
   let generation = workspace.generation + 1000
   async function report(mode: CompositorOutputMode, lost = false) {
-    const state = new DisplayState(
-      irodori.userDataDir,
-      () => {},
-      undefined,
-      () => mode,
-    )
+    const state = new DisplayState(irodori.userDataDir, () => {}, { compositorMode: () => mode })
     const target = state.report({
       monitor: { label: 'Test monitor', left: 0, top: 0, width: 1920, height: 1080, scale: 1 },
       headroomStops: Math.log2(80 / 77),
