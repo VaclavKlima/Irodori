@@ -1,6 +1,9 @@
-# Irodori
-
-<img src="assets/app/icons/generated/icon-128.png" width="48" height="48" align="middle" alt="Little Jizō, the Irodori app icon"> _Personal photo editing_
+<h1 id="irodori">
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/readme/hero-compact.webp">
+    <img src="assets/readme/hero.webp" alt="Irodori — Personal photo editing. Little Jizō beside a sunset mountain and the Editor’s color grading controls.">
+  </picture>
+</h1>
 
 Irodori (彩り, Japanese for “an arrangement of colors”) is a desktop photo editor for the pictures you keep in your own folders. Lift the shadows with a slider, or ask the optional online **Codex Console** to do it and fine-tune the result by hand. Both use the same edit history. The edits travel with the folder; the original stays untouched.
 
@@ -35,3 +38,5 @@ See the [photo guide](docs/using-irodori.md) for browsing, comparing, moving edi
 [Report a bug or suggest a feature](https://github.com/VaclavKlima/Irodori/issues). To work on the editor, start with the [contributor guide](CONTRIBUTING.md) or go straight to [adding a camera, lens or image processor](src/main/processing/README.md).
 
 Irodori’s original code and documentation are [Apache-2.0](LICENSE). Third-party software, models and photos keep their own terms; see [NOTICE](NOTICE) and the [licensing guide](docs/licensing.md).
+
+Hero photograph by [Luca Bravo](https://unsplash.com/photos/mountain-at-golden-hour-aIeukKl3raU). [Artwork credits](assets/readme/README.md).

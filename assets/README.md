@@ -14,6 +14,7 @@ their destination. Create subfolders when they contain assets.
 ```text
 assets/
 ├── README.md
+├── readme/                            Finished GitHub hero artwork and credits
 ├── app/
 │   ├── icons/                         Application and platform icons
 │   ├── fonts/                         Bundled fonts, licenses and provenance
@@ -46,8 +47,10 @@ membership. Keep manifests, credits, permission notices and licenses beside
 their assets. Add a descriptive type folder when introducing a new bundled
 resource kind.
 
-Only `app/` assets belong in application packages. Keep all `tests/` assets out
-of production bundles and automatic user-library imports. Generators remain
+The [README artwork](readme/README.md) is documentation only; its raw Editor
+capture and design previews stay outside Git. Only `app/` assets belong in
+application packages. Keep all `tests/` assets out of production bundles and
+automatic user-library imports. Generators remain
 with test or research code; generated charts may be recreated from committed
 generators. Screenshots, proof crops, caches and benchmark reports remain under
 ignored `artifacts/` directories.
