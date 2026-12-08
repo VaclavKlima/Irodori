@@ -14,6 +14,15 @@ LibRaw LLC, with dcraw portions Copyright 1997-2018 Dave Coffin. The existing
 CDDL-1.0 notices and covered modifications remain applicable; see
 third_party/libraw/ and native/raw-source/licenses/.
 
+The two shipped RAW decoders are built from LibRaw 0.22.3. Their notices,
+complete upstream sources and modification recipes are in vendor/libraw and
+native/raw-source, also supplied in sources/libraw in the desktop package.
+
+Select Sky uses adapted Meta Mask2Former Swin-T ADE20K pretrained weights.
+Meta's model zoo specifies CC BY-NC 4.0 for its models. The MIT code and ONNX
+conversion notices do not grant commercial rights to those weights. See
+assets/app/object-selection/automatic/NOTICE and the accompanying CC license.
+
 The native math source includes LLVM libc under Apache-2.0 WITH LLVM-exception
 and retained Electron, Chromium, V8, and Sun Microsystems provenance notices;
 see native/irodori-cpu-render/upstream/electron-llvm/.

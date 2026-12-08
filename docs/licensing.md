@@ -137,6 +137,24 @@ The npm development tree also includes CC-BY-4.0 `caniuse-lite`
 terms when redistributing the tools or data; a development flag does not prove
 that no part enters a renderer bundle.
 
+### Current desktop release candidates
+
+The [paired LibRaw 0.22.3 build](../vendor/libraw/README.md) includes its
+original source archives and both modification recipes in the package.
+The [desktop runtime notices](../assets/app/licenses/desktop-runtime/README.md)
+supplement the historical inventory above.
+
+**Select Sky is not MIT-only.** Meta explicitly lists **CC BY-NC 4.0** for its
+[pretrained models](https://github.com/facebookresearch/Mask2Former/blob/9b0651c6c1d5b3af2e6da0589b719c514ec0d69a/MODEL_ZOO.md#license).
+The downstream ONNX export calls itself MIT, but does not confer broader
+rights to the underlying Mask2Former weights. See the [actual attribution
+and changes](../assets/app/object-selection/automatic/NOTICE) and [full
+license](../assets/app/object-selection/automatic/LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt).
+This affects the weights, not the license of Irodori's original code. Do not
+publish them as part of a general-use desktop download without a compatible
+grant. Omitting or replacing the feature is a product decision, not a
+packaging workaround.
+
 ## Requirements before distributing an application binary
 
 1. Inventory the actual output per OS/architecture, including bundled renderer

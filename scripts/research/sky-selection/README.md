@@ -30,11 +30,13 @@ payload, without this environment.
 | [Background ONNX and exporter](https://huggingface.co/CoderViking/birefnet-lite-onnx)      | `dc06453148f01ef4131f17e9b791345e32e8ee78` / `birefnet-lite-1024.onnx`        | `50a57872cc739192446da2a934159f957c81af8b5a161dfda8e3daa51660ca67` / 199,681,624 |
 | [Official background weights](https://huggingface.co/ZhengPeng7/BiRefNet_lite)             | `7838f1c3472f827cd8ce13ab5ccc2ce48077360f` / `model.safetensors`              | `4417d89795250e698c3cb0ae8df15743810065f646f48a694fdfa7ca052d0815` / 177,634,392 |
 
-Sky uses [Meta's MIT license](https://github.com/facebookresearch/Mask2Former/blob/main/LICENSE);
-its official Hugging Face card's generic `other` label is recorded rather than
-treated as a different grant. The pinned ONNX exporter declares MIT and unmodified
-official weights. BiRefNet and its chosen exporter declare MIT. Both license texts
-and notices ship alongside the graph chunks.
+The [MIT code license](https://github.com/facebookresearch/Mask2Former/blob/main/LICENSE)
+does not establish an MIT license for the pretrained sky weights. Meta's
+[model zoo](https://github.com/facebookresearch/Mask2Former/blob/9b0651c6c1d5b3af2e6da0589b719c514ec0d69a/MODEL_ZOO.md#license)
+specifies CC BY-NC 4.0; the official checkpoint card says `other`. The ONNX
+exporter's MIT label does not relicense the original weights. BiRefNet and
+its chosen exporter declare MIT. The notices and license texts ship alongside
+the graph chunks.
 
 For the independent official-weight check, install `reference-requirements.txt`,
 NumPy and SciPy in the isolated CPU environment. Fetch only pinned checkpoint and

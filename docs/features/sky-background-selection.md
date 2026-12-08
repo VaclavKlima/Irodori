@@ -65,7 +65,8 @@ The 32 MiB combined retained photo-content and 256 MiB coverage-atlas bounds sta
 fixed. Oversized results are refused before publication. Existing mask-stack
 admission still accounts for decoded coverage and the raster presentation cap.
 
-Both MIT licenses, source revisions, official checkpoint digests, compatibility
+The sky weights' CC BY-NC 4.0 notice, code and background-model licenses,
+source revisions, official checkpoint digests, compatibility
 changes and every chunk/graph hash ship in the [model bundle](../../assets/app/object-selection/automatic/README.md).
 The additional offline payload is 353,762,781 compressed bytes. Setup never
 downloads models or runs Python. The [research recipe](../../scripts/research/sky-selection/README.md)

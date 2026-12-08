@@ -26,6 +26,8 @@ To build a local app on **Linux x86-64** (tested on Bazzite) or **Apple Silicon 
 
 There is no Windows installer or supported Windows packaging command yet. On first launch, choose **Open Folder** to edit photos where they are; installing the application does not import or move originals.
 
+**Select Sky:** Meta's pretrained weights have [separate noncommercial terms](https://github.com/facebookresearch/Mask2Former/blob/9b0651c6c1d5b3af2e6da0589b719c514ec0d69a/MODEL_ZOO.md#license). This also applies to the weights in the v0.3.0 source archive; its MIT-only model notice is incomplete. See the [license and attribution](assets/app/object-selection/automatic/NOTICE).
+
 ## Editing features
 
 The ongoing professional-editing work adds crop/straighten, eight-range HSL,
