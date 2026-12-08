@@ -119,6 +119,20 @@ test('desktop launchers quote paths, preserve field-code literals and reject mul
   expect(() => desktopEntry('/app=bad', '/icon.png')).toThrow('equal')
 })
 
+function configure(flags: Map<string, string>, platform: NodeJS.Platform, socket?: string) {
+  return configureWaylandGraphics(
+    {
+      hasSwitch: (name) => flags.has(name),
+      getSwitchValue: (name) => flags.get(name) ?? '',
+      appendSwitch: (name, value = '') => {
+        flags.set(name, value)
+      },
+    },
+    platform,
+    socket,
+  )
+}
+
 test('only an opted-in Wayland process changes color policy, retaining GPU and caller features', () => {
   for (const [platform, socket, optIn] of [
     ['linux', 'wayland-0', false],
@@ -134,15 +148,8 @@ test('only an opted-in Wayland process changes color policy, retaining GPU and c
     ])
     if (optIn) flags.set('sdr-compatibility', '')
     const original = new Map(flags)
-    const switches = {
-      hasSwitch: (name: string) => flags.has(name),
-      getSwitchValue: (name: string) => flags.get(name) ?? '',
-      appendSwitch: (name: string, value = '') => {
-        flags.set(name, value)
-      },
-    }
     const wayland = platform === 'linux' && !!socket
-    expect(configureWaylandGraphics(switches, platform, socket)).toBe(wayland && optIn)
+    expect(configure(flags, platform, socket)).toBe(wayland && optIn)
     if (!wayland) {
       expect(flags).toEqual(original)
       continue
@@ -155,5 +162,23 @@ test('only an opted-in Wayland process changes color policy, retaining GPU and c
       optIn ? 'OtherDisabled,WaylandWpColorManagerV1' : 'OtherDisabled',
     )
     expect(flags.has('disable-gpu')).toBe(false)
+  }
+})
+
+test('the v0.3.1 shortcut selects the same Wayland display policy only with both legacy switches', () => {
+  for (const [profile, disabled, expected] of [
+    ['srgb', 'OtherDisabled,WaylandWpColorManagerV1', true],
+    ['srgb', 'OtherDisabled', false],
+    ['', 'OtherDisabled,WaylandWpColorManagerV1', false],
+    ['srgb', 'OtherDisabled,WaylandWpColorManagerV10', false],
+  ] as const) {
+    const flags = new Map([
+      ['force-color-profile', profile],
+      ['disable-features', disabled],
+    ])
+    expect(configure(flags, 'linux', 'wayland-0')).toBe(expected)
+    expect(flags.get('force-color-profile')).toBe(profile)
+    expect(flags.get('disable-features')).toBe(disabled)
+    expect(configure(flags, 'linux')).toBe(false)
   }
 })

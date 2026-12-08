@@ -2,6 +2,7 @@ import type { App } from 'electron'
 import { SDR_COMPATIBILITY_SWITCH } from '../shared/desktop-identity'
 
 type Switches = Pick<App['commandLine'], 'appendSwitch' | 'getSwitchValue' | 'hasSwitch'>
+const WAYLAND_COLOR_MANAGER = 'WaylandWpColorManagerV1'
 
 function addFeatures(
   switches: Switches,
@@ -24,9 +25,16 @@ export function configureWaylandGraphics(
   addFeatures(switches, 'enable-features', 'Vulkan', 'DefaultANGLEVulkan', 'VulkanFromANGLE')
   switches.appendSwitch('enable-unsafe-webgpu')
 
-  if (!switches.hasSwitch(SDR_COMPATIBILITY_SWITCH)) return false
-  // Forcing sRGB alone still lets Electron tag the Wayland surface.
-  switches.appendSwitch('force-color-profile', 'srgb')
-  addFeatures(switches, 'disable-features', 'WaylandWpColorManagerV1')
-  return true
+  if (switches.hasSwitch(SDR_COMPATIBILITY_SWITCH)) {
+    switches.appendSwitch('force-color-profile', 'srgb')
+    addFeatures(switches, 'disable-features', WAYLAND_COLOR_MANAGER)
+  }
+  // v0.3.1 shortcuts supplied this pair directly. Either switch alone is not the SDR policy.
+  return (
+    switches.getSwitchValue('force-color-profile') === 'srgb' &&
+    switches
+      .getSwitchValue('disable-features')
+      .split(',')
+      .some((feature) => feature.trim() === WAYLAND_COLOR_MANAGER)
+  )
 }
