@@ -32,6 +32,8 @@ def audit(package):
                 if os.path.isabs(os.readlink(path)) or not path.resolve().is_relative_to(root):
                     failures.append(f"Nonportable link: {relative}")
                 continue
+            if path.stat().st_mode & 0o6022:
+                failures.append(f"Group/world writable or set-id application entry: {relative}")
             if path.is_dir():
                 continue
             if not path.is_file():

@@ -137,6 +137,11 @@ try {
     osxNotarize: false,
     darwinDarkModeSupport: true,
   })
+  if (candidate) {
+    // Some upstream Linux provider .so files are 0666. A relocated application
+    // must not allow other users to replace code or rely on the extractor's umask.
+    for (const path of paths) execFileSync('chmod', ['-R', 'go-w,a-s', '--', path])
+  }
   if (options.includes('--install-launcher'))
     console.log(`Launcher: ${await installLauncher(paths[0])}`)
   console.log(
