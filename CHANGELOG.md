@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.3 — Watched photo folders
+
+- Choose **Open and Watch Folder…**, or enable **Watch for new photos** for an existing folder in Library. Irodori discovers new photos in place on launch and about every two minutes while running.
+- Each batch gets one notification without interrupting editing. Files still being written are retried; photos removed from the Library stay removed. [How to watch a folder](docs/using-irodori.md#watch-for-new-photos).
+
 ## 0.3.2 — Wayland SDR compatibility
 
 - On Linux/Wayland, start with `--sdr-compatibility` if the whole window looks washed out on an SDR monitor. The generated desktop entry also offers **Open in SDR compatibility mode**. Both keep GPU acceleration, use the normal library, and leave JPEG export unchanged.
