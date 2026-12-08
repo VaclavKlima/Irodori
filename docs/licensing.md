@@ -51,6 +51,10 @@ in the repository or a combined application distribution.
 | Unsplash JPEG test fixtures                   | [Existing photographer credits](../tests/fixtures/photos/CREDITS.md) and the Unsplash License. Preserve provenance and its restrictions on standalone sales and competing image collections. The historical scaffold description in that credit file does not enable an application demo.                                                                                                                                                        |
 | Separately dedicated synthetic vectors        | Existing CC0-1.0 declarations remain effective, including the HDR JPEG charts and export gain-map reference values. Unmarked original test code uses the project default; third-party ACES values retain their own attribution.                                                                                                                                                                                                                  |
 
+The [Field Notes photographs](../assets/readme/README.md#field-notes-japan--czechia)
+have separate permission for the README gallery and first-edit JPEGs. They are
+not Apache-2.0 assets and are not bundled with the application.
+
 The independently written lens-correction provider does not bundle a Lensfun
 database or upstream lens module; see the [RAW processing provenance](raw-processing.md).
 An upstream algorithm citation alone is not a blanket license for copying code.
