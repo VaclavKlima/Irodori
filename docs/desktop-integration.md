@@ -335,6 +335,28 @@ unchanged history and resource preferences. Record actual connector modes
 and restoration separately. Neither virtual monitors nor simulated
 capability events complete this physical check.
 
+**Authorized idle-desktop placement.** Add
+`IRODORI_TEST_WINDOW_PLACEMENT=gnome-idle` to the foreground command when
+the workstation owner has approved the run and been warned. The test
+places its own maximized window on the requested monitor regardless of
+where it first opened or where the pointer is. It rehearses both moves in
+SDR before releasing the first frame receipt to the separate HDR operator.
+No person needs to press a key or move the mouse.
+
+GNOME owns native Wayland placement. On two horizontally adjacent outputs
+the test uses GNOME's existing **per-window** Super+Shift+Left/Right
+bindings, checking focus on the isolated window again immediately before
+each shortcut and verifying the compositor-configured width afterwards.
+This opt-in path requires an unlocked desktop idle for at least ten
+seconds, system Python with Gio/libevdev, and existing user access to
+`/dev/uinput`. Its temporary device exposes only the four keys needed for
+those two shortcuts, no pointer or text keys. Unexpected input, lost
+window ownership, ambiguous placement, missing permissions or changed
+bindings stop the run; it does not install a daemon, change permissions,
+unlock the session, or guess placement from the cursor. The application
+and its renderer have no access to the placement helper. Keep an
+independent rollback armed before changing the MSI's physical color mode.
+
 ## Electron 44.12.1 on Bazzite — December 6, 2026
 
 **Candidate only; physical SDR → HDR → SDR is still unverified.** [PR #167](https://github.com/VaclavKlima/Irodori/pull/167)

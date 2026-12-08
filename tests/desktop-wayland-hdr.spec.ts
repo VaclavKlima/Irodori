@@ -9,6 +9,7 @@ import {
 } from '../scripts/electron-test-launch.mjs'
 import { activateButton } from './button.helpers'
 import { foregroundTest, requiresForeground } from './foreground'
+import { startIdlePlacement } from './gnome-idle-placement.helpers'
 
 async function observeFrame(page: Page, hdrMonitor: string) {
   return page.evaluate(async (hdrLabel) => {
@@ -67,7 +68,12 @@ test(
     test.setTimeout(300_000)
     const profile = await mkdtemp(join(tmpdir(), 'irodori-wayland-hdr-'))
     let session: Awaited<ReturnType<typeof launchPackagedTestElectron>> | undefined
+    let seat: Awaited<ReturnType<typeof startIdlePlacement>> | undefined
     try {
+      const placementMode = process.env.IRODORI_TEST_WINDOW_PLACEMENT
+      if (placementMode && placementMode !== 'gnome-idle')
+        throw new Error('Unknown physical test window placement mode.')
+      if (placementMode) seat = await startIdlePlacement()
       const fixture = 'tests/fixtures/sony-zv1.ARW'
       const folder = info.outputPath('external-folder')
       await mkdir(folder)
@@ -87,8 +93,12 @@ test(
       await expect(page.getByTestId('workspace')).toBeVisible()
       const screens = await page.evaluate(async () =>
         (await window.getScreenDetails!()).screens.map((s) => ({
-          label: s.label,
-          width: s.availWidth,
+          label: s.label ?? '',
+          availableWidth: s.availWidth,
+          width: s.width,
+          height: s.height,
+          left: s.left ?? NaN,
+          top: s.top ?? NaN,
         })),
       )
       const widthOf = (label: string) => {
@@ -96,10 +106,27 @@ test(
         expect(matches, `Expected one physical output named ${label}`).toHaveLength(1)
         // A maximized window's compositor-configured width is an independent placement
         // witness for this test setup. Production never infers an output from dimensions.
-        expect(screens.filter((s) => s.width === matches[0].width)).toHaveLength(1)
-        return matches[0].width
+        expect(screens.filter((s) => s.availableWidth === matches[0].availableWidth)).toHaveLength(
+          1,
+        )
+        return matches[0].availableWidth
       }
       const widths = { hdr: widthOf(hdr!), sdr: widthOf(sdr!) }
+      const placement = await seat?.bind(win, screens)
+      if (placement) {
+        await test.step('Rehearse actual window placement in SDR before enabling HDR', async () => {
+          for (const label of [hdr!, sdr!, hdr!]) {
+            await placement.place(label)
+            await expect
+              .poll(() => page.evaluate(() => window.irodori.getDisplayState()))
+              .toMatchObject({
+                compositorMode: 'sdr',
+                mode: 'sdr',
+                capabilities: { monitor: { label } },
+              })
+          }
+        })
+      }
       await app.evaluate(({ dialog }, path) => {
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
       }, folder)
@@ -127,7 +154,7 @@ test(
       let generation = -1
       let source: string | undefined
 
-      // Only observe. The operator owns placement, physical mode switches and SDR restoration.
+      // Mode switches and SDR restoration always belong to the separate operator.
       for (const [instruction, output, hdrSignal] of [
         ['Start on the HDR-capable monitor with HDR off', 'hdr', false],
         ['Enable HDR on that monitor', 'hdr', true],
@@ -140,16 +167,17 @@ test(
         await test.step(instruction, async () => {
           await win.evaluate(
             (w, message) => w.setTitle(`Irodori display test: ${message}`),
-            instruction,
+            placement ? `Verifying ${mode.toUpperCase()} on ${label} automatically` : instruction,
           )
+          await placement?.place(label!)
           let accepted: Awaited<ReturnType<typeof observeFrame>> | undefined
           await expect(async () => {
-            const placement = await win.evaluate((w) => ({
+            const nativeWindow = await win.evaluate((w) => ({
               maximized: w.isMaximized(),
               visible: w.isVisible() && !w.isMinimized(),
               width: w.getContentSize()[0],
             }))
-            expect(placement).toEqual({ maximized: true, visible: true, width: widths[output] })
+            expect(nativeWindow).toEqual({ maximized: true, visible: true, width: widths[output] })
             const frame = await observeFrame(page, hdr!)
             expect(frame).toMatchObject({
               screen: label,
@@ -186,6 +214,7 @@ test(
           source = accepted.source
           expect(await history()).toEqual(edits)
           expect(await preferences()).toEqual(limits)
+          if (placement) expect(await placement.ensureOwner()).toBe(widths[output])
           await appendFile(
             receipts,
             JSON.stringify({ instruction, windowWidth: widths[output], ...accepted }) + '\n',
@@ -196,17 +225,21 @@ test(
       await info.attach('display-frames', { path: receipts, contentType: 'application/x-ndjson' })
     } finally {
       try {
-        if (session) {
-          try {
-            await session.app.close()
-          } finally {
-            if (session.child.exitCode === null && session.child.signalCode === null)
-              session.child.kill('SIGKILL')
-            await assertTestWindowPolicy(session.evidenceFile)
-          }
-        }
+        await seat?.close()
       } finally {
-        await rm(profile, { recursive: true, force: true })
+        try {
+          if (session) {
+            try {
+              await session.app.close()
+            } finally {
+              if (session.child.exitCode === null && session.child.signalCode === null)
+                session.child.kill('SIGKILL')
+              await assertTestWindowPolicy(session.evidenceFile)
+            }
+          }
+        } finally {
+          await rm(profile, { recursive: true, force: true })
+        }
       }
     }
   },
