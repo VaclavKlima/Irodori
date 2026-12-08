@@ -14,8 +14,8 @@ import { renderHdrReference } from './hdr-processing-reference'
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 export class ReferencePreviewEngine extends PreviewEngine {
-  constructor() {
-    super(undefined, 'auto')
+  constructor(extract?: ConstructorParameters<typeof PreviewEngine>[0]) {
+    super(extract, 'auto')
   }
   override async renderFull(
     path: string,

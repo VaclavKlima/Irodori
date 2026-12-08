@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
+import type { ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { tracingChannel } from 'node:diagnostics_channel'
 import { mkdir, readFile, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import sharp from 'sharp'
@@ -17,18 +19,22 @@ import {
   HDR_ADJUSTMENT_VERSION,
   HDR_OUTPUT_VERSION,
 } from '../src/shared/hdr'
+import { ReferencePreviewEngine } from './reference-preview-engine'
 
-test('renders native Sony HDR detail and its exact sRGB proof without embedded extraction', async () => {
-  // Retain the native CPU proof and a separate full-image analytic ACES reference.
-  test.setTimeout(120000)
+async function checkSonyProof(backend: 'cpu' | 'gpu') {
+  test.setTimeout(backend === 'cpu' ? 180_000 : 120_000)
   const info = test.info()
   const output = info.outputPath('full')
   await mkdir(output, { recursive: true })
   let extracted = false
-  const engine = new PreviewEngine(async () => {
+  const rejectEmbedded = async () => {
     extracted = true
     throw new Error('Do not extract')
-  }, 'cpu')
+  }
+  const engine =
+    backend === 'cpu'
+      ? new ReferencePreviewEngine(rejectEmbedded)
+      : new PreviewEngine(rejectEmbedded, 'gpu')
   const source = await readFile('tests/fixtures/sony-zv1.ARW')
   try {
     const result = await engine.renderFull('tests/fixtures/sony-zv1.ARW', output)
@@ -37,7 +43,7 @@ test('renders native Sony HDR detail and its exact sRGB proof without embedded e
       height: 3622,
       format: 'rgba8-srgb',
       byteLength: 5422 * 3622 * 4,
-      diagnostics: { backend: 'cpu' },
+      diagnostics: { backend, proofBackend: backend },
     })
     expect(result.renderId).toBe(
       `${HDR_RAW_SOURCE_VERSION}-${HDR_ADJUSTMENT_VERSION}-${HDR_OUTPUT_VERSION}-${JSON.stringify(neutralAdjustments)}`,
@@ -64,7 +70,9 @@ test('renders native Sony HDR detail and its exact sRGB proof without embedded e
     expect(result.linear!.sha256).toBe(asset.sha256)
     expect(result.linear!.byteLength).toBe(asset.byteLength)
     // Current full-resolution geometry includes the verified automatic lens crop.
-    // Compare every RGB and alpha sample, retaining full-image CPU agreement.
+    // The frozen CPU oracle is byte-exact. GPU RGB uses the same one-code quantization
+    // bound as hdr-content-gpu; alpha, hashes and the placeholder remain exact in both.
+    const rgbTolerance = backend === 'cpu' ? 0 : 1
     const pixels = result.width * result.height
     const wb = hdrAdjustmentMatrix(neutralAdjustments, asset.whiteBalance) ?? undefined
     let offset = 0,
@@ -85,7 +93,8 @@ test('renders native Sony HDR detail and its exact sRGB proof without embedded e
         for (let c = 0; c < 3; c++) {
           const expected = Math.round(encodeHdr(rgb[c]) * 255)
           const actual = frame[position * 4 + c]
-          if (actual !== expected) firstDifference ??= { position, channel: c, actual, expected }
+          if (!Number.isFinite(expected) || Math.abs(actual - expected) > rgbTolerance)
+            firstDifference ??= { position, channel: c, actual, expected }
         }
         const expectedAlpha = Math.round(strip[local + 3] * 255)
         const actualAlpha = frame[position * 4 + 3]
@@ -125,14 +134,21 @@ test('renders native Sony HDR detail and its exact sRGB proof without embedded e
   } finally {
     await engine.close()
   }
-})
+}
+
+test('the frozen CPU reference renders the full Sony HDR source and its byte-exact sRGB proof', () =>
+  checkSonyProof('cpu'))
+
+test('the production GPU renders the full Sony HDR source and its sRGB proof without embedded extraction', () =>
+  checkSonyProof('gpu'))
 
 test('cancels a real full-resolution worker and can render again afterwards', async () => {
   const info = test.info()
-  const worker = new PreviewProcess(resolve('out/main/preview-worker.js'))
+  const entry = resolve('out/main/preview-worker.js')
+  const worker = new PreviewProcess(entry)
   const output = info.outputPath('worker')
   await mkdir(output, { recursive: true })
-  const timed = new PreviewProcess(resolve('out/main/preview-worker.js'), 25)
+  const timed = new PreviewProcess(entry, 25)
   try {
     await expect(
       timed.renderFull(
@@ -149,14 +165,30 @@ test('cancels a real full-resolution worker and can render again afterwards', as
   const timer = setTimeout(() => abort.abort(), 100)
   try {
     await expect(rendering).rejects.toThrow('cancelled')
-    const crashed = worker.renderFull(
-      resolve('tests/fixtures/sony-zv1.ARW'),
-      output,
-      new AbortController().signal,
-    )
-    const stopped = expect(crashed).rejects.toThrow('stopped')
-    await worker.close(true)
-    await stopped
+    // A close before admission cancels the request. To exercise a stopped worker,
+    // wait for this entry's actual fork instead of assuming renderFull spawns synchronously.
+    let spawned!: () => void
+    const started = new Promise<void>((done) => {
+      spawned = done
+    })
+    const { end } = tracingChannel('child_process.spawn')
+    const onSpawn = (event: unknown) => {
+      if ((event as { process: ChildProcess }).process.spawnargs.includes(entry)) spawned()
+    }
+    end.subscribe(onSpawn)
+    try {
+      const crashed = worker.renderFull(
+        resolve('tests/fixtures/sony-zv1.ARW'),
+        output,
+        new AbortController().signal,
+      )
+      await Promise.race([started, crashed])
+      const stopped = expect(crashed).rejects.toThrow('stopped')
+      await worker.close(true)
+      await stopped
+    } finally {
+      end.unsubscribe(onSpawn)
+    }
     expect(
       await worker.renderFull(
         resolve('tests/fixtures/photos/alpine-lake.jpg'),
