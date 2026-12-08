@@ -27,6 +27,7 @@ const operations = new Set([
   'capture.reconcile',
   'folder.status',
   'folder.register',
+  'folder.watch',
   'folder.source',
   'folder.locate',
   'folder.bind',

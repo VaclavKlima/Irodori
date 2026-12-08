@@ -10,6 +10,9 @@ export interface RegisteredFolder {
   portableId: string
   readOnly: boolean
 }
+export type IndexedFolder = Omit<RegisteredFolder, 'readOnly'> & {
+  watchIdentity: string | null
+}
 export interface FolderEntry {
   photoId: string
   folderId: string
@@ -65,6 +68,8 @@ export function referencedPath(
 const select = `SELECT photo_id AS photoId, folder_id AS folderId, portable_photo_id AS portablePhotoId,
  filename,source_hash AS sourceHash,witness,derived,directory,portable_id AS portableFolderId
  FROM folder_sources JOIN folder_locations ON folder_id = folder_locations.id`
+const locations = `SELECT id,directory,portable_id AS portableId,directory_identity AS watchIdentity
+ FROM folder_locations LEFT JOIN folder_watches ON folder_id=id`
 
 export class FolderSources {
   constructor(private db: DatabaseSync) {}
@@ -74,14 +79,47 @@ export class FolderSources {
     CREATE TABLE IF NOT EXISTS folder_sources (photo_id TEXT PRIMARY KEY, folder_id TEXT NOT NULL, portable_photo_id TEXT NOT NULL,
       filename TEXT NOT NULL, source_hash TEXT NOT NULL, witness TEXT NOT NULL, derived INTEGER NOT NULL, UNIQUE(folder_id,filename));
     CREATE INDEX IF NOT EXISTS folder_content ON folder_sources(folder_id, source_hash);
+    CREATE TABLE IF NOT EXISTS folder_watches (folder_id TEXT PRIMARY KEY, directory_identity TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS discovery_exclusions (folder_id TEXT NOT NULL, filename TEXT NOT NULL, PRIMARY KEY(folder_id,filename));
+    CREATE TRIGGER IF NOT EXISTS exclude_removed_original AFTER DELETE ON folder_sources WHEN old.derived=0 BEGIN
+      INSERT OR IGNORE INTO discovery_exclusions VALUES(old.folder_id,old.filename); END;
     CREATE TRIGGER IF NOT EXISTS forget_folder_source AFTER DELETE ON photos BEGIN DELETE FROM folder_sources WHERE photo_id=old.id; END;`)
   }
-  folders(): Omit<RegisteredFolder, 'readOnly'>[] {
+  folders(watchedOnly = false): IndexedFolder[] {
     return this.db
       .prepare(
-        'SELECT id,directory,portable_id AS portableId FROM folder_locations ORDER BY directory',
+        locations +
+          (watchedOnly ? ' WHERE directory_identity IS NOT NULL' : '') +
+          ' ORDER BY directory',
       )
-      .all() as unknown as Omit<RegisteredFolder, 'readOnly'>[]
+      .all() as unknown as IndexedFolder[]
+  }
+  folder(id: string): IndexedFolder | undefined {
+    return this.db.prepare(locations + ' WHERE id=?').get(id) as unknown as
+      IndexedFolder | undefined
+  }
+  setWatch(id: string, identity: string | null, excluded: string[]): void {
+    if (identity === null) {
+      this.db.prepare('DELETE FROM folder_watches WHERE folder_id=?').run(id)
+      return
+    }
+    this.db.prepare('INSERT OR REPLACE INTO folder_watches VALUES(?,?)').run(id, identity)
+    const exclude = this.db.prepare('INSERT OR IGNORE INTO discovery_exclusions VALUES(?,?)')
+    for (const filename of excluded) exclude.run(id, filename)
+  }
+  ignoredForDiscovery(id: string): Set<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT filename FROM folder_sources WHERE folder_id=?
+        UNION ALL SELECT filename FROM discovery_exclusions WHERE folder_id=?`,
+      )
+      .all(id, id)
+    return new Set(rows.map((row) => row.filename as string))
+  }
+  excludedFromDiscovery(id: string, filename: string): boolean {
+    return !!this.db
+      .prepare('SELECT 1 FROM discovery_exclusions WHERE folder_id=? AND filename=?')
+      .get(id, filename)
   }
   get(id: string): FolderSource | undefined {
     return this.db.prepare(select + ' WHERE photo_id=?').get(id) as unknown as

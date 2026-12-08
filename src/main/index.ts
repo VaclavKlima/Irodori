@@ -17,7 +17,7 @@ import { readFile, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
-import { APP_TITLE } from '../shared/app-identity'
+import { APP_NAME, APP_TITLE } from '../shared/app-identity'
 import { BrowseCatalogChangedError } from '../shared/browse'
 import { CollectionChangedError } from '../shared/collections'
 import type { AppInfo } from '../shared/contracts'
@@ -59,7 +59,7 @@ import { PerformanceSampler } from './performance-sample'
 import { closeServices, editorAvailable, flushRenderer, ShutdownCoordinator } from './shutdown'
 import { installWaylandDisplayRefresh } from './wayland-display'
 import { configureWaylandGraphics } from './wayland-startup'
-import { createAppWindow, showMainWindow } from './window-presentation'
+import { createAppWindow, notifyWhileAway, showMainWindow } from './window-presentation'
 
 const importDevices = new ImportDevices()
 
@@ -426,7 +426,10 @@ function createWindow(): void {
     allowed(contents, permission, details),
   )
   window.on('move', () => window.webContents.send('display:refresh'))
-  window.once('ready-to-show', () => showMainWindow(window))
+  window.once('ready-to-show', () => {
+    showMainWindow(window)
+    library?.folderDiscovery.start()
+  })
   window.on('close', (event) => {
     if (!quitting) {
       event.preventDefault()
@@ -727,8 +730,15 @@ app
       folderLibraryRoot,
       new PreviewProcess(),
       (event) => {
-        if (mainWindow && !mainWindow.isDestroyed())
+        if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('library:event', event)
+          if (event.folderDiscoveryMessage && !quitPending)
+            notifyWhileAway(mainWindow, {
+              title: APP_NAME,
+              body: event.folderDiscoveryMessage,
+              silent: true,
+            })
+        }
       },
       undefined,
       app.getPath('userData'),
@@ -1687,6 +1697,10 @@ app
     handleLibraryRequest('library:folders', (event) => {
       trusted(event)
       return library!.listFolders()
+    })
+    handleLibraryRequest('library:set-folder-watch', (event, id: string, watching: boolean) => {
+      trusted(event)
+      return library!.setFolderWatching(id, watching)
     })
     handleLibraryRequest('library:refresh-folders', async (event, availabilityOnly: boolean) => {
       trusted(event)

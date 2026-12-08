@@ -34,7 +34,11 @@ export function TaskCenter({
         (task.status === 'running' || task.status === 'cancelling'),
     ) ??
     tasks.find((task) => task.status === 'running' || task.status === 'cancelling') ??
-    tasks.at(-1)
+    // Export and edit-application results have their own stores, not chronological list order.
+    tasks.reduce<BackgroundTask | undefined>(
+      (last, task) => (!last || (task.finishedAt ?? 0) >= (last.finishedAt ?? 0) ? task : last),
+      undefined,
+    )
   useEffect(() => {
     if (!open) return
     button.current?.focus()

@@ -1,4 +1,9 @@
-import { BrowserWindow, type BrowserWindowConstructorOptions } from 'electron'
+import {
+  BrowserWindow,
+  Notification,
+  type BrowserWindowConstructorOptions,
+  type NotificationConstructorOptions,
+} from 'electron'
 
 // Only the isolated test entry installs this marker before importing application code.
 // Environment variables alone never change normal application or development windows.
@@ -24,4 +29,12 @@ export function showMainWindow(window: BrowserWindow): void {
   if (backgroundTest) return
   window.maximize()
   window.show()
+}
+
+export function notifyWhileAway(
+  window: BrowserWindow,
+  options: NotificationConstructorOptions,
+): void {
+  if (backgroundTest || window.isFocused() || !Notification.isSupported()) return
+  new Notification(options).show()
 }

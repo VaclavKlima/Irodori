@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import type { BrowserWindowConstructorOptions } from 'electron'
+import type { BrowserWindowConstructorOptions, NotificationConstructorOptions } from 'electron'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -391,9 +391,14 @@ test('explicit foreground startup retains native functions and records real wind
   })
 })
 
-function presentationHarness(marker?: string) {
+function presentationHarness(marker?: string, notificationsSupported = true) {
+  const notifications: NotificationConstructorOptions[] = []
   class WindowStub {
     readonly calls: string[] = []
+    focused = false
+    isFocused() {
+      return this.focused
+    }
     constructor(readonly options: BrowserWindowConstructorOptions) {}
     maximize() {
       this.calls.push('maximize')
@@ -405,18 +410,50 @@ function presentationHarness(marker?: string) {
   const exported = {} as {
     createAppWindow(options: BrowserWindowConstructorOptions): WindowStub
     showMainWindow(window: WindowStub): void
+    notifyWhileAway(window: WindowStub, options: NotificationConstructorOptions): void
   }
   new Script(presentationSource).runInNewContext({
     exports: exported,
     process: { env: { IRODORI_TEST_UI_MODE: 'background' } },
     __irodoriTestUiMode: marker,
     require: (name: string) => {
-      if (name === 'electron') return { BrowserWindow: WindowStub }
+      if (name === 'electron')
+        return {
+          BrowserWindow: WindowStub,
+          Notification: class {
+            static isSupported() {
+              return notificationsSupported
+            }
+            constructor(private options: NotificationConstructorOptions) {}
+            show() {
+              notifications.push(this.options)
+            }
+          },
+        }
       throw new Error(`Unexpected window dependency: ${name}`)
     },
   })
-  return exported
+  return { ...exported, notifications }
 }
+
+test('a completed discovery uses desktop notifications only away from the editor on a supported desktop', () => {
+  const options = { title: 'Irodori', body: 'Added 2 photos from Screenshots', silent: true }
+  for (const [mode, supported] of [
+    [undefined, true],
+    [undefined, false],
+    ['background', true],
+  ] as const) {
+    const policy = presentationHarness(mode, supported)
+    const window = policy.createAppWindow({})
+    window.focused = true
+    policy.notifyWhileAway(window, options)
+    expect(policy.notifications).toEqual([])
+    window.focused = false
+    policy.notifyWhileAway(window, options)
+    expect(policy.notifications).toEqual(!mode && supported ? [options] : [])
+    expect(window.calls).toEqual([])
+  }
+})
 
 test('the isolated background marker enforces hidden paintable windows while retaining security options', () => {
   const policy = presentationHarness('background')

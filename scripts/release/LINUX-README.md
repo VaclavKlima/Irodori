@@ -1,9 +1,13 @@
-# Irodori 0.3.2 for Linux x86-64
+# Irodori 0.3.3 for Linux x86-64
 
 This is the unsigned portable photo editor, tested on Bazzite. Extract the whole
 directory, keep it somewhere you own, then run `./irodori` from that directory.
 No root access, Node.js installation or build is needed. Choose **Open Folder**
 to work on your own photos. Do not copy just the executable.
+
+For a game screenshots folder, choose **Open and Watch Folder…**. If it’s
+already open, select it in **Library** and check **Watch for new photos**.
+Irodori checks on launch and about every two minutes while running.
 
 If the whole window looks washed out on an SDR Wayland monitor, **quit Irodori**
 and run `./irodori --sdr-compatibility`. This keeps GPU acceleration and your

@@ -471,6 +471,7 @@ const api: IrodoriApi = {
   refreshPhotoFolders: (availabilityOnly = false) =>
     ipcRenderer.invoke('library:refresh-folders', availabilityOnly),
   locatePhotoFolder: (id) => ipcRenderer.invoke('library:locate-folder', id),
+  setFolderWatching: (id, watching) => ipcRenderer.invoke('library:set-folder-watch', id, watching),
   chooseImportDestination: (id) => ipcRenderer.invoke('library:import-destination', id),
   chooseSource: (kind, recursive) => ipcRenderer.invoke('library:choose', kind, recursive),
   getReview: (id, offset = 0) => ipcRenderer.invoke('library:review', id, offset),

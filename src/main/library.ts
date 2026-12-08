@@ -52,6 +52,7 @@ import {
   type PortableBinding,
 } from './portable-folder'
 import { createImportStaging, recoverImportStaging } from './import-staging'
+import { directoryIdentity, FolderDiscovery, resolveWatchedFolder } from './folder-discovery'
 import { recoverImportPartial } from './import-partial'
 import { matchesImportName, publishImportFile } from './import-destination'
 import { LibraryAdmission } from './library-admission'
@@ -235,13 +236,12 @@ import type {
   FullPreviewProcessor,
   PreviewProcessor,
 } from './preview-types'
-import { photoExtensions } from './processing/formats'
+import { isPhotoFilename } from './processing/formats'
 import { ReviewThumbnails, type ReviewThumbnailState } from './review-thumbnails'
 import { StackStore } from './stacks'
 import { WorkScheduler } from './work-scheduler'
 import { WorkspaceStore } from './workspace'
 
-const extensions = new Set(photoExtensions.map((extension) => `.${extension}`))
 const hashPattern = /^[a-f0-9]{64}$/
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const reviewNameOrder = new Intl.Collator('en', { numeric: true })
@@ -349,6 +349,35 @@ export class PhotoLibrary {
   exports!: ExportJobs
   private db!: DatabaseSync
   private folderSources!: FolderSources
+  private discoveryProcessor?: PreviewProcessor
+  readonly folderDiscovery = new FolderDiscovery({
+    sources: () => this.folderSources,
+    available: () =>
+      !this.closed &&
+      !this.admission.tasksPaused &&
+      !this.hasActiveTask() &&
+      !this.replacingSession &&
+      this.session?.phase !== 'scanning' &&
+      !this.recoveryReason(),
+    add: (folder, path, witness, signal) => this.openFolderOriginal(folder, path, signal, witness),
+    completed: (folder, added) => {
+      const id = randomUUID()
+      const name = basename(folder.directory) || folder.directory
+      const title = `Added ${added} photo${added === 1 ? '' : 's'} from ${name}`
+      this.tasks.set(id, {
+        snapshot: {
+          id,
+          kind: 'open',
+          title,
+          status: 'completed',
+          errorCount: 0,
+          finishedAt: Date.now(),
+        },
+        errors: [],
+      })
+      this.emit({ tasksChanged: true, folderDiscoveryMessage: title })
+    },
+  })
   private catalog?: CatalogWriter
   private stacks!: StackStore
   private browse!: BrowseStore
@@ -1125,7 +1154,38 @@ export class PhotoLibrary {
       name: basename(f.directory) || f.directory,
       path: f.directory,
       availability: folderAccess(f.directory),
+      watching: f.watchIdentity !== null,
     }))
+  }
+  async setFolderWatching(id: string, watching: boolean): Promise<void> {
+    this.admission.assertTask()
+    if (typeof id !== 'string' || typeof watching !== 'boolean')
+      throw new Error('Invalid folder watch.')
+    await this.admission.run(() =>
+      this.scheduler.mutate(async () => {
+        const folder = this.folderSources.folder(id)
+        if (!folder) throw new Error('Unknown photo folder.')
+        if (watching === (folder.watchIdentity !== null)) return
+        let identity: string | null = null
+        let excluded: string[] = []
+        if (watching) {
+          if (folderAccess(folder.directory) === 'offline')
+            throw new Error('Reconnect the folder before watching it.')
+          identity = directoryIdentity(await lstat(folder.directory))
+          const portable = inspectPortableFolder(folder.directory, false)
+          if ((portable?.folderId ?? '') !== folder.portableId)
+            throw new Error('Folder identity changed. Reopen or locate the original folder.')
+          // Older indexes did not record removals. Do not silently restore photos whose
+          // portable edits already existed outside local membership when watching began.
+          const known = this.folderSources.ignoredForDiscovery(id)
+          excluded = (portable?.photos ?? [])
+            .map((p) => p.filename)
+            .filter((name) => !known.has(name))
+        }
+        await this.write({ operation: 'folder.watch', payload: { id, identity, excluded } })
+      }),
+    )
+    this.folderDiscovery.watchChanged(id, watching)
   }
   folderPhotoIds(folderId: string): string[] {
     return this.folderSources.entries(folderId).map((e) => e.photoId)
@@ -1322,6 +1382,8 @@ export class PhotoLibrary {
               return
             }
             if (!explicit && !recursive) return
+            // An explicitly opened folder can be watched before its first screenshot arrives.
+            if (explicit) await this.ensureFolder(path, true)
             for (const entry of await readdir(path, { withFileTypes: true })) {
               if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue
               const child = join(path, entry.name)
@@ -1335,45 +1397,13 @@ export class PhotoLibrary {
             }
             return
           }
-          if (!info.isFile() || !extensions.has(extname(path).toLowerCase())) return
+          if (!info.isFile() || !isPhotoFilename(path)) return
           task.snapshot.detail = `${opened} opened · ${basename(path)}`
           this.changed()
           const directory = await realpath(dirname(path))
           const f = await this.ensureFolder(directory, true)
-          const sourcePath = join(directory, basename(path))
-          const before = fileWitness(await lstat(sourcePath))
-          const hash = await this.hashSource(sourcePath, signal)
-          if (before !== fileWitness(await lstat(sourcePath)))
-            throw new Error('Photo changed during opening.')
-          const existing = this.folderSources.byName(f.id, basename(path))
-          if (existing && existing.sourceHash !== hash)
-            throw new Error('Original bytes differ from the registered photograph.')
-          const known = inspectPortableFolder(directory, false, basename(path))?.photos.find(
-            (item) => item.filename === basename(path),
-          )
-          if (known && known.sourceHash !== hash)
-            throw new Error('Original bytes differ from the photograph in the folder settings.')
-          if (existing) {
-            const photo = this.find(existing.photoId)!
-            await this.registerFolderPhoto(photo, f, hash, existing.portablePhotoId)
-            opened++
-            return
-          }
-          const cache = join(this.root, 'staging', `open-${randomUUID()}`)
-          await mkdir(cache, { recursive: true })
-          try {
-            const preview = await this.processor.process(sourcePath, cache, signal)
-            signal.throwIfAborted()
-            if (
-              before !== fileWitness(await lstat(sourcePath)) ||
-              (await realpath(sourcePath)) !== sourcePath
-            )
-              throw new Error('Photo changed during opening.')
-            await this.publishFolderOriginal(f, sourcePath, hash, cache, preview, signal)
-            opened++
-          } finally {
-            await rm(cache, { recursive: true, force: true })
-          }
+          await this.openFolderOriginal(f, join(directory, basename(path)), signal)
+          opened++
         }
         for (const path of paths) {
           if (this.privateFolder(await realpath(path)))
@@ -1410,6 +1440,84 @@ export class PhotoLibrary {
     return task.work
   }
 
+  /** Manual open can restore membership. Discovery can only publish a still-new, stable original. */
+  private async openFolderOriginal(
+    folder: RegisteredFolder,
+    path: string,
+    signal: AbortSignal,
+    discoveryWitness?: string,
+  ): Promise<boolean> {
+    const name = basename(path)
+    const stat = await lstat(path)
+    const before = fileWitness(stat)
+    if (discoveryWitness && before !== discoveryWitness) return false
+    if (!stat.isFile() || (await realpath(path)) !== path)
+      throw new Error('Photo path changed during opening.')
+    const cache = join(this.root, 'staging', `open-${randomUUID()}`)
+    let staged = false
+    const prepare = async (abort: AbortSignal) => {
+      const hash = await this.hashSource(path, abort)
+      if (before !== fileWitness(await lstat(path)))
+        throw new Error('Photo changed during opening.')
+      const existing = this.folderSources.byName(folder.id, name)
+      if (existing && discoveryWitness) return
+      if (existing && existing.sourceHash !== hash)
+        throw new Error('Original bytes differ from the registered photograph.')
+      const known = inspectPortableFolder(folder.directory, false, name)?.photos[0]
+      if (known && known.sourceHash !== hash)
+        throw new Error('Original bytes differ from the photograph in the folder settings.')
+      if (existing) {
+        await this.registerFolderPhoto(
+          this.find(existing.photoId)!,
+          folder,
+          hash,
+          existing.portablePhotoId,
+        )
+        return
+      }
+      await mkdir(cache, { recursive: true })
+      staged = true
+      const processor = discoveryWitness
+        ? (this.discoveryProcessor ??= this.processor.createWorker?.() ?? this.processor)
+        : this.processor
+      return { hash, preview: await processor.process(path, cache, abort) }
+    }
+    try {
+      const prepared = discoveryWitness
+        ? await this.scheduler.background(prepare, signal, true)
+        : await prepare(signal)
+      if (!prepared) return false
+      return await this.scheduler.mutate(async () => {
+        if (discoveryWitness) {
+          this.assertRecovered()
+          const current = this.folderSources.folder(folder.id)
+          const watched =
+            current?.directory === folder.directory && (await resolveWatchedFolder(current))
+          if (
+            !watched ||
+            this.folderSources.excludedFromDiscovery(folder.id, name) ||
+            this.folderSources.byName(folder.id, name)
+          )
+            return false
+          folder = watched
+        }
+        signal.throwIfAborted()
+        await this.publishFolderOriginal(
+          folder,
+          path,
+          prepared.hash,
+          cache,
+          prepared.preview,
+          signal,
+          { expectedWitness: before },
+        )
+        return true
+      }, signal)
+    } finally {
+      if (staged) await rm(cache, { recursive: true, force: true })
+    }
+  }
+
   private async publishFolderOriginal(
     folder: RegisteredFolder,
     path: string,
@@ -1417,8 +1525,15 @@ export class PhotoLibrary {
     cache: string,
     preview: import('./preview-types').PreviewResult,
     signal: AbortSignal,
-    sourceBinding?: PortableBinding,
-    importFilename?: string,
+    {
+      sourceBinding,
+      importFilename,
+      expectedWitness,
+    }: {
+      sourceBinding?: PortableBinding
+      importFilename?: string
+      expectedWitness?: string
+    } = {},
   ): Promise<Photo> {
     const filename = basename(path)
     const existing = this.folderSources.byName(folder.id, filename)
@@ -1433,6 +1548,11 @@ export class PhotoLibrary {
       throw new Error('This filename has saved edits for different original bytes.')
     const id = newPortablePhotoId()
     const info = await lstat(path)
+    if (
+      (expectedWitness && fileWitness(info) !== expectedWitness) ||
+      (await realpath(path)) !== path
+    )
+      throw new Error('Photo changed during opening.')
     const processing = preview.processing ?? (await this.metadataProcessor.inspect(path, signal))
     const photo: Photo = {
       ...preview.metadata,
@@ -1450,9 +1570,6 @@ export class PhotoLibrary {
       previewSource: preview.source,
     }
     const previews = join(this.root, 'cache', 'browsing', id)
-    await mkdir(previews, { recursive: true })
-    for (const name of ['thumb.jpg', 'preview.jpg'])
-      if (existsSync(join(cache, name))) await cp(join(cache, name), join(previews, name))
     const portablePhotoId = known?.photoId ?? newPortablePhotoId()
     const folderSource = {
       photoId: id,
@@ -1463,34 +1580,46 @@ export class PhotoLibrary {
       witness: fileWitness(info),
       derived: false,
     }
-    if (fileWitness(await lstat(path)) !== folderSource.witness || (await realpath(path)) !== path)
-      throw new Error('Original changed before registration.')
-    await this.write({
-      operation: 'original.publish',
-      payload: {
-        photo,
-        folderSource,
-        portable: {
-          localPhotoId: id,
-          binding: {
-            directory: folder.directory,
-            folderId: folder.portableId,
-            photoId: portablePhotoId,
-            filename,
-            sourceHash: hash,
+    await mkdir(previews, { recursive: true })
+    try {
+      for (const name of ['thumb.jpg', 'preview.jpg'])
+        if (existsSync(join(cache, name))) await cp(join(cache, name), join(previews, name))
+      if (
+        fileWitness(await lstat(path)) !== folderSource.witness ||
+        (await realpath(path)) !== path
+      )
+        throw new Error('Original changed before registration.')
+      if (expectedWitness) signal.throwIfAborted()
+      await this.write({
+        operation: 'original.publish',
+        payload: {
+          photo,
+          folderSource,
+          portable: {
+            localPhotoId: id,
+            binding: {
+              directory: folder.directory,
+              folderId: folder.portableId,
+              photoId: portablePhotoId,
+              filename,
+              sourceHash: hash,
+            },
+            readOnly: folder.readOnly,
+            source: known ? undefined : sourceBinding,
           },
-          readOnly: folder.readOnly,
-          source: known ? undefined : sourceBinding,
+          processingIdentity:
+            processing.hdrEligible || processing.hdrJpeg?.state === 'supported'
+              ? 'hdr-v1'
+              : 'display-referred-v1',
+          metadata: processing,
+          capture: preview.captureMetadata,
+          createdAt: photo.importedAt,
         },
-        processingIdentity:
-          processing.hdrEligible || processing.hdrJpeg?.state === 'supported'
-            ? 'hdr-v1'
-            : 'display-referred-v1',
-        metadata: processing,
-        capture: preview.captureMetadata,
-        createdAt: photo.importedAt,
-      },
-    })
+      })
+    } catch (error) {
+      if (!this.find(id)) await rm(previews, { recursive: true, force: true })
+      throw error
+    }
     this.changed(undefined, true)
     return photo
   }
@@ -3618,7 +3747,7 @@ export class PhotoLibrary {
           session.skipped++
           return
         }
-        if (!extensions.has(extname(canonical).toLowerCase())) {
+        if (!isPhotoFilename(canonical)) {
           if (explicit)
             this.addError(session, path, 'Unsupported format. Choose JPEG, PNG, TIFF, or Sony ARW.')
           else session.skipped++
@@ -4367,8 +4496,7 @@ export class PhotoLibrary {
                 staged.directory,
                 preview,
                 signal,
-                source,
-                c.filename,
+                { sourceBinding: source, importFilename: c.filename },
               )
               c.sourcePhotoId = photo.id
               c.thumbnailUrl = photo.thumbnailUrl
@@ -4946,6 +5074,7 @@ export class PhotoLibrary {
   }
 
   stopAdmission(): void {
+    void this.folderDiscovery.stop()
     for (const task of this.tasks.values()) if (task.snapshot.kind === 'open') task.abort?.abort()
     this.admission.seal()
     this.editTransfers?.stopAdmission()
@@ -4962,6 +5091,7 @@ export class PhotoLibrary {
     if (this.notification) clearTimeout(this.notification)
     try {
       await closeServices([
+        () => this.folderDiscovery.stop(),
         () => this.retouch?.close(),
         () => this.editComparisons?.close(),
         () => this.maskPreviews?.close(),
@@ -5008,6 +5138,8 @@ export class PhotoLibrary {
       () => this.maskRanges?.close(),
       () => this.merges.close(),
       () => this.scheduler.close(),
+      () =>
+        this.discoveryProcessor !== this.processor ? this.discoveryProcessor?.close() : undefined,
       () => this.processor.close(),
       async () => {
         await this.catalog?.close()

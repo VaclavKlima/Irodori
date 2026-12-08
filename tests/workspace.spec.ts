@@ -4,6 +4,7 @@ import type { IrodoriApi, Photo } from '../src/shared/contracts'
 import type { PreviewPresentation } from '../src/shared/preview-diagnostics'
 import { activateButton } from './button.helpers'
 import { expect, test } from './electron.fixture'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { foregroundTest } from './foreground'
 import { holdFullPreview } from './full-preview.helpers'
 import { choose, expectImportComplete, importPhotos } from './import.helpers'
@@ -18,19 +19,7 @@ const nativeCapture =
     : {}
 
 async function resizeWindow(app: ElectronApplication, page: Page, width: number, height: number) {
-  const window = await app.browserWindow(page)
-  await window.evaluate(
-    (browserWindow, size) => {
-      browserWindow.unmaximize()
-      // macOS otherwise constrains large test windows to the physical work area.
-      const [, outerHeight] = browserWindow.getSize()
-      const [, contentHeight] = browserWindow.getContentSize()
-      browserWindow.setMinimumSize(size.width, size.height + outerHeight - contentHeight)
-      browserWindow.setContentSize(size.width, size.height)
-    },
-    { width, height },
-  )
-  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height])
+  await setEditorContentSize(app, page, width, height, true)
 }
 
 /** Capture through the launcher's hidden-safe native path without showing the window. */
@@ -300,6 +289,7 @@ test('starts the built desktop application with its isolated preload bridge', as
       'getMaskContext',
       'sampleMaskRange',
       'mutateMasks',
+      'cancelUpscaling',
       'updateEdits',
       'getEditHistory',
       'undoEdit',
@@ -336,6 +326,7 @@ test('starts the built desktop application with its isolated preload bridge', as
       'listPhotoFolders',
       'refreshPhotoFolders',
       'locatePhotoFolder',
+      'setFolderWatching',
       'chooseImportDestination',
       'chooseSource',
       'getReview',
@@ -525,8 +516,14 @@ test(
     expect(await rail.getByRole('tab').allTextContents()).toEqual([
       'Light',
       'Color',
+      'Masks',
+      'Retouch',
+      'Blur',
       'Detail',
       'Geometry',
+      'Upscaling',
+      'Presets',
+      'Versions',
       'Info',
     ])
     await expect(page.getByRole('tab', { name: 'Info', exact: true })).toHaveAttribute(
