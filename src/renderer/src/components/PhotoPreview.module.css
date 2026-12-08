@@ -144,17 +144,31 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 9px;
-  margin-left: -4px;
+  width: 24px;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
   cursor: ew-resize;
   touch-action: none;
-  background: linear-gradient(
-    to right,
-    transparent 4px,
-    var(--surface-hover) 4px,
-    var(--surface-hover) 5px,
-    transparent 5px
-  );
+}
+.divider::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  width: 1px;
+  background: var(--text);
+  box-shadow: 1px 0 var(--surface-overlay);
+  pointer-events: none;
+}
+.divider svg {
+  position: relative;
+  box-sizing: content-box;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-overlay);
+  color: var(--text);
+  pointer-events: none;
 }
 .divider:focus-visible {
   outline: 1px solid var(--focus);
@@ -162,7 +176,7 @@
 .beforeLabel,
 .afterLabel {
   position: absolute;
-  top: 12px;
+  top: 32px;
   padding: 3px 6px;
   font-size: 10px;
   background: #222b;

@@ -5,7 +5,6 @@ import { activateButton } from './button.helpers'
 import { navigateInspector } from './inspector.helpers'
 import { createMask, maskDetailTab } from './mask-panel.helpers'
 import { identityCrop } from '../src/shared/crop'
-import { openPreviewOptions } from './preview-options.helpers'
 import { foregroundTest } from './foreground'
 import { expectAdjustmentBounds, minimumAdjustmentWindow } from './adjustment-input.helpers'
 
@@ -144,21 +143,18 @@ test('Texture is usable at 1100 by 700 with Console open and preserves shared hi
   ).toHaveValue('25')
   const canvas = page.getByTestId('main-preview'),
     afterDisplay = await displayedHash(page)
-  await openPreviewOptions(page)
   await activateButton(page.getByRole('button', { name: 'Before', exact: true }))
   await expect(canvas).toHaveAttribute('data-comparison', 'before')
   await expect(canvas).toHaveAttribute('data-comparison-loading', 'false')
   const beforeDisplay = await displayedHash(page)
   expect(beforeDisplay).not.toBe(afterDisplay)
-  await openPreviewOptions(page)
-  await activateButton(page.getByRole('button', { name: 'Compare before and after', exact: true }))
+  await activateButton(page.getByRole('button', { name: 'Split', exact: true }))
   await expect(canvas).toHaveAttribute('data-comparison', 'split')
   await expect(canvas).toHaveAttribute('data-comparison-loading', 'false')
   const splitDisplay = await displayedHash(page)
   expect(splitDisplay).not.toBe(afterDisplay)
   expect(splitDisplay).not.toBe(beforeDisplay)
-  await openPreviewOptions(page)
-  await activateButton(page.getByRole('button', { name: 'Compare before and after', exact: true }))
+  await activateButton(page.getByRole('button', { name: 'After', exact: true }))
   await expect(canvas).toHaveAttribute('data-comparison', 'after')
   expect(await displayedHash(page)).toBe(afterDisplay)
   expect((await history()).revision).toBe(5)

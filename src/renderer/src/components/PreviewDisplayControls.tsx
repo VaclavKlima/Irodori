@@ -1,14 +1,17 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef } from 'react'
+import { Info } from 'lucide-react'
 import type { DisplayTarget } from '../../../shared/hdr'
-import styles from './DisplayDetails.module.css'
-export function DisplayDetails({
-  controls,
+import type { PreviewPreference } from '../../../shared/hdr-display'
+import styles from './PreviewDisplayControls.module.css'
+
+export function PreviewDisplayControls({
+  onPreferenceChange,
   target,
   photoId,
   hdr,
   hdrJpeg,
 }: {
-  controls?: ReactNode
+  onPreferenceChange: (preference: PreviewPreference) => void
   target: DisplayTarget
   photoId?: string
   hdr: boolean
@@ -53,6 +56,23 @@ export function DisplayDetails({
   const caps = target.capabilities
   return (
     <div className={styles.container}>
+      <select
+        aria-label="Preview display mode"
+        title="Preview display mode"
+        value={target.requested}
+        onChange={(event) => onPreferenceChange(event.target.value as PreviewPreference)}
+      >
+        {(['auto', 'sdr', 'hdr'] as const).map((preference) => {
+          const name = preference === 'auto' ? 'Auto' : preference.toUpperCase()
+          return (
+            <option key={preference} value={preference}>
+              {photoId && target.requested === preference && name !== label
+                ? `${name} · ${label}`
+                : name}
+            </option>
+          )
+        })}
+      </select>
       <details
         ref={details}
         className={styles.details}
@@ -64,11 +84,10 @@ export function DisplayDetails({
           }
         }}
       >
-        <summary aria-label="Display details" aria-description={label}>
-          {label}
+        <summary aria-label="Display details" aria-description={label} title="Display details">
+          <Info size={15} aria-hidden="true" />
         </summary>
         <div className={styles.panel}>
-          {controls}
           <div data-selectable-text tabIndex={0} aria-label="Display diagnostics">
             <strong>Display details</strong>
             <p>

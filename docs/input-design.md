@@ -66,6 +66,12 @@ when adding or changing shortcuts or selectable text. Verify `desktop-input-ui`
 and affected existing owners. Native clipboard, pointer selection and OS focus
 cases require `--foreground`; do not replace them with synthetic passes.
 
+In live **Split** view, grab the line anywhere along its 24px-wide hit area.
+Pointer capture belongs to the divider until release, cancellation, lost capture,
+or a change that invalidates the view. Moving the line itself never ends the drag
+or pans the photo. The focused divider takes Left/Right for 1% steps and Home/End
+for the edges. Its position is per-photo preview state, not an edit.
+
 While [version comparison](features/edit-checkpoints.md) owns the preview, its
 focused photograph maps `\` to A/B and `Y` to split. Zoom/pan retain their existing
 keys; Escape ends comparison and restores live-preview focus when appropriate.

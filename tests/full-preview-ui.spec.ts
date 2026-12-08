@@ -1,4 +1,3 @@
-import { openPreviewOptions } from './preview-options.helpers'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ElectronApplication, Locator, Page } from '@playwright/test'
@@ -57,7 +56,6 @@ async function expectCompactFooter(page: Page) {
 }
 
 async function tabToRetry(page: Page, retry: Locator) {
-  await openPreviewOptions(page)
   await page.getByRole('combobox', { name: 'Preview display mode' }).focus()
   for (let step = 0; step < 24; step++) {
     await page.keyboard.press('Tab')

@@ -8,7 +8,6 @@ import { minimumAdjustmentWindow } from './adjustment-input.helpers'
 import { setEditorContentSize } from './editor-window-size.helpers'
 import { foregroundTest } from './foreground'
 import { importPhotos } from './import.helpers'
-import { openPreviewOptions } from './preview-options.helpers'
 import { installRetouchTestProvider } from './retouch-provider.helpers'
 
 test.skip(
@@ -178,7 +177,6 @@ test('reviews a scaled Sony RAW repair in SDR and applies it to the HDR edit', a
 }, testInfo) => {
   test.setTimeout(120000)
   await importPhotos(app, page, ['tests/fixtures/sony-zv1.ARW'], false)
-  await openPreviewOptions(page)
   const mode = page.getByLabel('Preview display mode')
   await mode.selectOption('sdr')
   await expect
@@ -187,7 +185,6 @@ test('reviews a scaled Sony RAW repair in SDR and applies it to the HDR edit', a
       mode: 'sdr',
       requested: 'sdr',
     })
-  await page.getByLabel('Display details', { exact: true }).press('Escape')
   const photo = page.getByTestId('main-preview')
   await expect(photo).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
   await expect(photo).toHaveAttribute('data-backend', 'webgpu-hdr')

@@ -8,7 +8,7 @@ import { importPhotos } from './import.helpers'
 import { agentCliFixture, runAgentHook } from './agent-cli.helpers'
 import { agentTools } from '../src/main/agent/policy'
 import type { ElectronApplication, Page } from '@playwright/test'
-import { openPreviewOptions } from './preview-options.helpers'
+import { openInspectorTool } from './inspector.helpers'
 import { foregroundTest } from './foreground'
 
 async function configure(irodori: { app: ElectronApplication; page: Page; userDataDir: string }) {
@@ -239,13 +239,15 @@ test('managed MCP attaches to this instance, freezes targets, shares Undo/Redo a
       await expect(
         page.getByTestId('preview-resolution').getByRole('button', { name: 'Retry', exact: true }),
       ).toHaveCount(0)
-      await openPreviewOptions(page)
-      await activateButton(page.getByRole('button', { name: 'Crop photo', exact: true }))
+      await openInspectorTool(page, 'Crop')
+      await activateButton(page.getByRole('button', { name: 'Crop and straighten', exact: true }))
     } catch (error) {
+      const cropDisabled = await page
+        .getByRole('button', { name: 'Crop and straighten', exact: true })
+        .evaluateAll(([button]) => (button as HTMLButtonElement | undefined)?.disabled)
       const availability = await page.evaluate(async (photoId) => {
         const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]'),
           resolution = document.querySelector('[data-testid="preview-resolution"]'),
-          crop = document.querySelector<HTMLButtonElement>('[aria-label="Crop photo"]'),
           edits = await window.irodori.getEdits(photoId)
         return {
           expected: { photoId, revision: 5 },
@@ -263,13 +265,12 @@ test('managed MCP attaches to this instance, freezes targets, shares Undo/Redo a
             text: resolution?.textContent,
             title: resolution?.getAttribute('title'),
             description: resolution?.getAttribute('aria-description'),
-            cropDisabled: crop?.disabled,
           },
           diagnostics: await window.irodori.getPreviewDiagnostics(),
         }
       }, a.id)
       await info.attach('preview-availability-before-crop', {
-        body: JSON.stringify(availability, null, 2),
+        body: JSON.stringify({ ...availability, cropDisabled }, null, 2),
         contentType: 'application/json',
       })
       throw error

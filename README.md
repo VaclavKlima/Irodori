@@ -22,7 +22,7 @@ The bundled **Select Sky** model is [noncommercial only (CC BY-NC 4.0)](assets/a
 Use your own photo or save [**Storm clouds over a field**](https://upload.wikimedia.org/wikipedia/commons/4/46/Storm_clouds_over_a_field.jpg) by Casimir Kromkowski ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)), shown above as published.
 
 1. Choose **Open Folder** and pick a writable folder containing the photo. **Import** is for copying photos from a card or drive instead.
-2. Select the photo in **Editor**. Under **Light**, raise **Shadows** until you can see detail beneath the trees. Focus the preview and press **Y** to compare before and after.
+2. Select the photo in **Editor**. Under **Light**, raise **Shadows** until you can see detail beneath the trees. Focus the photo and press **Y** to compare in Split view. In newer source builds, you can also click **Before**, **After**, or **Split** directly above the photo.
 3. Choose **Export → High quality** and pick a destination. You now have a separate JPEG to share; reopen the photo in Irodori to keep editing.
 
 ## What else can I do?

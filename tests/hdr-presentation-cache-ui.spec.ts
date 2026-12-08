@@ -1,4 +1,3 @@
-import { openPreviewOptions } from './preview-options.helpers'
 import { holdNormalOffscreenFence } from './hdr-presentation-gate.helpers'
 import type { ElectronApplication, Page, TestInfo } from '@playwright/test'
 import { createHash } from 'node:crypto'
@@ -36,7 +35,6 @@ async function setup(app: ElectronApplication, page: Page) {
     ],
     false,
   )
-  await openPreviewOptions(page)
   await page.getByLabel('Preview display mode').selectOption('sdr')
   await page.getByRole('button', { name: 'Toggle hover', exact: true }).click()
   await page.getByRole('button', { name: 'Select sony-zv1.ARW', exact: true }).click()
@@ -545,7 +543,6 @@ test(
       await expect(canvas).toHaveAttribute('data-exposure', '2', { timeout: 60000 })
       await expect(canvas).toHaveAttribute('data-presentation-cache-eligible', 'true')
       await selectRaster(page)
-      await openPreviewOptions(page)
       await page.getByLabel('Preview display mode').selectOption('auto')
       await page.getByRole('button', { name: 'Select sony-zv1.ARW', exact: true }).click()
       await expect(canvas).toHaveAttribute('data-presentation-cache', 'miss')

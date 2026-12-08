@@ -28,7 +28,11 @@ Manual editing works locally without sign-in. If you want help, install a compat
 
 ## Compare light and detail
 
-- With the preview focused, press **Y** for a split comparison or `\` for Before. Before keeps your current framing and lens corrections.
+In the **0.3.3 download**, the Before and Split controls are inside the **SDR/HDR** badge. In newer source builds they are on the toolbar:
+
+- Above the photo, click **Before** to see it without your adjustments and **After** to see your current edit. Before keeps your framing and lens corrections. Choose **Split** and drag the line left or right to compare the same detail. With the line focused, use the arrow keys to move it in 1% steps, or Home/End to reach either edge.
+- With the photo focused, `\` toggles Before and **Y** toggles Split. Neither the buttons nor the shortcuts change your edit history.
+- The adjacent **Auto / SDR / HDR** picker changes only the preview display preference. **Auto · SDR**, for example, means Auto is selected and the photo is shown in SDR. Click the **ⓘ** button for display details.
 - Double-click to switch between Fit and **100%** (one decoded pixel per CSS pixel). Drag to pan; pinch or Ctrl-scroll to zoom around the pointer.
 - Use the histogram and clipping indicators to inspect tones. For supported Sony RAW files, **Color → As Shot** uses the camera’s recorded white balance. See [histograms and white balance](raw-processing.md#white-balance-statistics-and-comparison) for the differences between SDR and HDR readouts.
 

@@ -5,7 +5,6 @@ import { activateButton } from './button.helpers'
 import { navigateInspector } from './inspector.helpers'
 import { createMask, maskDetailTab } from './mask-panel.helpers'
 import { captureWindow } from './window-capture.helpers'
-import { openPreviewOptions } from './preview-options.helpers'
 
 import { foregroundTest } from './foreground'
 
@@ -276,15 +275,13 @@ test('neutral Before renders while a real committed edge-coverage reply is pendi
       .poll(() => gate.evaluate((control) => control.held()), { timeout: 60000 })
       .toBe(true)
     await expect(page.getByTestId('mask-edge-pending')).toBeVisible()
-    await openPreviewOptions(page)
     await activateButton(page.getByRole('button', { name: 'Before', exact: true }))
     await expect(canvas).toHaveAttribute('data-comparison', 'before')
     await expect.poll(center).toEqual(baseline)
     await expect(page.getByTestId('preview-gpu-error')).toHaveCount(0)
     expect(await gate.evaluate((control) => control.error())).toBe('')
     await gate.evaluate((control) => control.release())
-    await openPreviewOptions(page)
-    await activateButton(page.getByRole('button', { name: 'Before', exact: true }))
+    await activateButton(page.getByRole('button', { name: 'After', exact: true }))
     await expect(canvas).toHaveAttribute('data-comparison', 'after')
     await expect.poll(center).not.toEqual(baseline)
     expect((await history()).revision).toBe(4)

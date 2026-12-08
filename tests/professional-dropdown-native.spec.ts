@@ -337,23 +337,27 @@ for (const scenario of scenarios)
         const history = () => page.evaluate((id) => window.irodori.getEditHistory(id), id)
         const initialHistory = await history()
         if (scenario.id === 'mouse-choice') {
-          const zoom = page.getByRole('combobox', { name: 'Preview zoom', exact: true })
-          await input.focus(zoom)
-          const initialZoom = await zoom.inputValue()
-          await popupClick(zoom, 'native zoom picker open')
-          await expect.poll(() => zoom.evaluate((select) => select.matches(':open'))).toBe(true)
-          const whileOpen = await refreshCount()
-          const started = performance.now()
-          while (performance.now() - started < retentionMs) {
-            expect(await zoom.evaluate((select) => select.matches(':open'))).toBe(true)
-            expect(await refreshCount()).toBe(whileOpen)
-            await page.waitForTimeout(50)
+          for (const name of ['Preview zoom', 'Preview display mode']) {
+            const picker = page.getByRole('combobox', { name, exact: true })
+            await input.focus(picker)
+            const initial = await picker.inputValue()
+            await popupClick(picker, `native ${name} picker open`)
+            await expect.poll(() => picker.evaluate((select) => select.matches(':open'))).toBe(true)
+            const whileOpen = await refreshCount()
+            const started = performance.now()
+            while (performance.now() - started < retentionMs) {
+              expect(await picker.evaluate((select) => select.matches(':open'))).toBe(true)
+              expect(await refreshCount()).toBe(whileOpen)
+              await page.waitForTimeout(50)
+            }
+            await popupKey('Escape')
+            await expect
+              .poll(() => picker.evaluate((select) => select.matches(':open')))
+              .toBe(false)
+            await expect(picker).toHaveValue(initial)
+            await expect.poll(refreshCount).toBeGreaterThan(whileOpen)
+            expect(await history()).toEqual(initialHistory)
           }
-          await popupKey('Escape')
-          await expect.poll(() => zoom.evaluate((select) => select.matches(':open'))).toBe(false)
-          await expect(zoom).toHaveValue(initialZoom)
-          await expect.poll(refreshCount).toBeGreaterThan(whileOpen)
-          expect(await history()).toEqual(initialHistory)
         }
         await navigateInspector(page, 'Crop', (button) => input.activate(button))
         const cropSection = page.getByRole('button', { name: 'Crop', exact: true })
