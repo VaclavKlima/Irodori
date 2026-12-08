@@ -6,6 +6,11 @@ Add/Subtract/Intersect/replace menus. The same application API and
 `irodori_create_object_selection` MCP command accept `selection: "sky"` or
 `"background"` without points or boxes. Guided Select object remains available.
 
+**Select Sky model: noncommercial use only (CC BY-NC 4.0).** The chooser,
+refinement controls and editing API disclose this before inference. See the
+[credits and modifications](../../assets/app/object-selection/automatic/NOTICE).
+The restriction does not apply to Select Background or manual masking.
+
 ## Editable proposals
 
 Generation uses the confirmed canonical source before creative local edits. Sky

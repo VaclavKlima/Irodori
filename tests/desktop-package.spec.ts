@@ -28,6 +28,8 @@ import { foregroundTest, requiresForeground } from './foreground'
 import { importPhotos } from './import.helpers'
 import { completedTask } from './professional-editing-acceptance.helpers'
 import { captureWindow } from './window-capture.helpers'
+import { navigateInspector } from './inspector.helpers'
+import { skyModelNotice } from '../src/shared/sky-model-license'
 
 const executable =
   process.env.IRODORI_PACKAGED_EXECUTABLE ??
@@ -406,6 +408,18 @@ test(
         w.setContentSize(1100, 700)
       })
       await captureWindow(app, page, info.outputPath('packaged-minimum.png'))
+      await navigateInspector(page, 'Masks')
+      await page.getByRole('button', { name: 'Create mask', exact: true }).click()
+      const chooser = page.getByRole('menu', { name: 'Create mask', exact: true })
+      const sky = chooser.getByRole('menuitem', { name: 'Select Sky', exact: true })
+      await expect(sky).toBeEnabled()
+      await expect(sky).toHaveAccessibleDescription(skyModelNotice)
+      await expect(sky.getByText(skyModelNotice, { exact: true })).toBeInViewport({ ratio: 1 })
+      await expect(
+        chooser.getByRole('menuitem', { name: 'Select Background', exact: true }),
+      ).not.toHaveAccessibleDescription(/noncommercial/i)
+      await captureWindow(app, page, info.outputPath('packaged-select-sky-terms.png'))
+      await page.keyboard.press('Escape')
       // Start the packaged PTY worker with a local stand-in, never a user's CLI or account.
       const fixture = await agentCliFixture(
         profile,
@@ -566,9 +580,12 @@ test(
       })
       try {
         await client.connect(transport)
-        expect((await client.listTools()).tools.map((tool) => tool.name)).toContain(
-          'irodori_get_edits',
-        )
+        const { tools } = await client.listTools()
+        expect(tools.map((tool) => tool.name)).toContain('irodori_get_edits')
+        expect(
+          tools.find((tool) => tool.name === 'irodori_create_object_selection')?.inputSchema
+            .properties?.selection,
+        ).toMatchObject({ description: skyModelNotice })
         const edits = await client.callTool({
           name: 'irodori_get_edits',
           arguments: { photoId: photo.id },

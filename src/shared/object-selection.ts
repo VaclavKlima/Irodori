@@ -1,4 +1,5 @@
 import { maskCanonicalPoint, type MaskGeometry } from './mask-geometry'
+import { skyModelNotice } from './sky-model-license'
 import {
   validateMaskId,
   validateMaskName,
@@ -18,6 +19,7 @@ export const objectSelectionCapabilities = {
   automaticMatting: false,
   automaticSelections: ['sky', 'background'],
   automaticModels: { sky: 'mask2former-swin-tiny-ade20k-fp32', background: 'birefnet-lite-fp32' },
+  automaticModelNotices: { sky: skyModelNotice },
 } as const
 
 export type AutomaticSelectionKind = 'sky' | 'background'

@@ -17,8 +17,11 @@ Normal local packaging still uses `npm run package:desktop`.
 4. On a private display or an explicitly approved foreground session, set
    `IRODORI_PACKAGED_EXECUTABLE` to that candidate's `irodori` and run
    `npm run verify -- --target desktop-package --foreground`. Test the target artifact, not a dev window.
-5. Run `python3 scripts/release/check-linux-download.py /path/to/Irodori-linux-x64`.
-   It checks workstation paths, link destinations, helper hashes, model parts and the known model restriction. **Do not upload a blocked candidate.** Deleting chunks is not a supported product configuration.
+5. On the re-extracted app, run `python3 scripts/release/check-linux-download.py /path/to/Irodori-linux-x64 --edition noncommercial-sky`.
+   It checks workstation paths, link destinations, file modes, helper hashes, model parts, exact attribution/license and the recipient-facing notice. Without that edition flag the **general-use** check must reject the same app.
+6. Stage the source companion with `python3 scripts/release/stage-linux-sources.py artifacts/linux-distribution-inputs /path/to/new-companion-directory`.
+   Publish the tested app archive, companion, byte-identical locked `ffmpeg-2b68d2ba.tar.gz` and checksums together.
+   Use the [recipient's instructions](LINUX-SOURCES.md) on newly downloaded files. Keep verified upstream inputs available for the lifetime of the download. Never upload the entire private build tree or cache.
 
 ## Matching source audit
 
@@ -42,8 +45,7 @@ clearance or authorization to mirror upstream test photographs.
 
 The currently qualified **Select Sky** graph contains pretrained weights listed as **CC BY-NC 4.0**
 by [Meta](https://github.com/facebookresearch/Mask2Former/blob/9b0651c6c1d5b3af2e6da0589b719c514ec0d69a/MODEL_ZOO.md#license).
-A general-use download needs a compatible grant, an approved and tested alternative, or an explicitly
-approved build that omits that feature and reports its unavailability. Do not silently drop it, treat a
-conversion label as permission, or retag `v0.3.0`. After the product and source/notice gates are met,
-test the re-extracted archive, publish its checksum and corresponding sources, and verify the actual
-public download before linking it as an installer.
+The approved personal-project distribution keeps Select Sky with an explicit
+**noncommercial use only** notice in the app, README, archive and release notes.
+This is not commercial clearance. Another model or edition needs its own review;
+do not remove model chunks, bypass a failing hash, or move an existing tag.

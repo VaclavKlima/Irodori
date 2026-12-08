@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 — First Bazzite/Linux x86-64 download
+
+- Run the unsigned portable Linux app without compiling. The release includes checksums, third-party notices and corresponding source directions.
+- Both the native Sony RAW helper and WASM decoder use LibRaw 0.22.3.
+- Select Sky remains available. Its bundled Meta model is for **noncommercial use only (CC BY-NC 4.0)**; menus and Console tools disclose this before use. Irodori's own code remains Apache-2.0.
+
 ## 0.3.0 — Folder-based photo storage
 
 - Open photos and folders in place, or import verified copies from an SD card into a chosen folder.

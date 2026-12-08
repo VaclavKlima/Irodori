@@ -1,5 +1,6 @@
 import { ArrowDownToLine, Brush, Circle, Palette, Sun, ScanSearch } from 'lucide-react'
 import { maskCapabilities } from '../../../shared/masks'
+import { skyModelNotice } from '../../../shared/sky-model-license'
 import type { CommandMenuAction } from './ui/CommandMenu'
 import type { ObjectSelectionController } from '../hooks/useObjectSelection'
 
@@ -87,6 +88,7 @@ export function maskCreationActions(context: CreationContext): CommandMenuAction
         id,
         label,
         icon,
+        description: id === 'sky' ? skyModelNotice : undefined,
         disabledReason:
           reason ?? (available ? undefined : 'Wait for a supported photograph to be ready.'),
       },

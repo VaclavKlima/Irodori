@@ -3,6 +3,7 @@ import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
 import { navigateInspector } from './inspector.helpers'
 import { createMask, maskDetailTab } from './mask-panel.helpers'
+import { skyModelNotice } from '../src/shared/sky-model-license'
 
 test('Select Sky starts without guides, requires visible acceptance, and retains independent corrections through refinement and restart', async ({
   irodori,
@@ -27,6 +28,7 @@ test('Select Sky starts without guides, requires visible acceptance, and retains
   const photoId = (await page.evaluate(() => window.irodori.listPhotos())).photos[0].id
   const history = () => page.evaluate((id) => window.irodori.getEditHistory(id), photoId)
   await createMask(page, 'Select Sky')
+  await expect(page.getByRole('region', { name: 'Sky selection' })).toContainText(skyModelNotice)
   const use = page.getByRole('button', { name: 'Use mask', exact: true })
   await expect(use).toBeEnabled({ timeout: 60000 })
   await expect(page.getByTestId('object-selection-overlay')).toHaveCount(0)
@@ -266,6 +268,12 @@ test('Select Background shares explicit root and compound acceptance, retained c
     const methods = page.getByRole('menu', { name: 'New coverage part', exact: true })
     for (const selection of ['Select Sky', 'Select Background'])
       await expect(methods.getByRole('menuitem', { name: selection, exact: true })).toBeEnabled()
+    await expect(
+      methods.getByRole('menuitem', { name: 'Select Sky', exact: true }),
+    ).toHaveAccessibleDescription(skyModelNotice)
+    await expect(
+      methods.getByRole('menuitem', { name: 'Select Background', exact: true }),
+    ).not.toHaveAccessibleDescription(/noncommercial/i)
     if (operator !== 'Subtract') {
       await page.keyboard.press('Escape')
       continue

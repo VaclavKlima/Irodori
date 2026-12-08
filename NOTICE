@@ -21,7 +21,8 @@ native/raw-source, also supplied in sources/libraw in the desktop package.
 Select Sky uses adapted Meta Mask2Former Swin-T ADE20K pretrained weights.
 Meta's model zoo specifies CC BY-NC 4.0 for its models. The MIT code and ONNX
 conversion notices do not grant commercial rights to those weights. See
-assets/app/object-selection/automatic/NOTICE and the accompanying CC license.
+assets/app/object-selection/automatic/NOTICE and the accompanying CC license
+(out/main/object-selection-model/automatic/ in the packaged application).
 
 The native math source includes LLVM libc under Apache-2.0 WITH LLVM-exception
 and retained Electron, Chromium, V8, and Sun Microsystems provenance notices;

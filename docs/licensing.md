@@ -150,10 +150,11 @@ The downstream ONNX export calls itself MIT, but does not confer broader
 rights to the underlying Mask2Former weights. See the [actual attribution
 and changes](../assets/app/object-selection/automatic/NOTICE) and [full
 license](../assets/app/object-selection/automatic/LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt).
-This affects the weights, not the license of Irodori's original code. Do not
-publish them as part of a general-use desktop download without a compatible
-grant. Omitting or replacing the feature is a product decision, not a
-packaging workaround.
+The first Linux download includes this model for **noncommercial use only**.
+The app discloses this before invoking Select Sky, and the download and
+release notes carry the same restriction. It applies to the weights, not to
+Irodori's original code, Select Background or manual editing. The same
+package must not be advertised as cleared for unrestricted commercial use.
 
 ## Requirements before distributing an application binary
 

@@ -4,6 +4,7 @@ Passing these checks does not replace checking the final archive, companion
 sources, upstream terms and a clean launch. Nothing is installed or published.
 """
 
+import argparse
 import hashlib
 import json
 import os
@@ -11,7 +12,7 @@ from pathlib import Path
 import sys
 
 
-def audit(package):
+def audit(package, edition):
     root = package.resolve(strict=True)
     app = root / "resources/app"
     if not (root / "irodori").is_file() or not (app / "package.json").is_file():
@@ -74,10 +75,27 @@ def audit(package):
         manifest = json.loads((directory / "build-manifest.json").read_bytes())
         if any(key in manifest for key in ("root", "steps", "hostSourceSnapshot", "staged")):
             failures.append(f"Local build log staged as a public receipt: {helper}")
-    # Never infer commercial clearance from an ONNX conversion's metadata or
-    # turn a missing model into a silent feature change. Update this check only
-    # alongside an approved and tested release model policy.
+    # This decision belongs to this exact pair of graphs, their provenance,
+    # credits and modification notices. A different manifest needs review,
+    # not a more permissive default or a different command-line spelling.
     models = app / "out/main/object-selection-model/automatic"
+    model_failures = []
+    for file, digest in {
+        "manifest.json": "fa985ad31afa94197a01afd488ddbcc52e980497754676ea8c014998391c5ad8",
+        "NOTICE": "16c644f4da8497c9e5fd567e6212ad85b54cba68d4a067173a8c1c08a420d4ee",
+        "LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt":
+            "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0",
+    }.items():
+        path = models / file
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            model_failures.append(f"Missing or unreviewed automatic model metadata or terms: {file}")
+    notice = root / "READ-ME-FIRST.md"
+    text = notice.read_bytes() if notice.is_file() else b""
+    if (text != Path(__file__).with_name("LINUX-README.md").read_bytes() or
+            b"Select Sky model: noncommercial use only (CC BY-NC 4.0)." not in text):
+        failures.append("The user-facing Select Sky notice and source directions are missing or changed.")
+    if model_failures:
+        return failures + model_failures
     components = json.loads((models / "manifest.json").read_bytes())["components"]
     for component in components:
         for part in component["parts"]:
@@ -88,22 +106,17 @@ def audit(package):
             with (models / file).open("rb") as f:
                 if hashlib.file_digest(f, "sha256").hexdigest() != part["sha256"]:
                     failures.append(f"Model part does not match manifest: {file}")
-    if any(
-        component.get("sha256") == "2035d1c38fff88ee792d32002b269fe29f5c561009e9256200bdd9e3fbfb515f" or
-        component.get("officialCheckpoint", {}).get("sha256") ==
-        "97bb47771b1f679d0d8b2de75f2d48ce8ad53a60ab56d489c792d48ccb044500"
-        for component in components
-    ):
+    if edition != "noncommercial-sky":
         failures.append("Select Sky contains Meta's CC BY-NC 4.0 weights; not cleared for a general-use download.")
-    elif not any(component.get("name") == "sky" and component.get("parts") for component in components):
-        failures.append("The current application advertises Select Sky but has no corresponding model.")
     return failures
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Usage: python3 scripts/release/check-linux-download.py UNPACKED_LINUX_PACKAGE")
-    failures = audit(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path)
+    parser.add_argument("--edition", choices=["general-use", "noncommercial-sky"], default="general-use")
+    args = parser.parse_args()
+    failures = audit(args.package, args.edition)
     if failures:
         sys.exit("\n".join(f"BLOCKED: {reason}" for reason in failures))
-    print("Local package preflight passed. No upload performed.")
+    print(f"Local package preflight passed for {args.edition}. No upload performed.")

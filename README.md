@@ -6,11 +6,34 @@ A local desktop photo editor with an integrated agent console. The current miles
 
 ## Install Irodori
 
-[Irodori v0.3.0](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.0) is a **source release**, not a ready-to-run app. There is no public desktop installer for this version. The separate `camera-runtime` download is not the photo editor. [Track desktop downloads](https://github.com/VaclavKlima/Irodori/issues/175) if you prefer not to compile.
+### Linux download (tested on Bazzite x86-64)
+
+From the [v0.3.1 release](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.1), download **`Irodori-0.3.1-linux-x64.tar.zst`** and **`SHA256SUMS`** into the same folder. This is the unsigned portable editor, not an installer. You don't need npm, Rust or the separate `camera-runtime` download.
+
+Open a terminal in the download folder and run:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+Continue only if it prints `Irodori-0.3.1-linux-x64.tar.zst: OK`. Extract into a **new** directory so an existing installation is not overwritten:
+
+```sh
+mkdir -p "$HOME/.local/opt"
+mkdir "$HOME/.local/opt/irodori-0.3.1" &&
+  tar --zstd -xf Irodori-0.3.1-linux-x64.tar.zst -C "$HOME/.local/opt/irodori-0.3.1" --strip-components=1 &&
+  "$HOME/.local/opt/irodori-0.3.1/irodori"
+```
+
+On later launches, run `~/.local/opt/irodori-0.3.1/irodori`. Keep the whole directory together. First launch does not import photos: choose **Open Folder** when you're ready.
+
+**Select Sky model: noncommercial use only (CC BY-NC 4.0).** Do not use the bundled Meta model for commercial work without separate permission. This is a restriction on the sky weights, not a change to Irodori's Apache-2.0 code license, Select Background or the manual tools. See the [credits and graph modifications](assets/app/object-selection/automatic/NOTICE) and [full weights license](assets/app/object-selection/automatic/LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt). The same terms apply to the model in v0.3.0; its MIT-only model notice was incomplete.
+
+### Build from source
 
 To build a local app on **Linux x86-64** (tested on Bazzite) or **Apple Silicon macOS**:
 
-1. Download [Source code (.tar.gz)](https://github.com/VaclavKlima/Irodori/archive/refs/tags/v0.3.0.tar.gz), extract it somewhere you can keep, and open a terminal in `Irodori-0.3.0`. The archive contains the app's build inputs but omits test photographs; use a Git clone if you need the full photographic test suite.
+1. Download [Source code (.tar.gz)](https://github.com/VaclavKlima/Irodori/archive/refs/tags/v0.3.1.tar.gz), extract it somewhere you can keep, and open a terminal in `Irodori-0.3.1`. The archive contains the app's build inputs but omits project test photographs; use a Git clone if you need the full photographic test suite. [v0.3.0](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.0) remains available as a source-only release.
 2. Install Node.js 24 LTS (or newer), npm, Rust with Cargo, Python 3, a C/C++ toolchain and an archiver. On Linux you also need GNU Make, CMake, NASM, `patch`, `curl` and `tar`. Then install the locked dependencies and Electron:
 
    ```sh
@@ -18,15 +41,13 @@ To build a local app on **Linux x86-64** (tested on Bazzite) or **Apple Silicon 
    npm run setup:electron
    ```
 
-3. Build the native helpers for your platform. Follow the [v0.3.0 instructions](https://github.com/VaclavKlima/Irodori/blob/v0.3.0/README.md#native-prerequisites) for that release, or the [instructions below](#native-prerequisites) for this checkout. This step is required even if `npm ci` succeeded.
+3. Build the native helpers for your platform using the [native prerequisites](#native-prerequisites) for that checkout. This step is required even if `npm ci` succeeded.
 4. Package and open the app:
 
    - **Linux:** Run `npm run package:desktop -- --install-launcher`, then choose **Irodori** from Applications. You can also run `./dist/Irodori-linux-x64/irodori`. Keep the whole `dist/Irodori-linux-x64` directory in place: the menu entry points there. For an optional GNOME desktop shortcut, copy `io.github.vaclavklima.Irodori.desktop` from `~/.local/share/applications/` (or `$XDG_DATA_HOME/applications/`) to your Desktop folder, mark the copy executable, and choose **Allow Launching** if prompted. This needs desktop icons enabled; the Applications entry does not.
    - **macOS:** Run `npm run package:desktop`, then copy `dist/Irodori-darwin-arm64/Irodori.app` to your Applications folder in Finder. This is an unsigned local build, not a signed or notarized download.
 
-There is no Windows installer or supported Windows packaging command yet. On first launch, choose **Open Folder** to edit photos where they are; installing the application does not import or move originals.
-
-**Select Sky:** Meta's pretrained weights have [separate noncommercial terms](https://github.com/facebookresearch/Mask2Former/blob/9b0651c6c1d5b3af2e6da0589b719c514ec0d69a/MODEL_ZOO.md#license). This also applies to the weights in the v0.3.0 source archive; its MIT-only model notice is incomplete. See the [license and attribution](assets/app/object-selection/automatic/NOTICE).
+The v0.3.1 download is Linux x86-64 only. There is no macOS or Windows binary in this release, or supported Windows packaging command. Apple Silicon package verification is [tracked separately](https://github.com/VaclavKlima/Irodori/issues/178).
 
 ## Editing features
 

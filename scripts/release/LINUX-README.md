@@ -1,0 +1,23 @@
+# Irodori for Linux x86-64
+
+This is the unsigned portable photo editor, tested on Bazzite. Extract the whole
+directory, keep it somewhere you own, then run `./irodori` from that directory.
+No root access, Node.js installation or build is needed. Choose **Open Folder**
+to work on your own photos. Do not copy just the executable.
+
+**Select Sky model: noncommercial use only (CC BY-NC 4.0).** Meta and the
+Mask2Former authors trained the Swin-T ADE20K weights. ShaderError converted
+them to ONNX; Irodori adapted the graph for native WebGPU. The [credits and
+modifications](resources/app/out/main/object-selection-model/automatic/NOTICE)
+and [full license](resources/app/out/main/object-selection-model/automatic/LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt)
+are included offline. [Meta's model zoo](https://github.com/facebookresearch/Mask2Former/blob/9b0651c6c1d5b3af2e6da0589b719c514ec0d69a/MODEL_ZOO.md#license)
+lists the weights separately from the MIT project code. Do not use this model
+for commercial work without separate permission. This restriction does not
+relicense Irodori's own code or apply to Select Background or manual masks.
+
+Irodori's original code is [Apache-2.0](resources/app/LICENSE).
+See the [project notice](resources/app/NOTICE), [runtime notices](resources/app/licenses/desktop-runtime/README.md)
+and [source and library replacement instructions](resources/app/sources/linux/LINUX-SOURCES.md).
+The matching LibRaw source and build recipes are included under `resources/app/sources/libraw`.
+The companion source download on the same release is for rebuilding libraries;
+it is not needed to run the editor.

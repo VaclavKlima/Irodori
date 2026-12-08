@@ -1,5 +1,22 @@
 # Sources for the Linux desktop runtime
 
+On the [v0.3.1 release page](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.1),
+the Linux app, `Irodori-0.3.1-linux-x64-sources.tar.zst`, `ffmpeg-2b68d2ba.tar.gz`
+and `SHA256SUMS` are separate downloads. No source download is required to run the app.
+
+The source companion includes `libraries/` (libvips and its copyleft library
+sources), the exact sharp-libvips recipe and build patches in `archives/`, and
+Electron's matching `DEPS`, FFmpeg patch series and build instructions in `electron/`.
+These library trees contain original source files, not unrelated upstream test
+photographs. To obtain the **complete pristine inputs**, including linked codec sources
+and every locked Rust crate, extract the companion and run `python3 linux-sources.py .`
+inside it with Python 3.11+ and curl. This fills `archives/` and `crates/` using
+the public URLs and checksums from the lock. You can also copy the separately
+published FFmpeg tarball into `archives/` first. The same verified tarball is
+hosted alongside the application because upstream's Gitiles archive compression
+can change even for identical source. Check with `python3 linux-sources.py . --offline`.
+Report an unavailable source on [the distribution issue](https://github.com/VaclavKlima/Irodori/issues/175).
+
 The project license does not replace any component's terms. The application
 keeps its libraries unpacked. In `resources/app`:
 
