@@ -407,6 +407,7 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi {
   listPhotoFolders(): Promise<FolderLocation[]>
   refreshPhotoFolders(availabilityOnly?: boolean): Promise<FolderLocation[] | null>
   locatePhotoFolder(folderId: string): Promise<boolean>
+  setFolderWatching(folderId: string, watching: boolean): Promise<void>
   chooseImportDestination(sessionId: string): Promise<boolean>
   chooseSource(kind: 'files' | 'folder', recursive: boolean): Promise<string | null>
   listImportDevices(): Promise<import('./import-devices').ImportDevice[]>
@@ -448,6 +449,7 @@ export interface FolderLocation {
   name: string
   path: string
   availability: 'online' | 'offline' | 'read-only'
+  watching: boolean
 }
 
 export interface Photo extends PhotoMetadata {
@@ -656,6 +658,7 @@ export interface LibraryEvent {
   sessionId?: string
   libraryChanged?: boolean
   tasksChanged?: boolean
+  folderDiscoveryMessage?: string
   firstImportedId?: string
   deletedIds?: string[]
   replacementId?: string

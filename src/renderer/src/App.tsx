@@ -66,7 +66,7 @@ import {
 } from '../../shared/presets'
 import { Console } from './components/Console'
 import { OpenPhotoActions } from './components/OpenPhotoActions'
-import { usePhotoFolders } from './hooks/usePhotoFolders'
+import { usePhotoFolders, type PhotoOpenMode } from './hooks/usePhotoFolders'
 import { ImportDialog } from './components/ImportDialog'
 import { TaskCenter } from './components/TaskCenter'
 import {
@@ -245,8 +245,8 @@ export function App() {
       setError(String(error))
     }
   }
-  const openSources = async (kind: 'folder' | 'files', recursive = false) => {
-    const opened = await folders.open(kind, recursive)
+  const openSources = async (mode: PhotoOpenMode) => {
+    const opened = await folders.open(mode)
     if (opened) await changeFolder(opened.folderId)
   }
   const flushEdits = edits.flush
@@ -1841,6 +1841,8 @@ export function App() {
           locating={folders.locating}
           onLocate={folders.locate}
           onRefreshFolders={() => void folders.refresh()}
+          onSetWatching={folders.setWatching}
+          savingWatch={folders.savingWatch}
           active={workspace === 'library'}
           covered={photoBrowserCovered}
           initialState={recoveredState}

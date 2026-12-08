@@ -334,6 +334,10 @@ export class CatalogMutations {
         })
       case 'folder.register':
         return this.transaction(() => new FolderSources(this.db).putFolder(command.payload))
+      case 'folder.watch': {
+        const { id, identity, excluded } = command.payload
+        return this.transaction(() => new FolderSources(this.db).setWatch(id, identity, excluded))
+      }
       case 'folder.locate':
         return this.transaction(() => {
           const { folder, previousDirectory, rows } = command.payload

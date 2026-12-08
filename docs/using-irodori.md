@@ -6,6 +6,12 @@ Use **Open Folder** to work where the files already live. Its menu also offers *
 
 In **Library**, search by filename, camera, lens or capture date. Double-click a photo or press **Enter** to open it in **Editor**. The **Photos** panel lets you move through the folder without leaving the editor.
 
+### Watch for new photos
+
+For a folder that keeps receiving photos, such as game screenshots, choose **Open and Watch Folder…** from the **Open Folder** menu. If the folder is already open, select it in **Library** and enable **Watch for new photos**. Irodori checks it in the background when enabled, after launch, and about every two minutes while running. New images appear in place without copying files, opening Import, or switching the photo you’re editing. Each batch gets one status-bar message and, when Irodori is in the background, a silent desktop notification if your system allows it.
+
+Watching applies to that folder only, not its subfolders, and is off by default on each device. Uncheck the option to stop. Photos removed from the Library stay removed until you explicitly reopen them. Offline folders and files still being written are checked again later; nothing runs after you quit.
+
 ## Two ways to edit, one history
 
 ```mermaid

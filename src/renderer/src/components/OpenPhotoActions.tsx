@@ -1,5 +1,6 @@
-import { ChevronDown, FolderOpen, Images } from 'lucide-react'
+import { ChevronDown, FolderOpen, FolderSync, Images } from 'lucide-react'
 import { useCallback, useRef, useState } from 'react'
+import type { PhotoOpenMode } from '../hooks/usePhotoFolders'
 import { CommandMenu } from './ui/CommandMenu'
 import styles from '../App.module.css'
 
@@ -8,7 +9,7 @@ export function OpenPhotoActions({
   onOpen,
 }: {
   busy: boolean
-  onOpen: (kind: 'folder' | 'files', recursive?: boolean) => void
+  onOpen: (mode: PhotoOpenMode) => void
 }) {
   const toggle = useRef<HTMLButtonElement>(null)
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null)
@@ -43,7 +44,7 @@ export function OpenPhotoActions({
         <ChevronDown size={12} />
       </button>
       {position && (
-        <CommandMenu<'files' | 'recursive'>
+        <CommandMenu<PhotoOpenMode>
           id="open-photo-menu"
           label="Open photographs"
           {...position}
@@ -53,12 +54,13 @@ export function OpenPhotoActions({
               actions: [
                 { id: 'files', label: 'Open Files…', icon: Images },
                 { id: 'recursive', label: 'Open Folder with Subfolders…', icon: FolderOpen },
+                { id: 'watch', label: 'Open and Watch Folder…', icon: FolderSync },
               ],
             },
           ]}
           onAction={(action) => {
             close()
-            onOpen(action === 'files' ? 'files' : 'folder', action === 'recursive')
+            onOpen(action)
           }}
           onClose={close}
         />

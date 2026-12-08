@@ -34,6 +34,65 @@ async function expectCenteredIcon(button: Locator) {
   expect(offset).toBeLessThanOrEqual(2)
 }
 
+test('watches a screenshot folder silently, keeps the active selection and discovers missed files on launch', async ({
+  irodori,
+}, info) => {
+  const { app, page } = irodori
+  const folder = info.outputPath('Game Screenshots')
+  const png = 'assets/tests/images/raster/wikimedia/pelargonium/masks/pot.png'
+  await mkdir(folder)
+  await copyFile('tests/fixtures/photos/alpine-lake.jpg', join(folder, 'original.jpg'))
+  await setEditorContentSize(app, page, 1100, 700)
+  await pick(app, [folder])
+  await activateButton(page.getByRole('button', { name: 'More open options' }))
+  await activateButton(page.getByRole('menuitem', { name: 'Open and Watch Folder…' }))
+  const original = page.getByRole('button', { name: 'Select original.jpg' })
+  await activateButton(original)
+  await activateButton(page.getByRole('button', { name: 'Library', exact: true }))
+  const watch = page.getByRole('checkbox', { name: 'Watch for new photos' })
+  await expect(watch).toBeChecked()
+  await watch.press('Space')
+  await expect(watch).not.toBeChecked()
+  await copyFile(png, join(folder, 'first.png'))
+  await copyFile(png, join(folder, 'second.png'))
+  await watch.press('Space')
+  await expect(watch).toBeChecked()
+  await expect(page.getByTestId('task-progress')).toContainText(
+    'Added 2 photos from Game Screenshots',
+  )
+  await expect(page.getByTestId('browse-selection-count')).toContainText('3 matching · 1 selected')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await activateButton(page.getByRole('button', { name: 'Editor', exact: true }))
+  await expect(original).toHaveAttribute('aria-current', 'true')
+  await expect(original).toHaveAttribute('aria-selected', 'true')
+  await page.evaluate(async () => {
+    const removed = (await window.irodori.listPhotos()).photos.find(
+      (photo) => photo.filename === 'first.png',
+    )!
+    await window.irodori.deletePhotos([removed.id])
+  })
+  await expect
+    .poll(() => page.evaluate(async () => (await window.irodori.listPhotos()).total))
+    .toBe(2)
+  await copyFile(png, join(folder, 'missed.png'))
+  const restarted = (await irodori.restart()).page
+  await expect
+    .poll(() =>
+      restarted.evaluate(async () =>
+        (await window.irodori.listPhotos()).photos.map((p) => p.filename).sort(),
+      ),
+    )
+    .toEqual(['missed.png', 'original.jpg', 'second.png'])
+  await expect(restarted.getByTestId('task-progress')).toContainText(
+    'Added 1 photo from Game Screenshots',
+  )
+  await expect(restarted.getByRole('button', { name: 'Select original.jpg' })).toHaveAttribute(
+    'aria-current',
+    'true',
+  )
+  expect(await readFile(join(folder, 'first.png'))).toEqual(await readFile(png))
+})
+
 test('opens in place, scopes both workspaces, reconnects a folder and removes only its membership', async ({
   irodori,
 }, info) => {

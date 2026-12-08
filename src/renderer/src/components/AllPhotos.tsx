@@ -82,6 +82,8 @@ export function AllPhotos({
   locating,
   onLocate,
   onRefreshFolders,
+  savingWatch,
+  onSetWatching,
   onImport,
   onError,
   initialState,
@@ -105,6 +107,8 @@ export function AllPhotos({
   locating: string | null
   onLocate: (id: string) => void
   onRefreshFolders: () => void
+  savingWatch: boolean
+  onSetWatching: (id: string, watching: boolean) => void
   onImport: () => void
   onError: (message: string) => void
 }) {
@@ -618,6 +622,7 @@ export function AllPhotos({
   const allCollapsed =
     !!presentation.summary?.sections.length &&
     presentation.summary.sections.every((section) => collapsed.has(section.key))
+  const selectedFolder = folders.find((folder) => folder.id === folderId)
   const focusedVisible =
     focusedIndex !== null &&
     rows.some(
@@ -694,6 +699,25 @@ export function AllPhotos({
         <button data-focus-key="refresh-folders" disabled={!!locating} onClick={onRefreshFolders}>
           Refresh folders
         </button>
+        {selectedFolder && (
+          <label
+            className={styles.grouping}
+            title="Check this folder on launch and every two minutes while Irodori is running"
+          >
+            <input
+              type="checkbox"
+              data-focus-key="watch-folder"
+              checked={selectedFolder.watching}
+              disabled={
+                savingWatch ||
+                !!locating ||
+                (!selectedFolder.watching && selectedFolder.availability === 'offline')
+              }
+              onChange={(event) => onSetWatching(selectedFolder.id, event.target.checked)}
+            />
+            Watch for new photos
+          </label>
+        )}
         {query.folderId &&
           (locating === query.folderId ||
             folders.some(

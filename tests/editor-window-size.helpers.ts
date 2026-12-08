@@ -6,6 +6,7 @@ export async function setEditorContentSize(
   page: Page,
   width: number,
   height: number,
+  pinMinimum = false,
 ) {
   const native = await app.browserWindow(page)
   // Wait for the compositor's restore before resizing: Mutter can acknowledge
@@ -17,6 +18,18 @@ export async function setEditorContentSize(
       window.unmaximize()
     })
   })
+  if (pinMinimum) {
+    // The full-size workspace cases can exceed the physical work area. Use restored
+    // frame extents, not a transient maximized size, when pinning their content minimum.
+    await native.evaluate(
+      (window, [width, height]) => {
+        const [, outer] = window.getSize()
+        const [, content] = window.getContentSize()
+        window.setMinimumSize(width, height + outer - content)
+      },
+      [width, height],
+    )
+  }
   await expect
     .poll(async () => {
       const size = await native.evaluate(

@@ -11,15 +11,162 @@ import {
   readdir,
   rename,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { setup, scan, commit } from './library.helpers'
 import { PORTABLE_SETTINGS_FILE } from '../src/main/portable-folder'
 import { hashFile, identity } from '../src/main/export/files'
+import { PreviewEngine } from '../src/main/preview-engine'
+import { gate } from './camera-import.helpers'
 
 const image = resolve('tests/fixtures/photos/alpine-lake.jpg')
 const differentImage = resolve('tests/fixtures/photos/mountain-ridge.jpg')
+
+test('discovers only new originals directly in opted-in folders, including an initially empty folder', async () => {
+  const t = await setup()
+  try {
+    const watch = join(t.root, 'Screenshots'),
+      other = join(t.root, 'Other')
+    await mkdir(join(watch, 'nested'), { recursive: true })
+    await mkdir(other)
+    await t.service.openPaths([watch, other])
+    const location = t.service.listFolders().find((f) => f.path === watch)!
+    expect(location.watching).toBe(false)
+    const original = join(watch, 'new.JPG')
+    await copyFile(image, original)
+    await copyFile(image, join(watch, '.hidden.jpg'))
+    await copyFile(image, join(watch, 'nested', 'nested.jpg'))
+    await copyFile(image, join(other, 'other.jpg'))
+    await symlink(join(other, 'other.jpg'), join(watch, 'link.jpg'))
+    await writeFile(join(watch, 'pending.png'), '')
+    await writeFile(join(watch, 'game.log'), 'not a photograph')
+    await t.service.folderDiscovery.check()
+    expect(t.service.list().total).toBe(0)
+    await expect(t.service.setFolderWatching(other, true)).rejects.toThrow('Unknown photo folder')
+    await t.service.setFolderWatching(location.id, true)
+    await Promise.all([t.service.folderDiscovery.check(), t.service.folderDiscovery.check()])
+    const [photo] = t.service.list().photos
+    expect(t.service.list().total).toBe(1)
+    expect(photo).toMatchObject({
+      filename: 'new.JPG',
+      folderId: location.id,
+      sourceSha256: await hashFile(original),
+    })
+    expect(await readdir(join(t.service.root, 'originals'))).toEqual([])
+    const added = () => t.service.listTasks().filter((task) => task.title.startsWith('Added '))
+    expect(added().map((task) => task.title)).toEqual(['Added 1 photo from Screenshots'])
+
+    await t.service.updateEdits(photo.id, { exposureEv: 1 }, 0)
+    const deletion = t.service.deletePhotos([photo.id])
+    await expect
+      .poll(() => t.service.listTasks().find((task) => task.id === deletion)?.status)
+      .toBe('completed')
+    await t.service.folderDiscovery.check()
+    expect(t.service.list().total).toBe(0)
+    expect(added()).toHaveLength(1)
+    expect(await hashFile(original)).toBe(await hashFile(image))
+    await t.service.openPaths([original])
+    expect((await t.service.getEdits(t.service.list().photos[0].id)).settings.exposureEv).toBe(1)
+
+    // Use the real periodic owner on a shorter clock; no renderer focus/refresh or explicit
+    // scan after the game writes this file.
+    t.service.folderDiscovery.start(100)
+    await t.service.folderDiscovery.check()
+    await copyFile(differentImage, join(watch, 'next.jpg'))
+    await expect.poll(() => added().length).toBe(2)
+    await t.service.setFolderWatching(location.id, false)
+    await copyFile(image, join(watch, 'after-disable.jpg'))
+    await t.service.folderDiscovery.check()
+    expect(t.service.list().total).toBe(2)
+  } finally {
+    await t.close()
+  }
+})
+
+test('retries a file changed during preview, rejects another drive at the same path and catches up on reconnect', async () => {
+  const engine = new PreviewEngine()
+  const preparing = gate(),
+    finish = gate()
+  const t = await setup({
+    async process(path, output, signal) {
+      preparing.release()
+      await finish.promise
+      return engine.process(path, output, signal)
+    },
+    close: () => engine.close(),
+  })
+  try {
+    const watch = join(t.root, 'Drive'),
+      offline = watch + '-offline'
+    await mkdir(watch)
+    await t.service.openPaths([watch])
+    const [{ id }] = t.service.listFolders()
+    await t.service.setFolderWatching(id, true)
+    const path = join(watch, 'game.jpg')
+    await copyFile(image, path)
+    const scan = t.service.folderDiscovery.check()
+    await preparing.promise
+    await copyFile(differentImage, path)
+    finish.release()
+    await scan
+    expect(t.service.list().total).toBe(0)
+    expect(t.service.listTasks().some((task) => task.title.startsWith('Added '))).toBe(false)
+    await rename(watch, offline)
+    await t.service.folderDiscovery.check()
+    await mkdir(watch)
+    await copyFile(image, join(watch, 'unrelated.jpg'))
+    await t.service.folderDiscovery.check()
+    expect(await readdir(watch)).toEqual(['unrelated.jpg'])
+    expect(t.service.list().total).toBe(0)
+    await rename(watch, watch + '-other')
+    await rename(offline, watch)
+    await t.service.folderDiscovery.check()
+    expect(t.service.list().photos).toMatchObject([
+      { filename: 'game.jpg', sourceSha256: await hashFile(differentImage) },
+    ])
+    expect(t.service.listTasks().filter((task) => task.title.startsWith('Added '))).toHaveLength(1)
+  } finally {
+    finish.release()
+    await t.close()
+  }
+})
+
+test('turning watching off or quitting aborts an in-flight decode without publishing a photo or notification', async () => {
+  let preparing = gate()
+  const t = await setup({
+    async process(_path, _output, signal) {
+      preparing.release()
+      return new Promise<never>((_resolve, reject) => {
+        signal.throwIfAborted()
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    },
+    async close() {},
+  })
+  try {
+    const watch = join(t.root, 'Screenshots')
+    await mkdir(watch)
+    await t.service.openPaths([watch])
+    const [{ id }] = t.service.listFolders()
+    await copyFile(image, join(watch, 'writing.jpg'))
+    for (const action of ['disable', 'quit']) {
+      preparing = gate()
+      await t.service.setFolderWatching(id, true)
+      const scan = t.service.folderDiscovery.check()
+      await preparing.promise
+      if (action === 'disable') await t.service.setFolderWatching(id, false)
+      else t.service.stopAdmission()
+      await scan
+      expect(t.service.list().total).toBe(0)
+      expect(t.service.listTasks().some((task) => task.title.startsWith('Added '))).toBe(false)
+      expect(await readdir(join(t.service.root, 'staging'))).toEqual([])
+    }
+  } finally {
+    await t.close()
+  }
+})
 
 test('opens same-name original files independently and a fresh profile restores portable history after remount', async () => {
   const a = await setup(),
