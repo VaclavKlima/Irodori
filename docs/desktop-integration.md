@@ -70,8 +70,11 @@ use a different library, or change exported pixels.
 
 Fully quit before switching back to the normal HDR-capable launcher: both
 commands share one profile and a second invocation focuses its existing window.
-The [v0.3.1 download workaround](../README.md#linux-download-tested-on-bazzite-x86-64)
-uses the Chromium switches directly; that release predates the named option.
+The [v0.3.1 download](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.1)
+predates the named option. For that older executable, use
+`./irodori --force-color-profile=srgb --disable-features=WaylandWpColorManagerV1`
+instead. v0.3.2 recognizes that exact pair as the same display policy: existing
+shortcuts do not need new arguments when pointed at the updated executable.
 
 ## Focused acceptance
 

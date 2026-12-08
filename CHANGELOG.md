@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 — Wayland SDR compatibility
 
-- On Linux/Wayland, `--sdr-compatibility` and the launcher's **Open in SDR compatibility mode** action offer an opt-in workaround for washed-out windows. Normal launches retain HDR and wide-gamut preview.
+- On Linux/Wayland, start with `--sdr-compatibility` if the whole window looks washed out on an SDR monitor. The generated desktop entry also offers **Open in SDR compatibility mode**. Both keep GPU acceleration, use the normal library, and leave JPEG export unchanged.
+- Fully quit and launch normally to return to HDR and wide-gamut preview. No monitor settings or saved preview preferences are changed by the launch option.
+- Shortcuts that already specify the two v0.3.1 workaround flags select the same compatibility mode after upgrading.
 
 ## 0.3.1 — First Bazzite/Linux x86-64 download
 

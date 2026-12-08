@@ -1,7 +1,7 @@
 # Sources for the Linux desktop runtime
 
-On the [v0.3.1 release page](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.1),
-the Linux app, `Irodori-0.3.1-linux-x64-sources.tar.zst`, `ffmpeg-2b68d2ba.tar.gz`
+On the [v0.3.2 release page](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.2),
+the Linux app, `Irodori-0.3.2-linux-x64-sources.tar.zst`, `ffmpeg-2b68d2ba.tar.gz`
 and `SHA256SUMS` are separate downloads. No source download is required to run the app.
 
 The source companion includes `libraries/` (libvips and its copyleft library
@@ -13,8 +13,9 @@ and every locked Rust crate, extract the companion and run `python3 linux-source
 inside it with Python 3.11+ and curl. This fills `archives/` and `crates/` using
 the public URLs and checksums from the lock. You can also copy the separately
 published FFmpeg tarball into `archives/` first. The same verified tarball is
-hosted alongside the application because upstream's Gitiles archive compression
-can change even for identical source. Check with `python3 linux-sources.py . --offline`.
+hosted alongside the application and at the v0.3.1 mirror recorded in the lock:
+upstream's Gitiles archive compression can change even for identical source.
+Check with `python3 linux-sources.py . --offline`.
 Report an unavailable source on [the distribution issue](https://github.com/VaclavKlima/Irodori/issues/175).
 
 The project license does not replace any component's terms. The application

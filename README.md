@@ -8,7 +8,7 @@ A local desktop photo editor with an integrated agent console. The current miles
 
 ### Linux download (tested on Bazzite x86-64)
 
-From the [v0.3.1 release](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.1), download **`Irodori-0.3.1-linux-x64.tar.zst`** and **`SHA256SUMS`** into the same folder. This is the unsigned portable editor, not an installer. You don't need npm, Rust or the separate `camera-runtime` download.
+From the [v0.3.2 release](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.2), download **`Irodori-0.3.2-linux-x64.tar.zst`** and **`SHA256SUMS`** into the same folder. This is the unsigned portable editor, not an installer. You don't need npm, Rust or the separate `camera-runtime` download.
 
 Open a terminal in the download folder and run:
 
@@ -16,24 +16,24 @@ Open a terminal in the download folder and run:
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-Continue only if it prints `Irodori-0.3.1-linux-x64.tar.zst: OK`. Extract into a **new** directory so an existing installation is not overwritten:
+Continue only if it prints `Irodori-0.3.2-linux-x64.tar.zst: OK`. Extract into a **new** directory so an existing installation is not overwritten:
 
 ```sh
 mkdir -p "$HOME/.local/opt"
-mkdir "$HOME/.local/opt/irodori-0.3.1" &&
-  tar --zstd -xf Irodori-0.3.1-linux-x64.tar.zst -C "$HOME/.local/opt/irodori-0.3.1" --strip-components=1 &&
-  "$HOME/.local/opt/irodori-0.3.1/irodori"
+mkdir "$HOME/.local/opt/irodori-0.3.2" &&
+  tar --zstd -xf Irodori-0.3.2-linux-x64.tar.zst -C "$HOME/.local/opt/irodori-0.3.2" --strip-components=1 &&
+  "$HOME/.local/opt/irodori-0.3.2/irodori"
 ```
 
-On later launches, run `~/.local/opt/irodori-0.3.1/irodori`. Keep the whole directory together. First launch does not import photos: choose **Open Folder** when you're ready.
+On later launches, run `~/.local/opt/irodori-0.3.2/irodori`. Keep the whole directory together. First launch does not import photos: choose **Open Folder** when you're ready.
 
-**Washed-out menus or icons on an SDR Wayland monitor?** Fully quit Irodori first. For the published **v0.3.1** download, launch with:
+**Washed-out menus or icons on an SDR Wayland monitor?** Fully quit Irodori, then launch with:
 
 ```sh
-"$HOME/.local/opt/irodori-0.3.1/irodori" --force-color-profile=srgb --disable-features=WaylandWpColorManagerV1
+"$HOME/.local/opt/irodori-0.3.2/irodori" --sdr-compatibility
 ```
 
-In **new builds from this checkout**, use `./irodori --sdr-compatibility` from the packaged directory instead, or choose **Open in SDR compatibility mode** from the generated Linux launcher's actions. This uses your usual library and GPU, not a separate profile. It changes how the whole window is displayed, not photo edits or JPEG export. Quit and launch normally for HDR preview. [Launcher details](docs/desktop-integration.md#wayland-sdr-compatibility)
+This uses your usual library and GPU. It changes how the whole window is displayed, not photo edits or JPEG export. Quit and launch normally for HDR preview. If you installed the launcher from v0.3.2 source, you can also right-click **Irodori** in Applications and choose **Open in SDR compatibility mode**. Extracting the portable download does not install or update a shortcut. [Launcher details and v0.3.1 workaround](docs/desktop-integration.md#wayland-sdr-compatibility)
 
 **Select Sky model: noncommercial use only (CC BY-NC 4.0).** Do not use the bundled Meta model for commercial work without separate permission. This is a restriction on the sky weights, not a change to Irodori's Apache-2.0 code license, Select Background or the manual tools. See the [credits and graph modifications](assets/app/object-selection/automatic/NOTICE) and [full weights license](assets/app/object-selection/automatic/LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt). The same terms apply to the model in v0.3.0; its MIT-only model notice was incomplete.
 
@@ -41,7 +41,7 @@ In **new builds from this checkout**, use `./irodori --sdr-compatibility` from t
 
 To build a local app on **Linux x86-64** (tested on Bazzite) or **Apple Silicon macOS**:
 
-1. Download [Source code (.tar.gz)](https://github.com/VaclavKlima/Irodori/archive/refs/tags/v0.3.1.tar.gz), extract it somewhere you can keep, and open a terminal in `Irodori-0.3.1`. The archive contains the app's build inputs but omits project test photographs; use a Git clone if you need the full photographic test suite. [v0.3.0](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.0) remains available as a source-only release.
+1. Download [Source code (.tar.gz)](https://github.com/VaclavKlima/Irodori/archive/refs/tags/v0.3.2.tar.gz), extract it somewhere you can keep, and open a terminal in `Irodori-0.3.2`. The archive contains the app's build inputs but omits project test photographs; use a Git clone if you need the full photographic test suite. [v0.3.0](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.0) remains available as a source-only release.
 2. Install Node.js 24 LTS (or newer), npm, Rust with Cargo, Python 3, a C/C++ toolchain and an archiver. On Linux you also need GNU Make, CMake, NASM, `patch`, `curl` and `tar`. Then install the locked dependencies and Electron:
 
    ```sh
@@ -55,7 +55,7 @@ To build a local app on **Linux x86-64** (tested on Bazzite) or **Apple Silicon 
    - **Linux:** Run `npm run package:desktop -- --install-launcher`, then choose **Irodori** from Applications. You can also run `./dist/Irodori-linux-x64/irodori`. Keep the whole `dist/Irodori-linux-x64` directory in place: the menu entry points there. For an optional GNOME desktop shortcut, copy `io.github.vaclavklima.Irodori.desktop` from `~/.local/share/applications/` (or `$XDG_DATA_HOME/applications/`) to your Desktop folder, mark the copy executable, and choose **Allow Launching** if prompted. This needs desktop icons enabled; the Applications entry does not.
    - **macOS:** Run `npm run package:desktop`, then copy `dist/Irodori-darwin-arm64/Irodori.app` to your Applications folder in Finder. This is an unsigned local build, not a signed or notarized download.
 
-The v0.3.1 download is Linux x86-64 only. There is no macOS or Windows binary in this release, or supported Windows packaging command. Apple Silicon package verification is [tracked separately](https://github.com/VaclavKlima/Irodori/issues/178).
+The v0.3.2 download is Linux x86-64 only. There is no macOS or Windows binary in this release, or supported Windows packaging command. Apple Silicon package verification is [tracked separately](https://github.com/VaclavKlima/Irodori/issues/178).
 
 ## Editing features
 

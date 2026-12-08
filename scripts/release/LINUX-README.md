@@ -1,4 +1,4 @@
-# Irodori for Linux x86-64
+# Irodori 0.3.2 for Linux x86-64
 
 This is the unsigned portable photo editor, tested on Bazzite. Extract the whole
 directory, keep it somewhere you own, then run `./irodori` from that directory.
