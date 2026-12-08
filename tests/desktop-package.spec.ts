@@ -100,6 +100,7 @@ test(
         root: app.getAppPath(),
         packaged: app.isPackaged,
         name: app.getName(),
+        version: app.getVersion(),
         electron: process.versions.electron,
         chromium: process.versions.chrome,
         v8: process.versions.v8,
@@ -145,6 +146,7 @@ test(
         ).version,
       ).toBe('1.31.1')
       const lock = JSON.parse(await readFile('package-lock.json', 'utf8'))
+      expect(runtime.version).toBe(lock.packages[''].version)
       const sourceRoot = join(runtime.root, 'sources/libraw')
       for (const source of [rawSources.libraw, rawSources.wrapper]) {
         expect(

@@ -34,5 +34,6 @@ export function launchPackagedTestElectron(options: {
   executablePath: string
   userDataDir: string
   artifacts: string
+  args?: string[]
   env?: NodeJS.ProcessEnv
 }): Promise<{ app: ElectronApplication; child: ChildProcess; evidenceFile: string }>

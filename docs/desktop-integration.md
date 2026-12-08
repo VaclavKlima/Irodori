@@ -48,7 +48,49 @@ The launcher uses absolute, quoted paths and the desktop ID
 Keep the packaged application at its generated path, or regenerate the launcher
 after moving it. Windows assets are supplied without claiming Windows runtime acceptance.
 
+### Wayland SDR compatibility
+
+If the **whole window**, including its toolbar and icon, looks washed out on an
+SDR display, quit the editor and run `./irodori --sdr-compatibility` from the
+packaged directory. In desktops that expose launcher actions (such as GNOME),
+right-click the installed Irodori application and choose **Open in SDR compatibility mode**.
+To make only a personal Desktop copy use this mode on double-click, append
+` --sdr-compatibility` after the quoted executable on its main `Exec=` line.
+Leave the Applications entry's default command unchanged.
+
+This Linux/Wayland option forces Chromium's sRGB color profile and disables
+`WaylandWpColorManagerV1` before the first window. Forcing sRGB alone did not
+correct the Bazzite user's display. The opt-in path retains the normal hardware
+WebGPU/Vulkan configuration; the switch is ignored outside Linux/Wayland.
+Editor and Output preview stay SDR/sRGB for this
+process, even if a monitor advertises HDR; the probe still reports actual
+capabilities. This is a startup option, not a theme change or monitor modeset.
+It does not rewrite the saved workspace preview preference,
+use a different library, or change exported pixels.
+
+Fully quit before switching back to the normal HDR-capable launcher: both
+commands share one profile and a second invocation focuses its existing window.
+The [v0.3.1 download](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.1)
+predates the named option. For that older executable, use
+`./irodori --force-color-profile=srgb --disable-features=WaylandWpColorManagerV1`
+instead. v0.3.2 recognizes that exact pair as the same display policy: existing
+shortcuts do not need new arguments when pointed at the updated executable.
+
 ## Focused acceptance
+
+For [#180](https://github.com/VaclavKlima/Irodori/issues/180), set
+`IRODORI_PACKAGED_EXECUTABLE` to the new Linux executable and run
+`npm run verify -- --target desktop-integration --target mutter-output-mode --target desktop-sdr-compatibility --foreground`
+on a hardware-accelerated Wayland display. The packaged test reopens the same
+isolated profile normally after a compatibility launch. Neither a virtual
+display nor an Electron capture is a physical luminance measurement.
+
+On Bazzite with Electron 44.12.1 and a private Mutter 51.1 SDR display, the
+normal package bound `wp_color_manager_v1` and tagged its top-level surface.
+The same package with `--sdr-compatibility` did neither. Both freedesktop entry
+points opened the same private profile with the Radeon hardware adapter and
+the saved HDR preference intact. Recheck the native surface when upgrading
+Electron: an SDR preview badge alone does not establish how the window is tagged.
 
 `desktop-integration` verifies original/derivative hashes, alpha and dimensions,
 platform container headers and desktop-entry path quoting. Real packaged startup

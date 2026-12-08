@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { DisplayState } from '../src/main/display-state'
+import { outputProofDisplayTarget } from '../src/shared/export-proof'
 import {
   MutterOutputModes,
   parseMutterOutputs,
@@ -119,12 +121,7 @@ test('Auto and requested HDR need a confirmed HDR signal and real headroom; SDR 
   const dir = test.info().outputPath('profile')
   await mkdir(dir)
   let native: 'unknown' | 'sdr' | 'hdr' = 'unknown'
-  const state = new DisplayState(
-    dir,
-    () => {},
-    undefined,
-    () => native,
-  )
+  const state = new DisplayState(dir, () => {}, { compositorMode: () => native })
   await state.open()
   const unconfirmed = state.report(report)
   expect(unconfirmed).toMatchObject({
@@ -162,5 +159,49 @@ test('Auto and requested HDR need a confirmed HDR signal and real headroom; SDR 
   expect(new DisplayState(dir, () => {}).report(report)).toMatchObject({
     mode: 'hdr',
     peak: 80 / 77,
+  })
+})
+
+test('SDR compatibility caps both previews without changing monitor evidence or the saved preference', async () => {
+  const dir = test.info().outputPath('compat-profile')
+  await mkdir(dir)
+  const file = join(dir, 'preview-preference.json')
+  const saved = JSON.stringify({ version: 1, preference: 'hdr' })
+  await writeFile(file, saved)
+  let native: 'hdr' | 'sdr' = 'sdr'
+  const options = { compositorMode: () => native }
+  const state = new DisplayState(dir, () => {}, { ...options, sdrCompatibility: true })
+  await state.open()
+  state.report(report)
+  native = 'hdr'
+  state.compositorChanged()
+  const display = state.get()
+  const expected = {
+    sdrCompatibility: true,
+    mode: 'sdr',
+    colorSpace: 'srgb',
+    peak: 1,
+    compositorMode: 'hdr',
+    headroom: 80 / 77,
+    capabilities: report,
+  }
+  expect(display).toMatchObject({
+    ...expected,
+    requested: 'hdr',
+    reason: expect.stringContaining('SDR compatibility'),
+  })
+  for (const preference of ['auto', 'hdr', 'sdr'] as const) {
+    expect(outputProofDisplayTarget(display, preference, 7)).toMatchObject({
+      ...expected,
+      requested: preference,
+    })
+  }
+  expect(await readFile(file, 'utf8')).toBe(saved)
+  const normal = new DisplayState(dir, () => {}, options)
+  await normal.open()
+  expect(normal.report(report)).toMatchObject({
+    requested: 'hdr',
+    mode: 'hdr',
+    colorSpace: 'display-p3',
   })
 })

@@ -1,4 +1,4 @@
-import type { CompositorOutputMode, DisplayCapabilities } from './hdr'
+import type { DisplayTarget } from './hdr'
 
 /** Shared preview preference and isolated diagnostic helpers; physical output is unverified. */
 export type PreviewPreference = 'auto' | 'hdr' | 'sdr'
@@ -17,23 +17,29 @@ export function linearHeadroom(stops: unknown): number | null {
   return Number.isFinite(ratio) ? ratio : null
 }
 
-/** The Editor and output proof can have different preferences, but use the same physical output. */
-export function hdrDisplaySupport(
-  caps: DisplayCapabilities | undefined,
-  compositor: CompositorOutputMode | undefined,
-) {
+/** Both preview preferences are bounded by the same launch mode and physical output. */
+export function hdrDisplaySupport({
+  capabilities: caps,
+  compositorMode,
+  sdrCompatibility,
+}: Pick<DisplayTarget, 'capabilities' | 'compositorMode' | 'sdrCompatibility'>) {
   const headroom = linearHeadroom(caps?.headroomStops)
+  if (sdrCompatibility)
+    return {
+      headroom,
+      unavailable: 'SDR compatibility mode is active. Quit and launch normally for HDR preview.',
+    }
   let unavailable: string | null = null
   if (!caps?.hardware) unavailable = 'A hardware WebGPU adapter is unavailable.'
   else if (!caps.extended) unavailable = 'Extended canvas is unsupported.'
   // An SDR output can report a positive ratio (for example 80/77). Preserve it for diagnostics.
-  else if (compositor === 'sdr')
+  else if (compositorMode === 'sdr')
     unavailable = 'GNOME is sending an SDR signal to the current monitor.'
-  else if (compositor === 'unknown')
+  else if (compositorMode === 'unknown')
     unavailable = 'The GNOME output mode for the current monitor could not be confirmed.'
   else if (headroom === null) unavailable = 'Display headroom is unavailable.'
   else if (headroom <= 1) unavailable = 'The current monitor reports no HDR headroom.'
-  return { headroom, unavailable }
+  return { headroom, unavailable: unavailable === null ? null : caps?.reason || unavailable }
 }
 
 export function diagnosticTarget(

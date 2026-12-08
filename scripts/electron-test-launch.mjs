@@ -49,9 +49,13 @@ export async function prepareTestElectron({
   return { profile, packageDirectory, evidenceFile, launchEnv, mode }
 }
 
-export async function launchTestElectron({ args = [], offline = true, ...options }) {
+function assertIsolatedArgs(args) {
   if (args.some((arg) => arg.startsWith('--user-data-dir')))
     throw new Error('The shared test launcher owns the isolated profile argument.')
+}
+
+export async function launchTestElectron({ args = [], offline = true, ...options }) {
+  assertIsolatedArgs(args)
   const { profile, packageDirectory, evidenceFile, launchEnv, mode } =
     await prepareTestElectron(options)
   const app = await electron.launch({
@@ -98,10 +102,12 @@ export async function launchPackagedTestElectron({
   executablePath,
   userDataDir,
   artifacts,
+  args = [],
   env = process.env,
 }) {
   if (testUiMode(env) !== 'foreground')
     throw new Error('Packaged startup requires explicit foreground testing.')
+  assertIsolatedArgs(args)
   const profile = await realpath(userDataDir),
     directory = resolve(artifacts)
   await mkdir(directory, { recursive: true })
@@ -117,7 +123,7 @@ export async function launchPackagedTestElectron({
     delete launchEnv[key]
   const app = await electron.launch({
     executablePath,
-    args: [`--user-data-dir=${profile}`],
+    args: [`--user-data-dir=${profile}`, ...args],
     env: launchEnv,
     chromiumSandbox: true,
     offline: true,

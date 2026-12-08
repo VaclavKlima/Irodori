@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { desktopEntry } from '../scripts/desktop-launcher.mjs'
+import { configureWaylandGraphics } from '../src/main/wayland-startup'
 import { DESKTOP_ID } from '../src/shared/desktop-identity'
 import { monitorMove, placementForStage } from './gnome-idle-placement.helpers'
 
@@ -100,16 +101,84 @@ test('desktop launchers quote paths, preserve field-code literals and reject mul
     '/var/home/User/My Photos $`%/irodori',
     '/var/home/User/icons/jizo.png',
   )
-  const command = launcher
+  const commands = launcher
     .split('\n')
-    .find((line) => line.startsWith('Exec='))!
-    .slice(5)
-  const desktopDecoded = command.replace(/\\\\/g, '\\')
-  expect(desktopDecoded).toBe('"/var/home/User/My Photos \\$\\`%%/irodori"')
+    .filter((line) => line.startsWith('Exec='))
+    .map((line) => line.slice(5).replace(/\\\\/g, '\\'))
+  const quoted = '"/var/home/User/My Photos \\$\\`%%/irodori"'
+  expect(commands).toEqual([quoted, `${quoted} --sdr-compatibility`])
+  expect(launcher).toContain('Actions=SDRCompatibility;')
+  expect(launcher).toContain(
+    '[Desktop Action SDRCompatibility]\nName=Open in SDR compatibility mode',
+  )
   expect(launcher).toContain(`StartupWMClass=${DESKTOP_ID}`)
   expect(launcher).toContain('Terminal=false')
   expect(() => desktopEntry('relative', '/icon.png')).toThrow('absolute')
   expect(() => desktopEntry('/app\nExec=bad', '/icon.png')).toThrow('control')
   expect(() => desktopEntry('/app\tbad', '/icon.png')).toThrow('control')
   expect(() => desktopEntry('/app=bad', '/icon.png')).toThrow('equal')
+})
+
+function configure(flags: Map<string, string>, platform: NodeJS.Platform, socket?: string) {
+  return configureWaylandGraphics(
+    {
+      hasSwitch: (name) => flags.has(name),
+      getSwitchValue: (name) => flags.get(name) ?? '',
+      appendSwitch: (name, value = '') => {
+        flags.set(name, value)
+      },
+    },
+    platform,
+    socket,
+  )
+}
+
+test('only an opted-in Wayland process changes color policy, retaining GPU and caller features', () => {
+  for (const [platform, socket, optIn] of [
+    ['linux', 'wayland-0', false],
+    ['linux', 'wayland-0', true],
+    ['linux', undefined, true],
+    ['darwin', 'wayland-0', true],
+    ['win32', undefined, true],
+  ] as const) {
+    const flags = new Map([
+      ['enable-features', 'Existing,Vulkan'],
+      ['disable-features', 'OtherDisabled'],
+      ['force-color-profile', 'display-p3-d65'],
+    ])
+    if (optIn) flags.set('sdr-compatibility', '')
+    const original = new Map(flags)
+    const wayland = platform === 'linux' && !!socket
+    expect(configure(flags, platform, socket)).toBe(wayland && optIn)
+    if (!wayland) {
+      expect(flags).toEqual(original)
+      continue
+    }
+    expect(flags.get('ozone-platform')).toBe('wayland')
+    expect(flags.has('enable-unsafe-webgpu')).toBe(true)
+    expect(flags.get('enable-features')).toBe('Existing,Vulkan,DefaultANGLEVulkan,VulkanFromANGLE')
+    expect(flags.get('force-color-profile')).toBe(optIn ? 'srgb' : 'display-p3-d65')
+    expect(flags.get('disable-features')).toBe(
+      optIn ? 'OtherDisabled,WaylandWpColorManagerV1' : 'OtherDisabled',
+    )
+    expect(flags.has('disable-gpu')).toBe(false)
+  }
+})
+
+test('the v0.3.1 shortcut selects the same Wayland display policy only with both legacy switches', () => {
+  for (const [profile, disabled, expected] of [
+    ['srgb', 'OtherDisabled,WaylandWpColorManagerV1', true],
+    ['srgb', 'OtherDisabled', false],
+    ['', 'OtherDisabled,WaylandWpColorManagerV1', false],
+    ['srgb', 'OtherDisabled,WaylandWpColorManagerV10', false],
+  ] as const) {
+    const flags = new Map([
+      ['force-color-profile', profile],
+      ['disable-features', disabled],
+    ])
+    expect(configure(flags, 'linux', 'wayland-0')).toBe(expected)
+    expect(flags.get('force-color-profile')).toBe(profile)
+    expect(flags.get('disable-features')).toBe(disabled)
+    expect(configure(flags, 'linux')).toBe(false)
+  }
 })

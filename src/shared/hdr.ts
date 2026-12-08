@@ -81,6 +81,8 @@ export type CompositorOutputMode = 'sdr' | 'hdr' | 'unknown'
 
 export interface DisplayTarget {
   capabilities?: DisplayCapabilities
+  /** Process-wide SDR/sRGB presentation limit; not a monitor property or a saved preference. */
+  sdrCompatibility?: boolean
   /** Native output mode when available from a separate compositor authority. Not a luminance measurement. */
   compositorMode?: CompositorOutputMode
   presentation?: import('./preview-diagnostics').PreviewPresentation

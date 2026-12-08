@@ -1,4 +1,5 @@
 import { expect, test } from './electron.fixture'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
 import { hdrJpegFixture } from './hdr-jpeg.helpers'
@@ -67,7 +68,9 @@ test('explicit decoded JPEG preview preserves source view and preferences, and u
 }, info) => {
   test.setTimeout(120000)
   const { app, page } = irodori
+  await setEditorContentSize(app, page, 1100, 700)
   await importPhotos(app, page, ['tests/fixtures/photos/alpine-lake.jpg'], true, 'keyboard')
+  await activateButton(page.getByTestId('console-toggle'))
   const photo = (await page.evaluate(() => window.irodori.listPhotos())).photos[0]
   await page.getByLabel('Preview zoom', { exact: true }).selectOption('2')
   // The viewport owns the view; renderer-route changes can replace its child canvas.
@@ -77,12 +80,6 @@ test('explicit decoded JPEG preview preserves source view and preferences, and u
     .evaluate((e) => [e.dataset.mode, e.dataset.scale, e.dataset.panX, e.dataset.panY])
   const history = await page.evaluate((id) => window.irodori.getEditHistory(id), photo.id)
   const prefs = await page.evaluate(() => window.irodori.getExportPreferences())
-  const native = await app.browserWindow(page)
-  await native.evaluate((w) => {
-    w.unmaximize()
-    w.setContentSize(1100, 700)
-  })
-  await activateButton(page.getByTestId('console-toggle'))
   const observer = await observeProofs(app)
   try {
     const dialog = await openOutputProof(page),
@@ -213,12 +210,7 @@ test('one decoded HDR proof follows compositor reports and releases an interrupt
   // above the generation of any live background probes; never change the desktop.
   let generation = workspace.generation + 1000
   async function report(mode: CompositorOutputMode, lost = false) {
-    const state = new DisplayState(
-      irodori.userDataDir,
-      () => {},
-      undefined,
-      () => mode,
-    )
+    const state = new DisplayState(irodori.userDataDir, () => {}, { compositorMode: () => mode })
     const target = state.report({
       monitor: { label: 'Test monitor', left: 0, top: 0, width: 1920, height: 1080, scale: 1 },
       headroomStops: Math.log2(80 / 77),
