@@ -42,6 +42,26 @@ export function monitorMove(outputs: readonly Output[], currentWidth: number, de
   return from === to ? null : to.left < from.left ? 'left' : 'right'
 }
 
+/** A modeset can relocate a maximized window after the stage has already started.
+ * Act on two consecutive native samples, at most once per stage. Never retry a refused move. */
+export function placementForStage(
+  wanted: number,
+  readOwner: () => Promise<number>,
+  move: () => Promise<void>,
+) {
+  let displaced: number | undefined
+  let attempted = false
+  return async () => {
+    const width = await readOwner()
+    if (width !== wanted && width === displaced) {
+      if (attempted) throw new Error('The compositor did not retain the requested placement.')
+      attempted = true
+      await move()
+    }
+    displaced = width === wanted ? undefined : width
+  }
+}
+
 /** Starts before the real package so an active/locked desktop never gets a test window. */
 export async function startIdlePlacement() {
   const child = spawn('/usr/bin/python3', [resolve('tests/gnome-idle-placement.py')], {

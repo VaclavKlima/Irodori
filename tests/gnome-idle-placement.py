@@ -149,7 +149,9 @@ def run():
         if command == "check":
             print("idle", flush=True)
             continue
-        require(command in arrows and moves < 5, "Invalid or excessive placement request.")
+        # Initial placement, SDR rehearsal in both directions, and at most one
+        # correction per physical stage (including a relocation during a modeset).
+        require(command in arrows and moves < 8, "Invalid or excessive placement request.")
         check_binding(command)
         print("armed", flush=True)
         # The parent must recheck native window identity, focus and placement now.

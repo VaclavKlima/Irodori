@@ -9,7 +9,7 @@ import {
 } from '../scripts/electron-test-launch.mjs'
 import { activateButton } from './button.helpers'
 import { foregroundTest, requiresForeground } from './foreground'
-import { startIdlePlacement } from './gnome-idle-placement.helpers'
+import { placementForStage, startIdlePlacement } from './gnome-idle-placement.helpers'
 
 async function observeFrame(page: Page, hdrMonitor: string) {
   return page.evaluate(async (hdrLabel) => {
@@ -169,17 +169,44 @@ test(
             (w, message) => w.setTitle(`Irodori display test: ${message}`),
             placement ? `Verifying ${mode.toUpperCase()} on ${label} automatically` : instruction,
           )
-          await placement?.place(label!)
+          const reconcile =
+            placement &&
+            placementForStage(widths[output], placement.ensureOwner, () => placement.place(label!))
           let accepted: Awaited<ReturnType<typeof observeFrame>> | undefined
-          await expect(async () => {
-            const nativeWindow = await win.evaluate((w) => ({
-              maximized: w.isMaximized(),
-              visible: w.isVisible() && !w.isMinimized(),
-              width: w.getContentSize()[0],
-            }))
-            expect(nativeWindow).toEqual({ maximized: true, visible: true, width: widths[output] })
-            const frame = await observeFrame(page, hdr!)
-            expect(frame).toMatchObject({
+          await expect
+            .poll(
+              async () => {
+                // Only observations are retried. A focus/idle/move refusal rejects the poll itself.
+                await reconcile?.()
+                const nativeWindow = await win.evaluate((w) => ({
+                  maximized: w.isMaximized(),
+                  visible: w.isVisible() && !w.isMinimized(),
+                  width: w.getContentSize()[0],
+                }))
+                const frame = await observeFrame(page, hdr!)
+                accepted = frame
+                return {
+                  ...frame,
+                  nativeWindow,
+                  advanced: frame.generation > generation,
+                  matchedGeneration:
+                    frame.presentation?.targetGeneration === frame.generation &&
+                    frame.canvasGeneration === String(frame.generation),
+                  validHeadroom:
+                    typeof frame.stops === 'number' &&
+                    frame.stops === frame.screenStops &&
+                    (mode === 'hdr' ? frame.stops > 0 : frame.stops >= 0) &&
+                    (!hdrSignal || (frame.hdrOutputStops ?? 0) > 0),
+                }
+              },
+              { timeout: 45_000, intervals: [250, 500] },
+            )
+            .toMatchObject({
+              nativeWindow: { maximized: true, visible: true, width: widths[output] },
+              advanced: true,
+              matchedGeneration: true,
+              validHeadroom: true,
+              source: source ?? expect.stringMatching(/.+/),
               screen: label,
               monitor: label,
               compositorMode: mode,
@@ -189,26 +216,14 @@ test(
               presentation: {
                 photoId: photo.id,
                 revision: edits.revision,
-                targetGeneration: frame.generation,
                 stage: 'presented',
                 backend: 'webgpu-hdr',
                 mode,
               },
-              canvasGeneration: String(frame.generation),
               settingsRevision: String(edits.revision),
               format: 'rgba16float',
               tone: mode === 'hdr' ? 'extended' : 'standard',
             })
-            expect(frame.generation).toBeGreaterThan(generation)
-            expect(frame.stops).toBe(frame.screenStops)
-            if (mode === 'hdr') expect(frame.stops).toBeGreaterThan(0)
-            // A genuine SDR signal may have a small positive luminance ratio.
-            else expect(frame.stops).toBeGreaterThanOrEqual(0)
-            if (hdrSignal) expect(frame.hdrOutputStops).toBeGreaterThan(0)
-            expect(frame.source).toBeTruthy()
-            if (source) expect(frame.source).toBe(source)
-            accepted = frame
-          }).toPass({ timeout: 45_000, intervals: [250, 500] })
           if (!accepted) throw new Error(`Missing presented frame: ${instruction}`)
           generation = accepted.generation
           source = accepted.source

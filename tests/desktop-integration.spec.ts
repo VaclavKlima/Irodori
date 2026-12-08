@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { desktopEntry } from '../scripts/desktop-launcher.mjs'
 import { DESKTOP_ID } from '../src/shared/desktop-identity'
-import { monitorMove } from './gnome-idle-placement.helpers'
+import { monitorMove, placementForStage } from './gnome-idle-placement.helpers'
 
 test('idle placement uses the maximized test window and two logical neighbors, never the pointer', () => {
   const left = { label: 'SDR', left: 0, top: 224, width: 1920, height: 1080, availableWidth: 1920 }
@@ -32,6 +32,36 @@ test('idle placement uses the maximized test window and two logical neighbors, n
     [left, { ...right, top: 1600 }],
   ])
     expect(() => monitorMove(outputs, 1920, 'HDR')).toThrow('adjacent')
+})
+
+test('a late modeset relocation gets one correction, never a repeated shortcut or a focus repair', async () => {
+  let width = 3440,
+    moves = 0,
+    owned = true
+  const check = placementForStage(
+    3440,
+    async () => {
+      if (!owned) throw new Error('Owner lost')
+      return width
+    },
+    async () => {
+      moves++
+      width = 3440
+    },
+  )
+  await check()
+  width = 1920
+  await check()
+  expect(moves).toBe(0)
+  await check()
+  await check()
+  expect(moves).toBe(1)
+  width = 1920
+  await check()
+  await expect(check()).rejects.toThrow('retain')
+  owned = false
+  await expect(check()).rejects.toThrow('Owner lost')
+  expect(moves).toBe(1)
 })
 
 test('Little Jizo originals and every platform derivative match their provenance and dimensions', async () => {
