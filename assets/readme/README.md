@@ -28,3 +28,7 @@ Photographs © Václav Klíma. The photographer approved these three images for 
 The JPEGs retain the camera preview’s sRGB appearance and full 1616 × 1080 framing. Each was losslessly repacked without camera metadata or an embedded thumbnail. The source images, previews, thumbnails and metadata were reviewed for private information before inclusion; only the documentation derivatives are distributed. The RAW originals remain with the photographer. These are not test fixtures or application resources.
 
 To rebuild both layouts from the three JPEGs and bundled Lato fonts, run `node assets/readme/field-notes/compose.mjs` from the repository root with the project’s npm dependencies installed. It writes only `gallery.webp` and `gallery-compact.webp` beside the samples. The wide layout is a three-photo strip; at 600 CSS pixels and below the dragon leads, with the other two photographs underneath. No camera files, network access or running editor are needed.
+
+## Inside the Edit
+
+The eight [feature spreads](inside-the-edit/README.md) pair Václav Klíma’s photographs with real Irodori controls. Their credits, capture notes and publication scope are separate from the Field Notes practice downloads.
