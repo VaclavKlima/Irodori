@@ -1,6 +1,6 @@
 # Inside the Edit
 
-**Photographs © Václav Klíma.** The photographer approved these eight finished spreads for a GitHub branch preview of Irodori’s README. The photographs are not Apache-2.0 assets, additional practice downloads or application demos. No general reuse license is granted.
+**Photographs © Václav Klíma.** The photographer approved these eight finished spreads for Irodori’s README and its accompanying artwork release. This permission covers the finished WebPs, not the camera originals. The photographs are not Apache-2.0 assets, additional practice downloads or application demos. No general reuse license is granted.
 
 ## What the pictures show
 
