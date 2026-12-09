@@ -62,6 +62,7 @@ import {
   type PresetWorkspace,
 } from '../../shared/presets'
 import { Console } from './components/Console'
+import { WorkspaceErrors } from './components/WorkspaceErrors'
 import { OpenPhotoActions } from './components/OpenPhotoActions'
 import { usePhotoFolders, type PhotoOpenMode } from './hooks/usePhotoFolders'
 import { ImportDialog } from './components/ImportDialog'
@@ -1440,6 +1441,22 @@ export function App() {
           </button>
         </div>
       </header>
+      <WorkspaceErrors
+        errors={[
+          { label: 'Workspace', message: error, dismiss: () => setError('') },
+          {
+            label: 'Photo edits',
+            message: workspace === 'editor' ? edits.error : '',
+            dismiss: edits.dismissError,
+          },
+          {
+            label: 'Region inspection',
+            message: workspace === 'editor' ? inspection.error : '',
+            dismiss: inspection.dismissError,
+          },
+        ]}
+        returnFocus={() => actionsButtonRef.current?.focus()}
+      />
 
       <div
         className={styles.editor}
@@ -1663,21 +1680,6 @@ export function App() {
               </div>
             </div>
 
-            {error && (
-              <p role="alert" className={styles.errorBanner}>
-                {error}
-              </p>
-            )}
-            {edits.error && (
-              <p role="alert" className={styles.errorBanner}>
-                {edits.error}
-              </p>
-            )}
-            {inspection.error && (
-              <p role="alert" className={styles.errorBanner}>
-                {inspection.error}
-              </p>
-            )}
             <PhotoPreview
               retouch={retouch}
               depth={
@@ -1794,14 +1796,6 @@ export function App() {
       </div>
 
       <div className={styles.browserWorkspace} hidden={workspace !== 'library'}>
-        {error && (
-          <div className={styles.errorBanner} role="alert">
-            {error}
-            <button onClick={() => setError('')} aria-label="Dismiss error">
-              ×
-            </button>
-          </div>
-        )}
         <AllPhotos
           folderId={library.folderId}
           onFolderChange={changeFolder}
