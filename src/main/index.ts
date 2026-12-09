@@ -13,8 +13,8 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { readFile, realpath } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { APP_NAME, APP_TITLE } from '../shared/app-identity'
@@ -40,6 +40,7 @@ import { AgentRequestGate } from './agent/request-gate'
 import type { EditorContextSnapshot } from '../shared/agent'
 import { queryImageResources } from './image-resource-query'
 import { ImportDevices } from './import-devices'
+import type { ResolveFolderConflict } from './folder-sources'
 import { PhotoLibrary } from './library'
 import {
   hdrMaskBackend,
@@ -92,6 +93,35 @@ async function pickPhotoPaths(options: Electron.OpenDialogOptions): Promise<stri
   } finally {
     picking = false
   }
+}
+function pickPreviousFolder() {
+  return pickPhotoPaths({ title: 'Locate photo folder', properties: ['openDirectory'] })
+}
+const confirmFolderConflict: ResolveFolderConflict = async ({ directory, foundSettingsId }) => {
+  if (!mainWindow || picking) throw new Error('A folder picker is already open or unavailable.')
+  picking = true
+  let response: number
+  try {
+    const explanation = foundSettingsId
+      ? 'This folder has its own saved edits. Open it separately and keep those edits.'
+      : 'The previous folder’s saved settings aren’t here. You can open the photos here now.'
+    const answer = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      message: `Open “${basename(directory) || directory}” as a new folder?`,
+      detail: `Irodori remembers a previous folder at ${directory}.\n\n${explanation} Edits from the previous folder won’t be applied.`,
+      buttons: ['Open as new folder', 'Locate previous folder…', 'Cancel'],
+      defaultId: 2,
+      cancelId: 2,
+      noLink: true,
+    })
+    response = answer.response
+  } finally {
+    picking = false
+  }
+  if (response === 0) return 'open-as-new'
+  if (response !== 1) return null
+  const [locate] = await pickPreviousFolder()
+  return locate ? { locate } : null
 }
 let quitPending = false
 let developmentSupervisor: ReturnType<typeof connectDevelopmentSupervisor>
@@ -1721,10 +1751,7 @@ app
       trusted(event)
       if (!library!.listFolders().some((folder) => folder.id === id))
         throw new Error('Unknown photo folder.')
-      const [directory] = await pickPhotoPaths({
-        title: 'Locate photo folder',
-        properties: ['openDirectory'],
-      })
+      const [directory] = await pickPreviousFolder()
       if (!directory) return false
       await library!.locateFolder(id, directory)
       return true
@@ -1745,12 +1772,11 @@ app
               },
         )
         if (!paths.length) return null
-        await library!.openPaths(paths, kind === 'folder' && recursive)
-        if (kind === 'folder' && recursive) return {}
-        const directories = new Set(paths.map((path) => (kind === 'folder' ? path : dirname(path))))
-        if (directories.size !== 1) return {}
-        const directory = await realpath([...directories][0])
-        return { folderId: library!.listFolders().find((folder) => folder.path === directory)?.id }
+        return library!.openPaths(
+          paths,
+          kind === 'folder' && recursive,
+          kind === 'folder' ? confirmFolderConflict : undefined,
+        )
       },
     )
     handleLibraryRequest('library:import-destination', async (event, id: string) => {
@@ -1760,8 +1786,7 @@ app
         properties: ['openDirectory', 'createDirectory'],
       })
       if (!directory) return false
-      await library!.setImportDestination(id, directory)
-      return true
+      return library!.setImportDestination(id, directory, confirmFolderConflict)
     })
     handleLibraryRequest('library:choose', async (event, kind: unknown, recursive: unknown) => {
       trusted(event)

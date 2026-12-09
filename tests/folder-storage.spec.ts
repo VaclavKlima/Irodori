@@ -10,6 +10,7 @@ import {
   readFile,
   readdir,
   rename,
+  rm,
   stat,
   symlink,
   writeFile,
@@ -269,6 +270,111 @@ test('imports independently edited copies, preserves card bytes, numbers conflic
     await t.service.openPaths([join(dest, copy.filename)])
     const added = t.service.list().photos.find((p) => p.filename === copy.filename)!
     expect((await t.service.getEdits(added.id)).settings.exposureEv).toBe(2)
+  } finally {
+    await t.close()
+  }
+})
+
+test('a replaced import destination keeps its own edits and the displaced folder can be located later', async () => {
+  const t = await setup(),
+    other = await setup()
+  try {
+    const raw = join(t.root, 'Raw'),
+      previous = join(t.root, 'previous'),
+      incoming = join(t.root, 'incoming')
+    for (const [directory, fixture] of [
+      [raw, image],
+      [incoming, differentImage],
+    ]) {
+      await mkdir(directory)
+      await copyFile(fixture, join(directory, 'same.jpg'))
+    }
+    await t.service.openPaths([raw])
+    const [original] = t.service.list().photos
+    await t.service.updateEdits(original.id, { exposureEv: 1 }, 0)
+    await other.service.openPaths([incoming])
+    await other.service.updateEdits(other.service.list().photos[0].id, { exposureEv: -1 }, 0)
+    await rename(raw, previous)
+    await rename(incoming, raw)
+    const session = await scan(t.service, [image])
+    const before = t.service.review(session).destination
+    const settings = join(raw, PORTABLE_SETTINGS_FILE)
+    const bytes = await readFile(settings)
+    expect(await t.service.setImportDestination(session, raw, async () => null)).toBe(false)
+    expect(t.service.review(session).destination).toEqual(before)
+    expect(await readFile(settings)).toEqual(bytes)
+    let prompts = 0
+    expect(
+      await t.service.setImportDestination(session, raw, async (conflict) => {
+        expect(conflict.directory).toBe(raw)
+        expect(conflict.foundSettingsId).not.toBeNull()
+        prompts++
+        return 'open-as-new'
+      }),
+    ).toBe(true)
+    await commit(t.service, session)
+    expect(t.service.review(session).imported).toBe(1)
+    expect(prompts).toBe(1)
+    await t.service.openPaths([raw])
+    const newPhoto = t.service
+      .list()
+      .photos.find((p) => p.filename === 'same.jpg' && p.id !== original.id)!
+    expect(newPhoto.folderId).not.toBe(original.folderId)
+    expect((await t.service.getEdits(newPhoto.id)).settings.exposureEv).toBe(-1)
+    expect(t.service.list().photos.find((p) => p.id === original.id)?.sourceStatus).toBe('offline')
+    await expect(t.service.updateEdits(original.id, { exposureEv: 2 }, 1)).rejects.toThrow(
+      /offline/i,
+    )
+    await t.service.locateFolder(original.folderId!, previous)
+    expect(t.service.list().photos.find((p) => p.id === original.id)?.sourceStatus).toBe('online')
+    expect((await t.service.getEdits(original.id)).settings.exposureEv).toBe(1)
+    expect(await hashFile(join(raw, 'same.jpg'))).toBe(await hashFile(differentImage))
+    expect(await hashFile(join(previous, 'same.jpg'))).toBe(await hashFile(image))
+  } finally {
+    await other.close()
+    await t.close()
+  }
+})
+
+test('never resets damaged settings or accepts a stale confirmation; Locate continues in the original folder', async () => {
+  const t = await setup()
+  try {
+    const raw = join(t.root, 'Raw'),
+      moved = join(t.root, 'moved'),
+      side = join(raw, PORTABLE_SETTINGS_FILE)
+    await mkdir(raw)
+    await copyFile(image, join(raw, 'photo.jpg'))
+    await t.service.openPaths([raw])
+    const [original] = t.service.list().photos
+    await rename(raw, moved)
+    await mkdir(raw)
+    await writeFile(side, 'unrecognized settings')
+    await expect(
+      t.service.openPaths([raw], false, async () => {
+        throw new Error('Damaged settings must not offer replacement.')
+      }),
+    ).rejects.toThrow('Cannot open folder settings')
+    expect(await readFile(side, 'utf8')).toBe('unrecognized settings')
+    await rm(side)
+    await expect(
+      t.service.openPaths([raw], false, async () => {
+        // The original settings reappear while the question is open.
+        await copyFile(join(moved, PORTABLE_SETTINGS_FILE), side)
+        return 'open-as-new'
+      }),
+    ).rejects.toThrow('changed while you were choosing')
+    expect(t.service.listFolders()).toHaveLength(1)
+    expect(await readFile(side)).toEqual(await readFile(join(moved, PORTABLE_SETTINGS_FILE)))
+    await rm(side)
+    await expect(t.service.openPaths([raw], false, async () => ({ locate: raw }))).rejects.toThrow(
+      'matching Irodori settings',
+    )
+    expect(await t.service.openPaths([raw], false, async () => ({ locate: moved }))).toEqual({
+      folderId: original.folderId,
+    })
+    expect(t.service.listFolders()).toMatchObject([{ id: original.folderId, path: moved }])
+    expect(t.service.list().photos).toMatchObject([{ id: original.id, sourceStatus: 'online' }])
+    expect(await readdir(raw)).toEqual([])
   } finally {
     await t.close()
   }

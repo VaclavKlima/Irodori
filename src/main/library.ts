@@ -39,14 +39,17 @@ import { cpus, totalmem } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
+  FolderRegistrationConflict,
   FolderSources,
   fileWitness,
   folderAccess,
   referencedPath,
   type RegisteredFolder,
+  type ResolveFolderConflict,
 } from './folder-sources'
 import {
   PORTABLE_SETTINGS_FILE,
+  PortableFolderMismatch,
   inspectPortableFolder,
   newPortablePhotoId,
   type PortableBinding,
@@ -978,10 +981,10 @@ export class PhotoLibrary {
       'SELECT generation,revision_token,read_only FROM portable_bindings WHERE local_id=?',
     )
     for (const folder of this.folderSources.folders()) {
-      if (!folder.portableId) continue
+      if (folder.displaced || !folder.portableId) continue
       let file: ReturnType<typeof inspectPortableFolder>
       try {
-        file = inspectPortableFolder(folder.directory, false, undefined, true)
+        file = inspectPortableFolder(folder.directory, false, undefined, true, folder.portableId)
       } catch {
         file = null
       }
@@ -1039,41 +1042,98 @@ export class PhotoLibrary {
     }
   }
 
-  private async ensureFolder(directory: string, reconnect = false): Promise<RegisteredFolder> {
+  private async ensureFolder(
+    directory: string,
+    reconnect = false,
+    replacement?: FolderRegistrationConflict,
+  ): Promise<RegisteredFolder> {
     const path = await realpath(directory)
-    if (!(await lstat(path)).isDirectory()) throw new Error('Choose a photo folder.')
+    const info = await lstat(path)
+    if (!info.isDirectory()) throw new Error('Choose a photo folder.')
     if (this.privateFolder(path))
       throw new Error('Choose a folder outside the application library.')
-    const registrations = this.folderSources.folders()
-    let existing = registrations.find((folder) => folder.directory === path)
+    let existing = this.folderSources.atDirectory(path)
+    const changed = 'The folder changed while you were choosing. Choose the folder again.'
+    if (
+      replacement &&
+      (replacement.directory !== path ||
+        replacement.previousId !== existing?.id ||
+        replacement.directoryIdentity !== directoryIdentity(info))
+    )
+      throw new Error(changed)
     const access = folderAccess(path)
     if (access === 'offline') throw new Error('The photo folder is unavailable.')
-    const contents = inspectPortableFolder(
-      path,
-      access === 'online' &&
-        (!existing?.portableId || existsSync(join(path, PORTABLE_SETTINGS_FILE))),
-      null,
-    )
+    let contents: ReturnType<typeof inspectPortableFolder>
+    try {
+      contents = inspectPortableFolder(
+        path,
+        access === 'online',
+        null,
+        access === 'online',
+        replacement ? replacement.foundSettingsId : existing?.portableId || undefined,
+      )
+    } catch (error) {
+      if (!(error instanceof PortableFolderMismatch) || !existing) throw error
+      if (replacement) throw new Error(changed, { cause: error })
+      throw new FolderRegistrationConflict(
+        path,
+        directoryIdentity(info),
+        existing.id,
+        error.foundId,
+      )
+    }
     if (reconnect && !existing && contents) {
-      const matches = registrations.filter((folder) => folder.portableId === contents.folderId)
-      if (matches.length === 1 && !existsSync(join(matches[0].directory, PORTABLE_SETTINGS_FILE))) {
+      const matches = this.folderSources.folders().filter((f) => f.portableId === contents.folderId)
+      if (
+        matches.length === 1 &&
+        (matches[0].displaced || !existsSync(join(matches[0].directory, PORTABLE_SETTINGS_FILE)))
+      ) {
         await this.locateFolder(matches[0].id, path)
-        existing = { ...matches[0], directory: path }
+        existing = this.folderSources.atDirectory(path)
       }
     }
-    if (existing?.portableId && contents?.folderId !== existing.portableId)
-      throw new Error(
-        'The folder settings do not match this registration. Locate the original folder.',
-      )
     const folder = {
-      id: existing?.id ?? newPortablePhotoId(),
+      id: existing && !replacement ? existing.id : newPortablePhotoId(),
       directory: path,
       portableId: contents?.folderId ?? '',
       readOnly: access === 'read-only' || !contents || contents.readOnly,
     }
-    if (!existing || folder.portableId !== existing.portableId)
-      await this.write({ operation: 'folder.register', payload: folder })
+    if (replacement || !existing || folder.portableId !== existing.portableId)
+      await this.write({
+        operation: 'folder.register',
+        payload: { ...folder, replaces: replacement?.previousId },
+      })
+    if (replacement) this.changed(undefined, true)
     return folder
+  }
+
+  private async pickedFolder(
+    directory: string,
+    reconnect: boolean,
+    confirm: ResolveFolderConflict | undefined,
+    validate: (path: string) => void,
+  ): Promise<RegisteredFolder | null> {
+    const path = await realpath(directory)
+    validate(path)
+    try {
+      return await this.ensureFolder(path, reconnect)
+    } catch (conflict) {
+      if (!(conflict instanceof FolderRegistrationConflict) || !confirm) throw conflict
+      const choice = await confirm(conflict)
+      if (!choice) return null
+      return this.scheduler.mutate(async () => {
+        if (choice === 'open-as-new') {
+          validate(path)
+          return this.ensureFolder(path, false, conflict)
+        }
+        const located = await realpath(choice.locate)
+        validate(located)
+        if (this.folderSources.atDirectory(path)?.id !== conflict.previousId)
+          throw new Error('The previous folder changed. Choose the folder again.')
+        await this.locateFolder(conflict.previousId, located)
+        return this.ensureFolder(located)
+      })
+    }
   }
   private privateFolder(path: string): boolean {
     return [this.root, join(dirname(this.root), 'library'), this.profileDirectory].some(
@@ -1151,9 +1211,9 @@ export class PhotoLibrary {
   listFolders(): FolderLocation[] {
     return this.folderSources.folders().map((f) => ({
       id: f.id,
-      name: basename(f.directory) || f.directory,
+      name: (basename(f.directory) || f.directory) + (f.displaced ? ' (previous folder)' : ''),
       path: f.directory,
-      availability: folderAccess(f.directory),
+      availability: f.displaced ? 'offline' : folderAccess(f.directory),
       watching: f.watchIdentity !== null,
     }))
   }
@@ -1169,7 +1229,7 @@ export class PhotoLibrary {
         let identity: string | null = null
         let excluded: string[] = []
         if (watching) {
-          if (folderAccess(folder.directory) === 'offline')
+          if (folder.displaced || folderAccess(folder.directory) === 'offline')
             throw new Error('Reconnect the folder before watching it.')
           identity = directoryIdentity(await lstat(folder.directory))
           const portable = inspectPortableFolder(folder.directory, false)
@@ -1208,6 +1268,7 @@ export class PhotoLibrary {
     if (!availabilityOnly) await recoverImportStaging(this.root, this.session?.id)
     let changed = false
     for (const folder of this.folderSources.folders()) {
+      if (folder.displaced) continue
       const availability = folderAccess(folder.directory)
       const dir = await lstat(folder.directory).catch(() => undefined)
       const signature = JSON.stringify([availability, dir?.dev, dir?.ino])
@@ -1245,6 +1306,7 @@ export class PhotoLibrary {
         }
         if (status === 'online' && photo.sourceStatus === 'read-only') {
           const writable = await this.ensureFolder(folder.directory)
+          if (writable.id !== folder.id) continue
           const portable = inspectPortableFolder(folder.directory, false, source.filename)
             ?.photos[0]
           if (portable && portable.sourceHash !== source.sourceHash) status = 'changed'
@@ -1265,7 +1327,7 @@ export class PhotoLibrary {
   }
   async locateFolder(id: string, directory: string): Promise<void> {
     return this.admission.run(async () => {
-      const folder = this.folderSources.folders().find((f) => f.id === id)
+      const folder = this.folderSources.folder(id)
       if (!folder) throw new Error('Unknown folder.')
       const path = await realpath(directory)
       if (this.privateFolder(path))
@@ -1273,7 +1335,7 @@ export class PhotoLibrary {
       const contents = inspectPortableFolder(path, false, null)
       if (!contents || contents.folderId !== folder.portableId)
         throw new Error('The selected folder does not contain the matching Irodori settings.')
-      const existing = this.folderSources.folders().find((f) => f.directory === path)
+      const existing = this.folderSources.atDirectory(path)
       if (existing && existing.id !== id) throw new Error('This folder is already open separately.')
       const target = { ...folder, directory: path, readOnly: contents.readOnly }
       const rows: import('./catalog/contracts').CatalogOperations['folder.locate']['input']['rows'] =
@@ -1310,29 +1372,44 @@ export class PhotoLibrary {
       }
       await this.write({
         operation: 'folder.locate',
-        payload: { folder: target, previousDirectory: folder.directory, rows },
+        payload: {
+          folder: target,
+          previousDirectory: folder.directory,
+          wasDisplaced: folder.displaced,
+          rows,
+        },
       })
       this.changed(undefined, true)
     })
   }
-  async setImportDestination(id: string, directory: string): Promise<void> {
+  async setImportDestination(
+    id: string,
+    directory: string,
+    confirm?: ResolveFolderConflict,
+  ): Promise<boolean> {
     const session = this.getSession(id)
-    if (!['review', 'scanning'].includes(session.phase) || session.accepting)
-      throw new Error('Import review is no longer selectable.')
-    const path = await realpath(directory)
-    if (session.device?.source.roots.some((root) => pathWithin(root.path, path)))
-      throw new Error('Choose an import destination outside the source device.')
-    const folder = await this.ensureFolder(path)
-    if (folder.readOnly) throw new Error('The import destination is read-only.')
-    if (
-      session !== this.session ||
-      session.accepting ||
-      !['review', 'scanning'].includes(session.phase)
-    )
-      throw new Error('Import review has changed.')
-    session.destination = folder
-    if (session.device) this.startVerification(session, true)
-    this.changed(session)
+    const validate = (path: string) => {
+      if (
+        session !== this.session ||
+        session.accepting ||
+        !['review', 'scanning'].includes(session.phase)
+      )
+        throw new Error('Import review is no longer selectable.')
+      if (session.device?.source.roots.some((root) => pathWithin(root.path, path)))
+        throw new Error('Choose an import destination outside the source device.')
+      if (folderAccess(path) === 'read-only')
+        throw new Error('The import destination is read-only.')
+    }
+    return this.admission.run(async () => {
+      const folder = await this.pickedFolder(directory, false, confirm, validate)
+      if (!folder) return false
+      validate(folder.directory)
+      if (folder.readOnly) throw new Error('The import destination is read-only.')
+      session.destination = folder
+      if (session.device) this.startVerification(session, true)
+      this.changed(session)
+      return true
+    })
   }
   private knownDestination(folderId: string, filename: string, hash: string) {
     return this.folderSources
@@ -1344,7 +1421,11 @@ export class PhotoLibrary {
       )
   }
 
-  async openPaths(paths: string[], recursive = false): Promise<void> {
+  async openPaths(
+    paths: string[],
+    recursive = false,
+    confirm?: ResolveFolderConflict,
+  ): Promise<{ folderId?: string } | null> {
     this.admission.assertTask()
     if (this.hasActiveTask(false))
       throw new Error('Finish or cancel the current library operation first.')
@@ -1364,6 +1445,7 @@ export class PhotoLibrary {
     }
     this.tasks.set(task.snapshot.id, task)
     this.changed()
+    const openedFolders = new Set<string>()
     task.work = this.admission
       .run(async () => {
         let opened = 0
@@ -1383,7 +1465,17 @@ export class PhotoLibrary {
             }
             if (!explicit && !recursive) return
             // An explicitly opened folder can be watched before its first screenshot arrives.
-            if (explicit) await this.ensureFolder(path, true)
+            if (explicit) {
+              const folder = await this.pickedFolder(path, true, confirm, () =>
+                signal.throwIfAborted(),
+              )
+              if (!folder) {
+                abort.abort()
+                throw signal.reason
+              }
+              path = folder.directory
+              openedFolders.add(folder.id)
+            }
             for (const entry of await readdir(path, { withFileTypes: true })) {
               if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue
               const child = join(path, entry.name)
@@ -1403,6 +1495,7 @@ export class PhotoLibrary {
           const directory = await realpath(dirname(path))
           const f = await this.ensureFolder(directory, true)
           await this.openFolderOriginal(f, join(directory, basename(path)), signal)
+          openedFolders.add(f.id)
           opened++
         }
         for (const path of paths) {
@@ -1437,7 +1530,9 @@ export class PhotoLibrary {
         task.snapshot.detail = undefined
         this.changed(undefined, true)
       })
-    return task.work
+    await task.work
+    if (signal.aborted) return null
+    return !recursive && openedFolders.size === 1 ? { folderId: [...openedFolders][0] } : {}
   }
 
   /** Manual open can restore membership. Discovery can only publish a still-new, stable original. */

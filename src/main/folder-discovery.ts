@@ -21,7 +21,7 @@ export async function resolveWatchedFolder(
   location: IndexedFolder,
 ): Promise<RegisteredFolder | undefined> {
   const { directory, portableId, watchIdentity } = location
-  if (!watchIdentity) return
+  if (!watchIdentity || location.displaced) return
   const access = folderAccess(directory)
   if (access === 'offline') return
   if (portableId) {
