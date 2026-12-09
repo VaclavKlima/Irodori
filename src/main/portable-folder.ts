@@ -40,6 +40,12 @@ export interface PortableBindRequest {
   source?: PortableBinding
   readOnly?: boolean
 }
+/** A missing or different identity is recoverable; an unreadable settings file is not. */
+export class PortableFolderMismatch extends Error {
+  constructor(readonly foundId: string | null) {
+    super('The folder settings do not match the previous folder.')
+  }
+}
 export function validatePortableIdentity(photoId: string, filename: string, sourceHash: string) {
   if (
     !hexId.test(photoId) ||
@@ -79,10 +85,12 @@ function initialize(db: DatabaseSync) {
     CREATE TABLE edits (id TEXT PRIMARY KEY REFERENCES photos(id), data TEXT NOT NULL);
     CREATE TABLE edit_checkpoints (id TEXT PRIMARY KEY, photo_id TEXT NOT NULL REFERENCES photos(id),
       name_key TEXT NOT NULL, created_at TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(photo_id,name_key));`)
-  db.prepare('INSERT INTO folder VALUES (?,?)').run(randomUUID(), SETTINGS_VERSION)
+  const id = randomUUID()
+  db.prepare('INSERT INTO folder VALUES (?,?)').run(id, SETTINGS_VERSION)
   new MaskContentStore(db).initialize()
   installRetouchSchema(db)
   db.exec('COMMIT')
+  return id
 }
 
 export interface PortableMigration {
@@ -235,6 +243,7 @@ export function migratePortableSettings(
 export function openPortableFolder(
   directory: string,
   write: boolean,
+  expectedId?: string | null,
 ): { db: DatabaseSync; folderId: string } {
   if (!isAbsolute(directory)) throw new Error('Invalid portable folder path.')
   const path = join(directory, PORTABLE_SETTINGS_FILE)
@@ -268,9 +277,13 @@ export function openPortableFolder(
     )
       throw new Error('Invalid or unsupported folder settings metadata.')
     const settingsVersion = Number(rows[0].settings_version)
+    if (settingsVersion > SETTINGS_VERSION)
+      throw new Error('These edits require a newer version of Irodori.')
+    // Test identity before migrating any saved edits, including while a user is deciding
+    // whether to open a different folder at this path.
+    if (expectedId !== undefined && rows[0].id !== expectedId)
+      throw new PortableFolderMismatch(rows[0].id)
     if (settingsVersion !== SETTINGS_VERSION) {
-      if (settingsVersion > SETTINGS_VERSION)
-        throw new Error('These edits require a newer version of Irodori.')
       if (!write) throw new Error('These folder settings need a writable migration.')
       migratePortableSettings(db, path, settingsVersion, SETTINGS_VERSION, [
         {
@@ -296,11 +309,13 @@ export function inspectPortableFolder(
   create: boolean,
   filename?: string | null,
   allowMigration = create,
+  expectedId?: string | null,
 ): { folderId: string; photos: PortablePhotoRecord[]; readOnly: boolean } | null {
   if (!isAbsolute(directory)) throw new Error('Invalid portable folder path.')
   const path = join(directory, PORTABLE_SETTINGS_FILE)
   try {
     if (!lstatSync(path, { throwIfNoEntry: false })) {
+      if (expectedId) throw new PortableFolderMismatch(null)
       if (!create || !permissions(directory)) return null
       let fd: number
       try {
@@ -309,13 +324,13 @@ export function inspectPortableFolder(
         const code = (error as NodeJS.ErrnoException).code
         if (code === 'EROFS' || code === 'EACCES') return null
         if (code === 'EEXIST')
-          return inspectPortableFolder(directory, false, filename, allowMigration)
+          return inspectPortableFolder(directory, false, filename, allowMigration, expectedId)
         throw error
       }
       closeSync(fd)
       const db = new DatabaseSync(path)
       try {
-        initialize(db)
+        expectedId = initialize(db)
       } catch (error) {
         db.close()
         unlinkSync(path)
@@ -325,7 +340,7 @@ export function inspectPortableFolder(
       syncDirectory(directory)
     }
     const readOnly = !permissions(directory) || !permissions(path)
-    const { db, folderId } = openPortableFolder(directory, allowMigration && !readOnly)
+    const { db, folderId } = openPortableFolder(directory, allowMigration && !readOnly, expectedId)
     try {
       const columns =
         'SELECT id AS photoId,filename,source_hash AS sourceHash,generation,revision_token AS revisionToken FROM photos'
@@ -350,6 +365,7 @@ export function inspectPortableFolder(
       db.close()
     }
   } catch (error) {
+    if (error instanceof PortableFolderMismatch) throw error
     throw new Error(
       'Cannot open folder settings: ' + (error instanceof Error ? error.message : String(error)),
       { cause: error },

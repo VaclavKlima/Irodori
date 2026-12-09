@@ -6,6 +6,7 @@ import {
   readFile,
   readdir,
   rename,
+  rm,
   stat,
   writeFile,
 } from 'node:fs/promises'
@@ -19,6 +20,31 @@ async function pick(app: ElectronApplication, paths: string[]) {
   await app.evaluate(({ dialog }, filePaths) => {
     dialog.showOpenDialog = async () => ({ canceled: filePaths.length === 0, filePaths })
   }, paths)
+}
+
+async function answerReopen(app: ElectronApplication, path: string, button: string | null) {
+  await app.evaluate(
+    ({ dialog }, { path, button }) => {
+      let answered = false
+      dialog.showMessageBox = async (
+        ...args: [Electron.MessageBoxOptions] | [Electron.BaseWindow, Electron.MessageBoxOptions]
+      ) => {
+        const options = args.length === 1 ? args[0] : args[1]
+        if (
+          !button ||
+          answered ||
+          !options.detail?.includes(path) ||
+          !options.message.includes('as a new folder?') ||
+          options.buttons?.join('|') !== 'Open as new folder|Locate previous folder…|Cancel' ||
+          options.cancelId !== options.buttons.indexOf('Cancel')
+        )
+          throw new Error('Unexpected folder confirmation.')
+        answered = true
+        return { response: options.buttons.indexOf(button), checkboxChecked: false }
+      }
+    },
+    { path, button },
+  )
 }
 
 async function expectCenteredIcon(button: Locator) {
@@ -199,13 +225,73 @@ test('opens in place, scopes both workspaces, reconnects a folder and removes on
   expect(await readFile(join(first, name))).toEqual(await readFile(a))
 })
 
-test('imports a card photo into a chosen folder while keeping the card file', async ({
+test('reopens a deleted and recreated folder once, without reusing the previous photo or edits', async ({
+  irodori,
+}, info) => {
+  const { app, page } = irodori
+  const raw = info.outputPath('Raw'),
+    file = join(raw, 'same.jpg')
+  await mkdir(raw)
+  await copyFile('tests/fixtures/photos/alpine-lake.jpg', file)
+  await pick(app, [raw])
+  const original = await page.evaluate(async () => {
+    await window.irodori.openPhotoSources('folder', false)
+    const [photo] = (await window.irodori.listPhotos()).photos
+    await window.irodori.updateEdits(photo.id, { exposureEv: 1 }, 0)
+    await window.irodori.setFolderWatching(photo.folderId!, true)
+    return photo
+  })
+  await rm(raw, { recursive: true })
+  await mkdir(raw)
+  await copyFile('tests/fixtures/photos/mountain-ridge.jpg', file)
+  await answerReopen(app, raw, 'Cancel')
+  expect(await page.evaluate(() => window.irodori.openPhotoSources('folder', false))).toBeNull()
+  expect(await readdir(raw)).toEqual(['same.jpg'])
+  expect(await page.evaluate(() => window.irodori.listPhotoFolders())).toHaveLength(1)
+
+  await answerReopen(app, raw, 'Open as new folder')
+  await activateButton(page.getByRole('button', { name: 'Library', exact: true }))
+  await activateButton(page.getByRole('button', { name: 'Open Folder', exact: true }))
+  const select = page.getByRole('combobox', { name: 'Photo folder' })
+  await expect(
+    select.getByRole('option', { name: 'Raw (previous folder) · Offline', exact: true }),
+  ).toHaveCount(1)
+  const folders = await page.evaluate(() => window.irodori.listPhotoFolders())
+  const current = folders.find((f) => f.name === 'Raw')!
+  expect(current).toMatchObject({ path: raw, availability: 'online', watching: false })
+  expect(current.id).not.toBe(original.folderId)
+  await expect(select).toHaveValue(current.id)
+  const restarted = await irodori.restart()
+  await pick(restarted.app, [raw])
+  await answerReopen(restarted.app, raw, null)
+  expect(
+    await restarted.page.evaluate(() => window.irodori.openPhotoSources('folder', false)),
+  ).toEqual({ folderId: current.id })
+  const photos = await restarted.page.evaluate(
+    async () => (await window.irodori.listPhotos()).photos,
+  )
+  expect(photos).toHaveLength(2)
+  expect(photos.find((p) => p.id === original.id)?.sourceStatus).toBe('offline')
+  const fresh = photos.find((p) => p.folderId === current.id)!
+  expect(fresh).toMatchObject({ filename: original.filename, sourceStatus: 'online' })
+  expect(fresh.sourceSha256).not.toBe(original.sourceSha256)
+  expect(
+    (await restarted.page.evaluate((id) => window.irodori.getEdits(id), fresh.id)).settings
+      .exposureEv,
+  ).toBe(0)
+})
+
+test('imports a card photo into a recreated destination while keeping the card file', async ({
   irodori,
 }, info) => {
   const { app, page } = irodori
   const card = info.outputPath('Card')
   const destination = info.outputPath('Shoot')
   await mkdir(card)
+  await mkdir(destination)
+  await pick(app, [destination])
+  await page.evaluate(() => window.irodori.openPhotoSources('folder', false))
+  await rm(destination, { recursive: true })
   await mkdir(destination)
   await setEditorContentSize(app, page, 1100, 700)
   const filename = 'DSC0001.jpg'
@@ -221,6 +307,7 @@ test('imports a card photo into a chosen folder while keeping the card file', as
   await expectCenteredIcon(chooseDestination)
   await expectCenteredIcon(commit)
   await pick(app, [destination])
+  await answerReopen(app, destination, 'Open as new folder')
   await activateButton(chooseDestination)
   await expect(page.getByRole('dialog')).toContainText(destination)
   await expectCenteredIcon(page.getByRole('button', { name: 'Change destination', exact: true }))

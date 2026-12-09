@@ -6,6 +6,8 @@ Use **Open Folder** to work where the files already live. Its menu also offers *
 
 In **Library**, search by filename, camera, lens or capture date. Double-click a photo or press **Enter** to open it in **Editor**. The **Photos** panel lets you move through the folder without leaving the editor.
 
+If you delete a folder and create another with the same name, choose it with **Open Folder** or as your **Import** destination. When Irodori asks, choose **Open as new folder** to keep using that path. The previous folder’s photos stay offline in the Library; their edits are never applied to the new photos. If the current folder has saved edits of its own, it keeps them. If you moved the original instead, choose **Locate previous folder…** and select it. **Cancel** leaves both folders alone.
+
 ### Watch for new photos
 
 For a folder that keeps receiving photos, such as game screenshots, choose **Open and Watch Folder…** from the **Open Folder** menu. If the folder is already open, select it in **Library** and enable **Watch for new photos**. Irodori checks it in the background when enabled, after launch, and about every two minutes while running. New images appear in place without copying files, opening Import, or switching the photo you’re editing. Each batch gets one status-bar message and, when Irodori is in the background, a silent desktop notification if your system allows it.

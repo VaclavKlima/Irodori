@@ -106,7 +106,7 @@ export interface CatalogOperations {
     output: void
   }
   'folder.register': {
-    input: Omit<import('../folder-sources').RegisteredFolder, 'readOnly'>
+    input: Omit<import('../folder-sources').RegisteredFolder, 'readOnly'> & { replaces?: string }
     output: void
   }
   'folder.watch': {
@@ -117,6 +117,7 @@ export interface CatalogOperations {
     input: {
       folder: import('../folder-sources').RegisteredFolder
       previousDirectory: string
+      wasDisplaced: 0 | 1
       rows: {
         photoId: string
         status: NonNullable<Photo['sourceStatus']>

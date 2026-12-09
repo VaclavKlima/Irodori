@@ -327,28 +327,39 @@ export class CatalogMutations {
       case 'folder.status':
         return this.transaction(() => {
           this.db
-            .prepare("UPDATE photos SET photo=json_set(photo,'$.sourceStatus',?) WHERE id=?")
+            .prepare(
+              `UPDATE photos SET photo=json_set(photo,'$.sourceStatus',?) WHERE id=?
+               AND NOT EXISTS (SELECT 1 FROM folder_sources JOIN displaced_folder_locations
+                 ON folder_id=displaced_folder_locations.id WHERE photo_id=photos.id)`,
+            )
             .run(command.payload.status, command.payload.photoId)
           // A browse chunk contains the complete Photo, including source availability.
           this.db.prepare('UPDATE browse_state SET revision = revision + 1').run()
         })
       case 'folder.register':
-        return this.transaction(() => new FolderSources(this.db).putFolder(command.payload))
+        return this.transaction(() => {
+          const sources = new FolderSources(this.db)
+          const folder = command.payload
+          if (folder.replaces) sources.displace(folder.replaces, folder.directory)
+          sources.putFolder(folder)
+        })
       case 'folder.watch': {
         const { id, identity, excluded } = command.payload
         return this.transaction(() => new FolderSources(this.db).setWatch(id, identity, excluded))
       }
       case 'folder.locate':
         return this.transaction(() => {
-          const { folder, previousDirectory, rows } = command.payload
+          const { folder, previousDirectory, wasDisplaced, rows } = command.payload
           const sources = new FolderSources(this.db)
+          const previous = sources.folder(folder.id)
           if (
-            !sources
-              .folders()
-              .some((f) => f.id === folder.id && f.directory === previousDirectory) ||
+            previous?.directory !== previousDirectory ||
+            previous.displaced !== wasDisplaced ||
             sources.entries(folder.id).length !== rows.length
           )
             throw new Error('The folder changed during relocation. Try again.')
+          if (wasDisplaced)
+            this.db.prepare('DELETE FROM displaced_folder_locations WHERE id=?').run(folder.id)
           sources.putFolder(folder)
           for (const row of rows) {
             const source = sources.get(row.photoId)

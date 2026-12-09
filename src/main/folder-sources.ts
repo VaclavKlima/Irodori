@@ -10,7 +10,22 @@ export interface RegisteredFolder {
   portableId: string
   readOnly: boolean
 }
+export class FolderRegistrationConflict extends Error {
+  constructor(
+    readonly directory: string,
+    readonly directoryIdentity: string,
+    readonly previousId: string,
+    readonly foundSettingsId: string | null,
+  ) {
+    super('This location no longer matches the previous folder. Choose Open Folder to reopen it.')
+  }
+}
+/** Only explicit folder pickers supply a decision. Paths never come from the renderer. */
+export type ResolveFolderConflict = (
+  conflict: Pick<FolderRegistrationConflict, 'directory' | 'foundSettingsId'>,
+) => Promise<'open-as-new' | { locate: string } | null>
 export type IndexedFolder = Omit<RegisteredFolder, 'readOnly'> & {
+  displaced: 0 | 1
   watchIdentity: string | null
 }
 export interface FolderEntry {
@@ -22,7 +37,11 @@ export interface FolderEntry {
   witness: string
   derived: boolean
 }
-export type FolderSource = FolderEntry & { directory: string; portableFolderId: string }
+export type FolderSource = FolderEntry & {
+  directory: string
+  portableFolderId: string
+  displaced: 0 | 1
+}
 
 export function fileWitness(info: Stats): string {
   return JSON.stringify([info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs])
@@ -65,17 +84,22 @@ export function referencedPath(
   return source.derived ? join(path, 'linear.f32') : path
 }
 
+// Only folder_locations owns filesystem paths. Displaced registrations retain their last
+// location for display and Locate, not as permission to use whatever is at that path now.
+const allLocations = `(SELECT id,directory,portable_id,0 AS displaced FROM folder_locations
+ UNION ALL SELECT id,directory,portable_id,1 AS displaced FROM displaced_folder_locations)`
 const select = `SELECT photo_id AS photoId, folder_id AS folderId, portable_photo_id AS portablePhotoId,
- filename,source_hash AS sourceHash,witness,derived,directory,portable_id AS portableFolderId
- FROM folder_sources JOIN folder_locations ON folder_id = folder_locations.id`
-const locations = `SELECT id,directory,portable_id AS portableId,directory_identity AS watchIdentity
- FROM folder_locations LEFT JOIN folder_watches ON folder_id=id`
+ filename,source_hash AS sourceHash,witness,derived,directory,portable_id AS portableFolderId,displaced
+ FROM folder_sources JOIN ${allLocations} AS locations ON folder_id = locations.id`
+const locations = `SELECT id,directory,portable_id AS portableId,displaced,directory_identity AS watchIdentity
+ FROM ${allLocations} LEFT JOIN folder_watches ON folder_id=id`
 
 export class FolderSources {
   constructor(private db: DatabaseSync) {}
   initialize(): void {
     this.db
       .exec(`CREATE TABLE IF NOT EXISTS folder_locations (id TEXT PRIMARY KEY, directory TEXT NOT NULL UNIQUE, portable_id TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS displaced_folder_locations (id TEXT PRIMARY KEY, directory TEXT NOT NULL, portable_id TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS folder_sources (photo_id TEXT PRIMARY KEY, folder_id TEXT NOT NULL, portable_photo_id TEXT NOT NULL,
       filename TEXT NOT NULL, source_hash TEXT NOT NULL, witness TEXT NOT NULL, derived INTEGER NOT NULL, UNIQUE(folder_id,filename));
     CREATE INDEX IF NOT EXISTS folder_content ON folder_sources(folder_id, source_hash);
@@ -89,13 +113,17 @@ export class FolderSources {
     return this.db
       .prepare(
         locations +
-          (watchedOnly ? ' WHERE directory_identity IS NOT NULL' : '') +
-          ' ORDER BY directory',
+          (watchedOnly ? ' WHERE NOT displaced AND directory_identity IS NOT NULL' : '') +
+          ' ORDER BY directory,displaced,id',
       )
       .all() as unknown as IndexedFolder[]
   }
   folder(id: string): IndexedFolder | undefined {
     return this.db.prepare(locations + ' WHERE id=?').get(id) as unknown as
+      IndexedFolder | undefined
+  }
+  atDirectory(directory: string): IndexedFolder | undefined {
+    return this.db.prepare(locations + ' WHERE NOT displaced AND directory=?').get(directory) as
       IndexedFolder | undefined
   }
   setWatch(id: string, identity: string | null, excluded: string[]): void {
@@ -150,6 +178,23 @@ export class FolderSources {
       )
       .run(folder.id, folder.directory, folder.portableId)
   }
+  /** Called within the catalog writer transaction that also registers the replacement. */
+  displace(id: string, directory: string): void {
+    const saved = this.db
+      .prepare(
+        'INSERT INTO displaced_folder_locations SELECT id,directory,portable_id FROM folder_locations WHERE id=? AND directory=?',
+      )
+      .run(id, directory)
+    if (!saved.changes) throw new Error('The previous folder changed. Choose the folder again.')
+    this.db.prepare('DELETE FROM folder_locations WHERE id=?').run(id)
+    this.db
+      .prepare(
+        `UPDATE photos SET photo=json_set(photo,'$.sourceStatus','offline')
+         WHERE id IN (SELECT photo_id FROM folder_sources WHERE folder_id=?)`,
+      )
+      .run(id)
+    this.db.exec('UPDATE browse_state SET revision=revision+1')
+  }
   putEntry(e: FolderEntry): void {
     this.db
       .prepare(
@@ -167,6 +212,7 @@ export class FolderSources {
       )
   }
   status(source: FolderSource): NonNullable<Photo['sourceStatus']> {
+    if (source.displaced) return 'offline'
     try {
       const path = referencedPath(source)
       if (realpathSync(path) !== path) return 'changed'
