@@ -29,7 +29,7 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
   const { begin, pulse } = useForegroundActivity(photoId, undefined, enabled)
   const [state, setState] = useState<EditState | null>(null)
   const [draft, setDraft] = useState<AdjustmentPatch | null>(null)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<{ photoId: string; message: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [epoch, setEpoch] = useState(0)
   const epochRef = useRef(0)
@@ -131,7 +131,7 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
             commits.current.isActive(edit.scope) &&
             current.current?.photoId === edit.state.photoId
           )
-            setError('')
+            setError(null)
         } catch (error) {
           if (commit) {
             commits.current.failed(edit.scope, commit.id)
@@ -141,7 +141,7 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
             commits.current.isActive(edit.scope) &&
             current.current?.photoId === edit.state.photoId
           ) {
-            setError(String(error))
+            setError({ photoId: edit.state.photoId, message: String(error) })
             setDraft(null)
             const recovered = await window.irodori.getEdits(edit.state.photoId)
             if (
@@ -196,12 +196,12 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
       .then((next) => {
         if (current.current?.photoId === photo) {
           accept(next)
-          setError('')
+          setError(null)
         }
       })
       .catch((error) => {
         if (current.current?.photoId === photo) {
-          setError(String(error))
+          setError({ photoId: photo, message: String(error) })
           setDraft(null)
           gesture.current = null
           void window.irodori
@@ -248,12 +248,12 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
       .then((next) => {
         if (current.current?.photoId === photo) {
           accept(next)
-          setError('')
+          setError(null)
         }
       })
       .catch(async (error) => {
         if (current.current?.photoId === photo) {
-          setError(String(error))
+          setError({ photoId: photo, message: String(error) })
           const next = await window.irodori.getEdits(photo)
           if (current.current?.photoId === photo) accept(next)
         }
@@ -303,14 +303,14 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
             return
           accept(next)
           setConfirmedScope(confirmationScope)
-          setError('')
+          setError(null)
         })
         .catch((error) => {
           if (active && request === requested) {
             tracker.invalidate()
             syncGestureCommit()
             setConfirmedScope(null)
-            setError(String(error))
+            setError({ photoId, message: String(error) })
           }
         })
     }
@@ -395,7 +395,7 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
       setDraft(gesture.current.patch)
     } catch (error) {
       if (commits.current.isActive(confirmationScope) && current.current?.photoId === photo)
-        setError(String(error))
+        setError({ photoId: photo, message: String(error) })
     }
   }
   const history = useCallback(
@@ -418,9 +418,9 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
         )
         if (current.current?.photoId !== photoId || next.photoId !== photoId) return
         accept(next)
-        setError('')
+        setError(null)
       } catch (error) {
-        if (current.current?.photoId === photoId) setError(String(error))
+        if (current.current?.photoId === photoId) setError({ photoId, message: String(error) })
       }
     },
     [flush, accept, syncGestureCommit],
@@ -482,7 +482,8 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
       noiseReduction: authored?.noiseReduction ?? neutralNoiseReduction,
       detailSharpening: authored?.detailSharpening ?? neutralDetailSharpening,
     },
-    error,
+    error: error && error.photoId === photoId ? error.message : '',
+    dismissError: () => setError(null),
     saving,
     gesturing: !!draft,
     epoch,

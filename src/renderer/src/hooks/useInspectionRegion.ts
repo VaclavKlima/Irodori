@@ -25,7 +25,7 @@ export function useInspectionRegion(
   }>()
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<{ scope: typeof scope; message: string }>()
   const opening = useRef(0)
   const current = useRef({ photoId, scope, available })
   useLayoutEffect(() => {
@@ -40,7 +40,7 @@ export function useInspectionRegion(
     const ownsOpening = () =>
       opening.current === request && current.current.scope === key && current.current.available
     setLoading(true)
-    setError('')
+    setError(undefined)
     try {
       await flush()
       if (!ownsOpening()) return
@@ -58,7 +58,7 @@ export function useInspectionRegion(
       }))
       setOpen(true)
     } catch (reason) {
-      if (ownsOpening()) setError(String(reason))
+      if (ownsOpening()) setError({ scope, message: String(reason) })
     } finally {
       if (opening.current === request) setLoading(false)
     }
@@ -70,6 +70,7 @@ export function useInspectionRegion(
     void window.irodori.getPreviewContext(photoId, edits.revision).then(
       (context) => {
         if (cancelled || current.current.scope !== scope) return
+        setError(undefined)
         setStored((previous) =>
           previous?.key === scope
             ? {
@@ -84,7 +85,7 @@ export function useInspectionRegion(
         )
       },
       (reason) => {
-        if (!cancelled) setError(String(reason))
+        if (!cancelled) setError({ scope, message: String(reason) })
       },
     )
     return () => {
@@ -118,6 +119,17 @@ export function useInspectionRegion(
         : undefined,
     [value, photoId],
   )
-  return { active, loading, error, context: value?.context, pending, start, close, clear, commit }
+  return {
+    active,
+    loading,
+    error: error?.scope === scope ? error.message : '',
+    dismissError: () => setError(undefined),
+    context: value?.context,
+    pending,
+    start,
+    close,
+    clear,
+    commit,
+  }
 }
 export type InspectionRegionController = ReturnType<typeof useInspectionRegion>

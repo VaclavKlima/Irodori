@@ -217,6 +217,21 @@ with 18px 22px output padding. Its heading is Console, a Disconnected badge and
 collapse chevron. Size xterm from an inner container so padding never creates
 horizontal overflow. The status-bar Console action comes first on the left.
 
+### Workspace errors
+
+The [workspace error banner](https://github.com/VaclavKlima/Irodori/issues/199)
+sits directly below the app header, outside both the photograph and its floating
+controls. It takes no space when there is no error. Each row names the source
+and shows the reason; **Details** opens the full, wrapped, copyable message
+without requiring hover. Long diagnostics scroll inside the banner. Showing a
+failure never moves focus or starts a timer. **Dismiss** acknowledges only that
+row; it does not retry the operation.
+
+Application errors are visible in both workspaces. Photo edit and region
+inspection errors belong to the current Editor photo. Leave dialog failures in
+their dialog, failed jobs in **Background tasks**, and source-folder and preview
+recovery actions beside the affected photograph.
+
 ### Workspace status bar
 
 The [approved footer layout](https://github.com/VaclavKlima/Irodori/issues/132)

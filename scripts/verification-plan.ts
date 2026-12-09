@@ -19,6 +19,7 @@ interface Suite {
 const definitions: Suite[] = [
   { file: 'status-bar-model', group: 'node', scopes: ['ui', 'library'] },
   { file: 'status-bar-ui', group: 'electron', scopes: ['ui', 'library'], exclusive: true },
+  { file: 'workspace-errors-ui', group: 'electron', scopes: ['ui', 'library'], exclusive: true },
   { file: 'portable-edits', group: 'service', scopes: ['adjustments', 'library'] },
   {
     file: 'retouch-lifecycle',

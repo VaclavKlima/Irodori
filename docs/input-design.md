@@ -44,6 +44,11 @@ disclosure and keeps or returns focus to its button when operated by keyboard.
 Outside clicks retain their destination. Dismissing the last edit warning from
 the keyboard returns focus to Console because the Details button disappears.
 
+In the [workspace error banner](design-system.md#workspace-errors), Tab reaches
+**Details** and **Dismiss**. The expanded diagnostic is a separate Tab stop:
+Select All and Copy apply to its text, not the action labels. Explicit dismissal
+returns focus to **Actions** in the header.
+
 Use Ctrl on Linux/Windows and Command on macOS for the primary application
 modifier. Define each new shortcut's owner, focus exclusions, modifier/repeat
 behavior, availability, pending-edit/cancellation behavior and matching menu or
