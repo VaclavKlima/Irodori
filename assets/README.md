@@ -14,7 +14,7 @@ their destination. Create subfolders when they contain assets.
 ```text
 assets/
 ├── README.md
-├── readme/                            README hero, Field Notes gallery, practice JPEGs and credits
+├── readme/                            README hero, Field Notes practice JPEGs, Inside the Edit and credits
 ├── app/
 │   ├── icons/                         Application and platform icons
 │   ├── fonts/                         Bundled fonts, licenses and provenance

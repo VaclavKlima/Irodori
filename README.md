@@ -32,11 +32,90 @@ Use your own photo or save one of these practice JPEGs by [Václav Klíma](asset
 2. Double-click the photo to open it in **Editor** and try the edit above. For a light adjustment, click **Before** and **After** above the photo to compare, or choose **Split** and drag the divider.
 3. Choose **Export → High quality** and pick a destination. The edit becomes a separate JPEG; your original stays untouched.
 
-## What else can I do?
+## Inside the Edit
 
-- **Work on part of a photo.** Brush on a mask or draw a gradient to adjust a subject without changing the whole frame. Shape color with curves, the color mixer and grading wheels.
-- **Keep more than one look.** Save named **Versions** of a photo to compare later. To give a series a consistent look, copy just the adjustments you want or save a preset.
-- **Work in SDR or HDR.** Open JPEG, PNG, TIFF and supported Sony ARW captures (tested on ZV-1 and ZV-1A). Export individual photos or a batch as SDR or gain-map HDR JPEG. [Sony RAW HDR preview](docs/hdr-processing.md) and [bracket merging](docs/merge-processing.md) are experimental; broader HDR formats are [planned](docs/features/hdr-file-support.md).
+Explore eight editing tools through Václav Klíma’s photographs from Japan and Czechia, from choosing what stays in focus to checking the JPEG you’ll share.
+
+- **Shape a photograph:** [Depth Blur](#depth-blur) · [Codex Console](#codex-console) · [Color range masks](#color-range-masks) · [Color Mixer](#color-mixer) · [Targeted tone curves](#targeted-tone-curves)
+- **Compare and finish:** [Named Versions](#named-versions) · [Selective presets](#selective-presets) · [JPEG output proof](#jpeg-output-proof)
+
+### Depth Blur
+
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/readme/inside-the-edit/depth-blur-compact.webp">
+  <img src="assets/readme/inside-the-edit/depth-blur.webp" alt="A stone guardian before blur, its colored depth overlay, and the result. The focus range is 73–93; the guardian stays sharp while the trees behind it soften.">
+</picture>
+
+Generate a [depth map](docs/features/depth-blur.md), then use **Click to focus** on the guardian. **Overlay** shows which trees sit beyond the protected range. Raise **Background blur** and look at the edge of the carved ear: the forest softens, not the stone.
+
+### Codex Console
+
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/readme/inside-the-edit/codex-console-compact.webp">
+  <img src="assets/readme/inside-the-edit/codex-console.webp" alt="A lantern-lit storefront and its woodwork mask. Codex set local exposure to +0.36 EV; the photographer kept the mask and lowered the same slider to +0.25 EV.">
+</picture>
+
+The brief for the optional [online Codex Console](docs/features/agent-console.md#using-the-console) was to reveal the woodwork without turning night into day. Codex painted **Storefront woodwork**; Václav lowered its **Local Exposure** from +0.36 to +0.25 EV by hand. Both passes belong to the same photo’s Undo history.
+
+### Color range masks
+
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/readme/inside-the-edit/color-range-compact.webp">
+  <img src="assets/readme/inside-the-edit/color-range.webp" alt="An amber jellyfish beside its sampled swatch, Range and Softness sliders. The white coverage view shows the bell selected without the reflection in the tank glass.">
+</picture>
+
+**Sample color** found amber in the jellyfish and in the glass. Intersecting the [color range mask](docs/features/mask-ranges.md) with a feathered radial gradient kept the lift on the bell. Toggle **Show overlay** to check the edge against the photograph.
+
+### Color Mixer
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-reduced-motion: no-preference)" srcset="assets/readme/inside-the-edit/color-mixer-motion-compact.webp">
+  <source media="(max-width: 600px)" srcset="assets/readme/inside-the-edit/color-mixer-compact.webp">
+  <source media="(prefers-reduced-motion: no-preference)" srcset="assets/readme/inside-the-edit/color-mixer-motion.webp">
+  <img src="assets/readme/inside-the-edit/color-mixer.webp" alt="Blue selected in the eight-band Color Mixer. Changing its Hue shifts the aquarium water while the fish’s yellow stripe stays the same.">
+</picture>
+
+Select **Blue** in **Color → Mixer** and move **Hue**. The recording shows five actual slider positions: watch the water change and use the yellow stripe as a reference. Saturation and luminance stay fixed during the sweep.
+
+### Targeted tone curves
+
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/readme/inside-the-edit/tone-curves-compact.webp">
+  <img src="assets/readme/inside-the-edit/tone-curves.webp" alt="A line connects a sampled patch of castle wall to its point on the Master curve: 12.8% input is lifted to 19.9% output.">
+</picture>
+
+With **[Target tones on photo](docs/features/tone-curves.md#target-tones-on-the-photograph)** active, drag up on the shaded masonry. Irodori places the point on the **Master** curve for you. Unlike a mask, the curve lifts similar tones elsewhere in the frame, too.
+
+### Named Versions
+
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/readme/inside-the-edit/versions-compact.webp">
+  <img src="assets/readme/inside-the-edit/versions.webp" alt="Three dogs on a rock in fog. The A and B selectors hold Silver Fog and Warm Stone; Split compares the two saved looks at the same framing.">
+</picture>
+
+Neither side is “before.” **Silver Fog** and **Warm Stone** are two finished interpretations of one photograph. Choose them in **[Versions](docs/features/edit-checkpoints.md#save-compare-and-restore)** and switch between **A**, **B** and **Split** without applying either look.
+
+### Selective presets
+
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/readme/inside-the-edit/presets-compact.webp">
+  <img src="assets/readme/inside-the-edit/presets.webp" alt="The Vermilion preset includes Color mixer and Color grading but leaves Crop and straighten unchecked. A gate, painted eaves and rooftops share a palette, not a crop.">
+</picture>
+
+The gate supplies the colors for **Vermilion**. When [saving the preset](docs/features/named-presets.md#workflow), check **Color mixer** and **Color grading** but leave **Crop and straighten** unchecked. The other two photographs keep their own framing.
+
+### JPEG output proof
+
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/readme/inside-the-edit/output-proof-compact.webp">
+  <img src="assets/readme/inside-the-edit/output-proof.webp" alt="JPEG quality sliders at 24 and 92 over the same treeline detail. Both regions were inspected at 100% in Output preview with sharpening off.">
+</picture>
+
+Before exporting the valley, compare the fine branches rather than the empty sky. **Export → Custom… → [Preview output](docs/features/output-proof.md)** decodes the actual JPEG. Change **JPEG quality**, choose **Update preview**, and inspect the same patch at **100%**.
+
+## File formats and HDR
+
+Open JPEG, PNG, TIFF and supported Sony ARW captures (tested on ZV-1 and ZV-1A). Export individual photos or a batch as SDR or gain-map HDR JPEG. [Sony RAW HDR preview](docs/hdr-processing.md) and [bracket merging](docs/merge-processing.md) are experimental; broader HDR formats are [planned](docs/features/hdr-file-support.md).
 
 See the [photo guide](docs/using-irodori.md) for browsing, comparing, moving edits between devices and using the optional online Console.
 

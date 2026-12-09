@@ -54,6 +54,9 @@ in the repository or a combined application distribution.
 The [Field Notes photographs](../assets/readme/README.md#field-notes-japan--czechia)
 have separate permission for the README gallery and first-edit JPEGs. They are
 not Apache-2.0 assets and are not bundled with the application.
+The [Inside the Edit photographs](../assets/readme/inside-the-edit/README.md)
+may appear in the README and its accompanying artwork release. This permission
+covers the finished spreads, not the camera originals or general reuse.
 
 The independently written lens-correction provider does not bundle a Lensfun
 database or upstream lens module; see the [RAW processing provenance](raw-processing.md).
