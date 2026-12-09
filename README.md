@@ -9,7 +9,7 @@ Irodori (彩り, Japanese for “an arrangement of colors”) is a desktop photo
 
 ## Install Irodori
 
-**[Download Irodori 0.3.5 for Linux x86-64](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.5/Irodori-0.3.5-linux-x64.tar.zst)** · [Verify, unpack and launch](docs/install.md#linux-download) · [Release notes](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.5)
+**[Download Irodori 0.3.6 for Linux x86-64](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/Irodori-0.3.6-linux-x64.tar.zst)** · [Verify, unpack and launch](docs/install.md#linux-download) · [Release notes](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.6)
 
 The download is an unsigned portable app tested on Bazzite. No developer tools or account are needed for manual editing. **Apple Silicon macOS** is [source-build only](docs/install.md#build-from-source). There is no Windows package or supported Windows packaging command.
 
