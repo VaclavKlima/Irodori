@@ -1,4 +1,23 @@
-# First Linux desktop download
+# Desktop downloads
+
+## Apple Silicon download
+
+Start with the exact application tag on an Apple Silicon Mac. Follow the [native prerequisites](../../docs/install.md#native-prerequisites), including the checked-in C++ HDR codec, and run `npm run package:desktop`. Do not modify the tagged app sources or reuse a development launch. The following commands need Python 3.11+ (`python3.12` here), curl, and the Xcode command line tools:
+
+```sh
+python3.12 scripts/release/linux-sources.py artifacts/desktop-distribution-inputs
+python3.12 scripts/release/package-macos.py dist/Irodori-darwin-arm64 artifacts/desktop-distribution-inputs artifacts/macos-download
+IRODORI_PACKAGED_EXECUTABLE="$PWD/artifacts/macos-download/unpacked/Irodori.app/Contents/MacOS/Irodori" \
+  npm run verify -- --target desktop-package --target import-pipeline --target export-encoder-selection --target native-hdr-mask-capability --foreground
+```
+
+The second command requires a **new output directory**. It copies the local bundle, stages the complete notices offline, sets the minimum OS from the reviewed Dawn arm64 binary and ad-hoc signs the frameworks, helpers and app. It creates a Finder ZIP, re-extracts it, verifies the nested signatures, native helper checksums, portable paths, file modes, Select Sky model and notices, and writes a per-archive SHA-256 file. None of these commands installs, notarizes or publishes the app.
+
+The [source and replacement guide](MACOS-README.md) stays inside the installed bundle. The [Mac libvips build](https://github.com/lovell/sharp-libvips/actions/runs/46152652527/job/141002614073) uses the same upstream archives, patches and librsvg lock as Linux, with `./build.sh darwin-arm64v8`. The existing v0.3.6 library companion and FFmpeg asset serve both builds. Keep the verified input cache available for the lifetime of the download. If a primary URL is unavailable, an exact mirror is usable only if the byte size and SHA-256 match the lock.
+
+After the relocated package passes on the target Mac, add the ZIP and its `.zip.sha256` to the release. Preserve the existing tag, Linux downloads and `SHA256SUMS`. Verify an unauthenticated download before linking to it. Do not describe the app as Developer ID signed, notarized, universal, or tested on an OS or chip you did not run.
+
+## Bazzite download
 
 These are maintainer steps for **Bazzite x86-64**; none publishes a release or changes the user's desktop.
 Normal local packaging still uses `npm run package:desktop`.

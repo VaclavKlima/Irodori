@@ -157,11 +157,16 @@ The downstream ONNX export calls itself MIT, but does not confer broader
 rights to the underlying Mask2Former weights. See the [actual attribution
 and changes](../assets/app/object-selection/automatic/NOTICE) and [full
 license](../assets/app/object-selection/automatic/LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt).
-The first Linux download includes this model for **noncommercial use only**.
+The Linux and Apple Silicon downloads include this model for **noncommercial use only**.
 The app discloses this before invoking Select Sky, and the download and
 release notes carry the same restriction. It applies to the weights, not to
 Irodori's original code, Select Background or manual editing. The same
 package must not be advertised as cleared for unrestricted commercial use.
+
+The [Mac distribution guide](../scripts/release/MACOS-README.md) identifies
+the corresponding library sources, Mac build recipe and how to replace and
+locally re-sign a modified library. The installed app carries Electron’s
+Chromium notices and the licenses for its Mac frameworks inside the bundle.
 
 ## Requirements before distributing an application binary
 

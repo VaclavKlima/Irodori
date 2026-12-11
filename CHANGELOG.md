@@ -4,6 +4,7 @@
 
 - If you delete a photo folder and create another at the same path, choose **Open as new folder** when opening it or choosing it as an Import destination. The previous photos stay offline and their edits are not applied to the new photos. If you moved the original, choose **Locate previous folder…** instead. [Open your photos](docs/using-irodori.md#open-your-photos).
 - Workspace errors now appear below the app header, clear of the photo toolbar. Choose **Details** to read the full message.
+- [Download the Apple Silicon app](docs/install.md#macos-download) for macOS 26 or later. The ZIP contains the ready-to-run editor; it is ad-hoc signed and not notarized. The Linux x86-64 download is unchanged.
 
 ## 0.3.5 — GPU memory for raster upscaling
 

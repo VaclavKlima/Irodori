@@ -1,5 +1,22 @@
 # Install Irodori
 
+## macOS download
+
+Use the [Apple Silicon app](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/Irodori-0.3.6-macos-arm64.zip) on a Mac with an **Apple M-series chip and macOS 26 or later**. Check **Apple menu → About This Mac** if you’re unsure. The bundled GPU runtime sets the OS minimum. There is no Intel Mac download.
+
+1. Download the ZIP and its [SHA-256 checksum](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/Irodori-0.3.6-macos-arm64.zip.sha256) to the same folder. In Terminal, open that folder (for example `cd ~/Downloads`) and run:
+
+   ```sh
+   shasum -a 256 -c Irodori-0.3.6-macos-arm64.zip.sha256
+   ```
+
+   Continue only if it prints `Irodori-0.3.6-macos-arm64.zip: OK`. If Safari already expanded the ZIP, turn off **Open “safe” files after downloading** in Safari settings and download it again to verify the archive.
+
+2. Quit any running copy of Irodori. Double-click the verified ZIP in Finder, then move the entire **Irodori.app** to **Applications** (or **Applications** in your home folder for a per-user install). Open it from there. No installer, developer tools or account are needed.
+3. This build is **ad-hoc signed**, not Developer ID signed or notarized by Apple. If macOS says it cannot verify the developer, and you trust this verified download, try opening it once, then use **System Settings → Privacy & Security → Open Anyway** for **Irodori**. Do not disable Gatekeeper. If the checksum differs or macOS reports damage or malware, stop rather than overriding the warning. [Apple’s first-launch guidance](https://support.apple.com/en-us/102445).
+
+When you’re ready, [try your first edit](../README.md#try-your-first-edit). The [release notes](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.6) and `Contents/Resources/READ-ME-FIRST.md` inside the app identify its corresponding sources and third-party notices.
+
 ## Linux download
 
 The [v0.3.6 release](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.6) includes an unsigned, portable **Linux x86-64** app tested on Bazzite. You need `sha256sum`, `tar` and `zstd` to verify and unpack it, but no npm, Rust, `camera-runtime` or source download.
@@ -26,11 +43,13 @@ The [v0.3.6 release](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.6)
 
 **Washed-out menus on a Wayland SDR display?** Fully quit Irodori, then run `~/.local/opt/irodori-0.3.6/irodori --sdr-compatibility`. This changes window presentation, not your library, edits or exports. Quit and launch normally for HDR preview. See [launcher options and the older v0.3.1 workaround](desktop-integration.md#wayland-sdr-compatibility).
 
+## Model terms for both downloads
+
 **Select Sky model: noncommercial use only (CC BY-NC 4.0).** Do not use the bundled Meta sky weights for commercial work without separate permission. This does not restrict Select Background, manual tools or Irodori’s Apache-2.0 code. See the [credits and changes](../assets/app/object-selection/automatic/NOTICE) and [full model license](../assets/app/object-selection/automatic/LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt). The same terms apply to the model in v0.3.0; its MIT-only model notice was incomplete.
 
 ## Build from source
 
-You can build locally on **Apple Silicon macOS** or **Linux x86-64**. There is no signed or notarized macOS download; [Apple Silicon package verification](https://github.com/VaclavKlima/Irodori/issues/178) is tracked separately. Windows packaging is not supported.
+If you prefer to build locally, use **Apple Silicon macOS** or **Linux x86-64**. Windows packaging is not supported.
 
 Download and extract the [v0.3.6 application source](https://github.com/VaclavKlima/Irodori/archive/refs/tags/v0.3.6.tar.gz), or use a Git clone if contributing. The source archive includes the build inputs but omits test photographs; a clone includes them. Run the following in the extracted `Irodori-0.3.6` directory or the root of your clone.
 

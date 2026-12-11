@@ -16,8 +16,10 @@ Follow [Build from source](install.md#build-from-source) to install dependencies
 Packaging uses [@electron/packager](https://electron.github.io/packager/main/interfaces/Options.html)
 and the installed Electron version for the current host/architecture. It produces
 `dist/Irodori-darwin-<arch>/Irodori.app` or `dist/Irodori-linux-<arch>/irodori`.
-The macOS application is unsigned and intended for local use. Public installers,
-signing, notarization, Windows packaging and cross-compilation are separate work.
+The normal macOS package is an unsigned local build. The [Apple Silicon release
+recipe](../scripts/release/README.md#apple-silicon-download) adds the required notices and
+an ad-hoc resource seal for the downloadable ZIP. Developer ID signing, notarization,
+Windows packaging and cross-compilation are separate work.
 
 For a release candidate, audit the lockfile with `npm audit --omit=dev` **and** check Electron's entry in `npm audit --json`: the npm installer is development-only, but the Electron framework ships inside the app. A clean production audit alone is not clearance for distribution. Check the packaged module versions, keep developer tooling findings separate, and run the actual offline package test below. A successful dev launch is not a package test.
 
