@@ -14,6 +14,12 @@ import {
 import { AGENT_OUTPUT_LIMIT, type AgentOutput } from '../src/shared/agent'
 import { agentCliFixture } from './agent-cli.helpers'
 
+function policyOverrides(args: string[]) {
+  return args.flatMap((arg, i) =>
+    ['-c', '--enable', '--disable'].includes(arg) ? [[arg, args[i + 1]]] : [],
+  )
+}
+
 // Native PTYs and CLI configuration are isolated from Electron and from the user's Codex profile.
 test('current and future stable CLI releases pass capability validation without a release list', async () => {
   const root = await mkdtemp(join(tmpdir(), 'irodori-agent-versions-'))
@@ -100,7 +106,7 @@ test('older, prerelease and malformed CLI versions are refused with the detected
   }
 })
 
-test('new default-enabled features are disabled in the dedicated configuration inspected before terminal startup', async () => {
+test('preflight disables new and switch-only features while preserving literal dotted names', async () => {
   const root = await mkdtemp(join(tmpdir(), 'irodori-agent-new-features-'))
   try {
     const home = join(root, 'codex'),
@@ -113,11 +119,17 @@ test('new default-enabled features are disabled in the dedicated configuration i
     )
     const executable = await agentCliFixture(
       root,
-      '0.168.0',
+      '0.177.1',
       {},
       {
-        featureDefaults: { future_tool: true, 'future.tool_2': true, future_experiment: false },
+        featureDefaults: {
+          code_mode_all_tools_schema: false,
+          future_tool: true,
+          'future.tool_2': true,
+          future_experiment: false,
+        },
         featureStages: {
+          code_mode_all_tools_schema: 'under development',
           future_tool: 'under development',
           'future.tool_2': 'experimental',
           future_experiment: 'deprecated',
@@ -143,14 +155,16 @@ test('new default-enabled features are disabled in the dedicated configuration i
     expect(probes).toHaveLength(2)
     const configProbe = invocations.find((args) => args.includes('app-server'))!
     expect(configProbe).toBeTruthy()
-    const generated = await agentConfigOverrides(home)
+    const generated = policyOverrides(await agentConfigOverrides(home))
+    expect(generated).toContainEqual(['--disable', 'code_mode_all_tools_schema'])
+    expect(generated).toContainEqual(['--disable', 'future_tool'])
+    expect(generated).toContainEqual(['-c', 'features={"future.tool_2" = false}'])
     for (const args of [...probes, configProbe]) {
       expect(args).toContain('--no-daemon')
       expect(args).not.toContain('--profile')
     }
-    const overrides = (args: string[]) => args.filter((_, i) => args[i - 1] === '-c')
-    expect(overrides(probes[1])).toEqual(overrides(generated))
-    expect(overrides(configProbe)).toEqual(overrides(generated))
+    expect(policyOverrides(probes[1])).toEqual(generated)
+    expect(policyOverrides(configProbe)).toEqual(generated)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -512,21 +526,14 @@ test('PTY input, paste, resize, interrupt, output pressure, resume choice and ow
     )!
     expect(terminalArgs).toContain('--no-daemon')
     expect(terminalArgs).not.toContain('--profile')
-    const terminalOverrides = terminalArgs.filter((_, i) => terminalArgs[i - 1] === '-c')
+    const terminalOverrides = policyOverrides(terminalArgs)
     const inspected = invocations.find((args) => args.includes('app-server'))!
-    expect(terminalOverrides).toEqual(inspected.filter((_, i) => inspected[i - 1] === '-c'))
-    expect(terminalOverrides.find((value) => value.startsWith('features='))).toContain(
-      '"future_tool" = false',
-    )
-    expect(terminalOverrides.find((value) => value.startsWith('features='))).toContain(
-      '"code_mode_host" = true',
-    )
-    expect(terminalOverrides.find((value) => value.startsWith('features='))).toContain(
-      '"code_mode_interrupt" = true',
-    )
-    expect(terminalOverrides.find((value) => value.startsWith('features='))).toContain(
-      '"code_mode" = false',
-    )
+    expect(terminalOverrides).toEqual(policyOverrides(inspected))
+    expect(terminalOverrides).toContainEqual(['--disable', 'future_tool'])
+    expect(terminalOverrides).toContainEqual(['--disable', 'remote_control'])
+    expect(terminalOverrides).toContainEqual(['--enable', 'code_mode_host'])
+    expect(terminalOverrides).toContainEqual(['--enable', 'code_mode_interrupt'])
+    expect(terminalOverrides).toContainEqual(['--disable', 'code_mode'])
     sessions.input(id, 'photo request\r')
     sessions.paste(id, 'unicode 🌻 request', false)
     sessions.resize(id, 87, 19)
