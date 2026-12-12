@@ -129,6 +129,12 @@ Console arrangement and date/month/year browser.
   until explicit Create/Add/Replace; the overlay inspection selector stays locked
   during creation. Native 1100 × 700 Console-open and Sunflower checks pass; see
   [range acceptance and limits](features/mask-ranges.md).
+  [Masked creative color](features/local-adjustments.md#masked-creative-color--issue-213)
+  reuses the Color swatches, grading wheel and numeric controls inside
+  **Adjustments**. A dot marks modified mixer ranges independently of selection.
+  At minimum height with Console open, keep the full wheel or two rows of
+  swatches accessible in the details scroller. The wheel shrinks to fit and
+  the independently scrolling mask list can show one row instead of two.
 - **Retouch:** immediately follows Masks. Repair and Protect use distinct
   photo-aligned overlays on the existing preview. The inspector shows the exact
   crop and guide before Generate, then switches between the current edit and the

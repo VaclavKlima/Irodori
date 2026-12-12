@@ -1,9 +1,18 @@
-# Irodori 0.3.8 for Linux x86-64
+# Irodori 0.3.9 for Linux x86-64
 
 This is the unsigned portable photo editor, tested on Bazzite. Extract the whole
 directory, keep it somewhere you own, then run `./irodori` from that directory.
 No root access, Node.js installation or build is needed. Choose **Open Folder**
 to work on your own photos. Do not copy just the executable.
+
+**Before upgrading:** Quit any running copy. This version upgrades the device
+catalog and writable folder settings, saving a backup of the folder database.
+Older versions, including Mac 0.3.6, cannot read the upgraded edits. Keep a
+separate copy of shared folders or wait until all your devices are up to date.
+
+Select a mask and open **Adjustments** for **Color → Vibrance**, **Color Mixer**
+and **Color Grading**. Dots mark edited ranges. Each section resets independently.
+The optional Console can adjust the same settings.
 
 If the optional Console refused to start with Codex 0.177.1, open Console and
 reconnect. You do not need to edit `config.toml` or downgrade Codex.

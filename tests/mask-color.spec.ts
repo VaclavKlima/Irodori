@@ -12,8 +12,75 @@ import {
 } from '../src/shared/masks-gpu'
 import { maskEdgePixelIdentity } from '../src/shared/mask-edges'
 import { identityMaskGeometry } from '../src/shared/mask-geometry'
-import { neutralMaskColor } from '../src/shared/masks'
+import { mergeMaskColor, neutralMaskColor } from '../src/shared/masks'
+import { neutralColorGrading } from '../src/shared/color-grading'
+import { neutralColorMixer } from '../src/shared/color-mixer'
+import { CREATIVE_COLOR_PARAMETER_BYTES } from '../src/shared/creative-color-gpu'
+import { initialSettings, SETTINGS_VERSION } from '../src/shared/edits'
+import {
+  migrateEditingSettings,
+  supportsEditingSettings,
+} from '../src/main/catalog/editing-migration'
+import { prepareMaskMutation } from '../src/main/mask-store'
 import { maskColorReferenceMasks } from './helpers/mask-color'
+
+test('settings 21 migrate without changing upscaling or prior masked color, and cannot smuggle new controls', () => {
+  const id = crypto.randomUUID()
+  const { stack } = prepareMaskMutation([], {
+    operations: [
+      { kind: 'create', id, name: 'Sky' },
+      { kind: 'update', id, color: { tint: -14, saturation: 20 } },
+    ],
+  })
+  const settings = initialSettings()
+  const prior = {
+    ...settings,
+    version: 21,
+    upscaling: { ...settings.upscaling, scale: 1.75 },
+    maskStack: stack,
+  }
+  expect(supportsEditingSettings(prior, 33)).toBe(true)
+  expect(migrateEditingSettings(prior)).toEqual({ ...prior, version: SETTINGS_VERSION })
+  stack[0].color.vibrance = 12
+  expect(supportsEditingSettings(prior, 33)).toBe(false)
+  expect(supportsEditingSettings({ ...prior, version: SETTINGS_VERSION }, 34)).toBe(true)
+})
+
+test('mask creative controls retain powerless hues, bypass neutral packets and reuse unchanged coverage', () => {
+  const [mask] = maskColorReferenceMasks('neutral')
+  const parameters = { localMasks: [mask] },
+    image = { width: 1, height: 1 }
+  const initial = packLocalMasks(parameters, image)
+  const coverage = maskEdgePixelIdentity(mask)
+  mask.color = mergeMaskColor(mask.color, {
+    colorGrading: { tones: { midtones: { hue: 213.5 } }, balance: 12 },
+  })
+  expect(mask.color.colorGrading?.tones.midtones.hue).toBe(213.5)
+  expect(hasLocalMasks(parameters)).toBe(false)
+  expect(packLocalMasks(parameters, image)).toEqual(initial)
+  mask.color = mergeMaskColor(mask.color, { vibrance: 26 })
+  expect(hasLocalMasks(parameters)).toBe(true)
+  expect(packLocalMasks(parameters, image).byteLength).toBe(initial.byteLength)
+  mask.color = mergeMaskColor(mask.color, {
+    vibrance: 0,
+    colorGrading: { tones: { midtones: { saturation: 10 } } },
+  })
+  expect(hasLocalMasks(parameters)).toBe(true)
+  expect(mask.color.colorGrading?.tones.midtones.hue).toBe(213.5)
+  const active = packLocalMasks(parameters, image)
+  expect(active.byteLength).toBe(initial.byteLength + CREATIVE_COLOR_PARAMETER_BYTES)
+  expect(localMaskAllocationBytes(parameters, image)).toBe(active.byteLength)
+  mask.color = mergeMaskColor(mask.color, {
+    colorGrading: neutralColorGrading,
+    colorMixer: { ranges: { red: { hue: 1 } } },
+  })
+  expect(hasLocalMasks(parameters)).toBe(true)
+  expect(packLocalMasks(parameters, image)).not.toEqual(active)
+  expect(maskEdgePixelIdentity(mask)).toBe(coverage)
+  mask.color = mergeMaskColor(mask.color, { colorMixer: neutralColorMixer })
+  expect(mask.color).toEqual(neutralMaskColor)
+  expect(packLocalMasks(parameters, image)).toEqual(initial)
+})
 
 test('relative D65 balance agrees with independent primary-derived Decimal80 Bradford matrices', async () => {
   expect(reference.precision).toBe(80)

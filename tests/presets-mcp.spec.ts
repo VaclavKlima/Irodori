@@ -56,7 +56,7 @@ test('agent-facing preset schemas expose concrete complete groups and save a cre
     expect(properties(source).mode).toMatchObject({ type: 'string', enum: ['photo', 'explicit'] })
     expect(properties(source).settingsVersion).toMatchObject({
       type: 'integer',
-      enum: [12, 13, 14, 15, 16, 17, 18, SETTINGS_VERSION],
+      enum: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, SETTINGS_VERSION],
     })
     expect(properties(properties(update.inputSchema).presetRequest).source).toEqual(source)
     const appearance = properties(properties(create.inputSchema).presetRequest).appearance
@@ -302,7 +302,7 @@ test('authenticated managed preset tools share storage/history and enforce sourc
     expect(deletion).toContain('wait for agreement')
     expect(deletion).toContain('no deletion permission')
     expect(agentInstructions(false)).toContain(
-      'Deleting an identified preset is authorized only by an explicit user deletion request',
+      'Deleting an identified preset or checkpoint is authorized only by an explicit user deletion request or a later in-Console agreement: otherwise name it, ask and wait.',
     )
     const source = { mode: 'photo', photoId: t.ids[2], groups: ['light'] }
     expect(

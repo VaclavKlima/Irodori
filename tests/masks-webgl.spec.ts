@@ -9,28 +9,30 @@ import {
 } from '../src/shared/masks'
 import { brush, referenceCoverage, referenceStack } from './helpers/mask-reference'
 import { build } from 'esbuild'
-import colorReference from '../assets/tests/references/mask-color/reference.json' with { type: 'json' }
-import { maskColorReferenceMasks, maskColorReferencePoint } from './helpers/mask-color'
+import { maskColorCases, maskColorReferencePoint } from './helpers/mask-color'
 
 test('raster GLSL local color retains independent signed values, Light order, one blend and neutral bypass', async ({
   irodori,
 }) => {
-  const cases = colorReference.cases.map((entry) => ({
+  const cases = maskColorCases('srgb').map((entry) => ({
       id: entry.id,
       packed: [
         ...packLocalMasks(
           {
-            localMasks: maskColorReferenceMasks(entry.id),
+            localMasks: entry.masks,
             maskGeometry: identityMaskGeometry(1, 1),
           },
           { width: 1, height: 1 },
         ),
       ],
-      vectors: colorReference.vectors.filter((v) => v.case === entry.id && v.primaries === 'srgb'),
+      vectors: entry.vectors,
     })),
     results = await irodori.page.evaluate(
       ({ cases, shader, textureWidth, point }) => {
-        const canvas = new OffscreenCanvas(18, 1),
+        const canvas = new OffscreenCanvas(
+            Math.max(...cases.map((entry) => entry.vectors.length)),
+            1,
+          ),
           gl = canvas.getContext('webgl2', { antialias: false })
         if (!gl || !gl.getExtension('EXT_color_buffer_float'))
           throw new Error('Float WebGL is unavailable.')
@@ -76,7 +78,7 @@ result=vec4(applyLocalMasks(pixel.rgb,vec2(${point.join(',')}),white),pixel.a);}
               return item
             },
             output = texture(2)
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 18, 1, 0, gl.RGBA, gl.FLOAT, null)
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, canvas.width, 1, 0, gl.RGBA, gl.FLOAT, null)
           gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer)
           gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, output, 0)
           texture(0)

@@ -47,7 +47,7 @@ export class Presets {
       )
     if (
       input.mode === 'explicit' &&
-      ![12, 13, 14, 15, 16, 17, 18, 19, 20, SETTINGS_VERSION].includes(input.settingsVersion)
+      ![12, 13, 14, 15, 16, 17, 18, 19, 20, 21, SETTINGS_VERSION].includes(input.settingsVersion)
     )
       throw new Error('This preset settings format is unsupported.')
     validatePresetGroups(input.groups)

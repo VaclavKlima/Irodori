@@ -1,17 +1,23 @@
 /* eslint-disable no-empty-pattern -- Playwright requires destructured fixture arguments. */
 import { expect, test } from '@playwright/test'
-import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import sharp from 'sharp'
 import { identity } from '../src/main/export/files'
 import { neutralAdjustments } from '../src/shared/adjustments'
 import { identityCrop } from '../src/shared/crop'
-import { neutralMaskEdge, neutralMaskLight, type ResolvedMask } from '../src/shared/masks'
+import {
+  mergeMaskColor,
+  neutralMaskEdge,
+  neutralMaskLight,
+  type ResolvedMask,
+} from '../src/shared/masks'
 import { hdrJpegFixture } from './hdr-jpeg.helpers'
 import { syntheticMerge } from './merge.helpers'
 import { sourceFor, compare } from './helpers/mask-rendering'
 import { gradientMask } from './helpers/mask-gradients'
 import { transferFixture } from './edit-transfer.helpers'
+import { fixtureFolder } from './folder-storage.helpers'
 import type { ExportSource } from '../src/main/export/types'
 import { PreviewProcess } from '../src/main/preview-process'
 
@@ -29,9 +35,22 @@ test('linear/radial gradients with local Light/Color and corrections share froze
       feather: 50,
     })
   radial.id = crypto.randomUUID()
-  linear.color = { temperature: 18, tint: 7, saturation: -12 }
+  linear.color = mergeMaskColor(
+    { temperature: 18, tint: 7, saturation: -12 },
+    {
+      vibrance: 20,
+      colorMixer: { ranges: { green: { hue: -25 }, blue: { luminance: -20 } } },
+      colorGrading: { tones: { highlights: { hue: 47.5, saturation: 12 } }, balance: 8 },
+    },
+  )
   linear.light = { ...neutralMaskLight, exposureEv: 0.35, highlights: -10 }
-  radial.color = { temperature: -16, tint: -3, saturation: 18 }
+  radial.color = mergeMaskColor(
+    { temperature: -16, tint: -3, saturation: 18 },
+    {
+      colorMixer: { ranges: { yellow: { saturation: 15 } } },
+      colorGrading: { tones: { shadows: { hue: 225, saturation: 8 } } },
+    },
+  )
   radial.light = { ...neutralMaskLight, exposureEv: -0.5, shadows: 12 }
   radial.strokes = [
     { mode: 'subtract', radius: 0.04, feather: 0.7, points: [{ x: 0.6, y: 0.55 }] },
@@ -278,21 +297,15 @@ test('compound coverage freezes SDR/HDR exports independently from source edits 
         partId = crypto.randomUUID(),
         destinationId = crypto.randomUUID(),
         copiedId = crypto.randomUUID()
-      const directory = join(f.root, 'library', 'originals', photoId)
-      await mkdir(directory, { recursive: true })
-      await writeFile(
-        join(directory, source.hdr ? 'original.arw' : 'original.jpg'),
-        await readFile(source.path),
+      const publish = await fixtureFolder(
+        f.library.catalogCommands,
+        join(f.root, `source-${index}`),
       )
-      await f.library.catalogCommands.command({
-        operation: 'original.publish',
-        payload: {
-          photo: { ...source.photo, filename: source.hdr ? 'Sony.ARW' : 'Forest.jpg' },
-          processingIdentity: source.processing.processing!,
-          metadata: source.processing.metadata,
-          createdAt: source.photo.importedAt,
-        },
-      })
+      await publish(
+        { ...source.photo, filename: source.hdr ? 'Sony.ARW' : 'Forest.jpg' },
+        await readFile(source.path),
+        source.processing.metadata,
+      )
       f.library.fullPreviews.validateMaskEdit = async () => {}
       const radius = source.hdr ? 0.025 : 0.3
       const created = await f.library.mutateMasks(photoId, 0, {
@@ -376,7 +389,13 @@ test('compound coverage freezes SDR/HDR exports independently from source edits 
             kind: 'update',
             id: destinationId,
             light: { exposureEv: -0.7 },
-            color: { temperature: -6, saturation: 8 },
+            color: {
+              temperature: -6,
+              saturation: 8,
+              vibrance: 12,
+              colorMixer: { ranges: { green: { hue: -18 } } },
+              colorGrading: { tones: { highlights: { hue: 41.5, saturation: 12 } } },
+            },
           },
         ],
       })
@@ -421,9 +440,11 @@ test('compound coverage freezes SDR/HDR exports independently from source edits 
       await f.restart()
       f.library.fullPreviews.validateMaskEdit = async () => {}
       const restored = await capture()
-      const protectedGroup = restored.processing.adjustments!.localMasks!.find(
+      const destination = restored.processing.adjustments!.localMasks!.find(
         (node) => node.id === destinationId,
-      )!.operands![0]
+      )!
+      expect(destination.color).toEqual(created.settings.maskStack[0].color)
+      const protectedGroup = destination.operands![0]
       expect(protectedGroup.gradient).toEqual(created.settings.maskStack[0].operands![0].gradient)
       expect(protectedGroup.operands).toHaveLength(1)
       // Only the coverage source was edited; its neutral adjustments make its own pixels inert.
@@ -436,8 +457,18 @@ test('compound coverage freezes SDR/HDR exports independently from source edits 
       expect(after.data).toEqual(before.data)
       const latest = await f.library.getEdits(photoId)
       await f.library.mutateMasks(photoId, latest.revision, {
-        operations: [{ kind: 'update', id: destinationId, light: { exposureEv: 0.5 } }],
+        operations: [
+          {
+            kind: 'update',
+            id: destinationId,
+            light: { exposureEv: 0.5 },
+            color: { colorMixer: { ranges: { green: { hue: 12 } } } },
+          },
+        ],
       })
+      expect(
+        frozen.processing.adjustments!.localMasks!.find((node) => node.id === destinationId)!.color,
+      ).toEqual(created.settings.maskStack[0].color)
       expect(
         frozen.processing.adjustments!.localMasks!.find((node) => node.id === destinationId)!.light
           .exposureEv,

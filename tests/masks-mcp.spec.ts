@@ -864,6 +864,97 @@ test('local Texture updates use the advertised root schema, reject invalid batch
   }
 })
 
+test('MCP creative color patches preserve other bands, tones, masks and global edits', async () => {
+  const f = await fixture(),
+    photoId = f.t.ids[0],
+    id = randomUUID(),
+    copy = randomUUID()
+  try {
+    const before = await f.t.library.getEdits(photoId)
+    const request = {
+      photoId,
+      expectedRevision: before.revision,
+      maskMutation: {
+        operations: [
+          { kind: 'create', id, name: 'Sky' },
+          {
+            kind: 'update',
+            id,
+            color: {
+              vibrance: 17,
+              colorMixer: { ranges: { blue: { hue: 15, saturation: -5 } } },
+              colorGrading: { tones: { shadows: { hue: 207.5, saturation: 12 } }, balance: 8 },
+            },
+          },
+          { kind: 'duplicate', id, newId: copy, name: 'Water' },
+        ],
+      },
+    }
+    const schema = (await f.client.listTools()).tools.find(
+      (tool) => tool.name === 'irodori_mutate_masks',
+    )!.inputSchema
+    const validate = new AjvJsonSchemaValidator().getValidator(schema as JsonSchemaType)
+    expect(validate({ ...request, requestId: f.context.requestId }).valid).toBe(true)
+    const saved = await f.call<EditState>('irodori_mutate_masks', request)
+    expect(saved.settings.maskStack[0].color).toEqual(saved.settings.maskStack[1].color)
+    const changed = await f.call<EditState>('irodori_mutate_masks', {
+      photoId,
+      expectedRevision: saved.revision,
+      maskMutation: {
+        operations: [
+          {
+            kind: 'update',
+            id: copy,
+            color: {
+              colorMixer: { ranges: { blue: { luminance: -20 }, aqua: { hue: 12 } } },
+              colorGrading: { tones: { highlights: { saturation: 8 } }, blending: 72 },
+            },
+          },
+        ],
+      },
+    })
+    expect(changed.settings.maskStack[0].color).toMatchObject({
+      vibrance: 17,
+      colorMixer: {
+        ranges: { blue: { hue: 15, saturation: -5, luminance: -20 }, aqua: { hue: 12 } },
+      },
+      colorGrading: {
+        tones: { shadows: { hue: 207.5, saturation: 12 }, highlights: { saturation: 8 } },
+        blending: 72,
+        balance: 8,
+      },
+    })
+    expect(changed.settings.maskStack[1]).toEqual(saved.settings.maskStack[1])
+    expect(changed.settings).toEqual({ ...before.settings, maskStack: changed.settings.maskStack })
+    for (const color of [
+      { vibrance: -101 },
+      { colorMixer: { ranges: { pink: { hue: 1 } } } },
+      { colorGrading: { blending: 101 } },
+    ]) {
+      const bad = {
+        photoId,
+        expectedRevision: changed.revision,
+        maskMutation: { operations: [{ kind: 'update', id, color }] },
+      }
+      expect(validate({ ...bad, requestId: f.context.requestId }).valid).toBe(false)
+      expect((await f.raw('irodori_mutate_masks', bad)).isError).toBe(true)
+    }
+    expect((await f.t.library.getEdits(photoId)).revision).toBe(changed.revision)
+    const undone = await f.call<EditState>('irodori_undo_edit', {
+      photoId,
+      expectedRevision: changed.revision,
+    })
+    expect(undone.settings).toEqual(saved.settings)
+    const redone = await f.call<EditState>('irodori_redo_edit', {
+      photoId,
+      expectedRevision: undone.revision,
+    })
+    expect(redone.settings).toEqual(changed.settings)
+  } finally {
+    await f.close()
+  }
+})
+
 test('local Color partial updates, validation and reset share manual history without changing global white balance', async () => {
   const f = await fixture(),
     photoId = f.t.ids[0],

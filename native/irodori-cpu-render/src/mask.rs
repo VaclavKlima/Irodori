@@ -17,7 +17,7 @@ use std::thread;
 use std::time::Instant;
 
 const REQUEST_BYTES: usize = 848;
-const LOCAL_BYTES: usize = 128;
+const LOCAL_BYTES: usize = (6 + 9 + 52) * 8;
 const MAX_LOCALS: usize = 32;
 const TERMINAL_BYTES: usize = 72;
 const SOURCE_LIMIT: u64 = 512 * 1024 * 1024;
@@ -80,7 +80,7 @@ unsafe extern "C" {
         parameters: *const Params,
         proof: *const f64,
         peak: f64,
-        locals: *const f64,
+        locals: *const Params,
         local_count: u32,
         coverage: *const f32,
         mask: *mut u8,
@@ -130,7 +130,7 @@ struct Request {
     proof: [f64; 9],
     peak: f64,
     parameters: Params,
-    locals: Vec<f64>,
+    locals: Vec<Params>,
 }
 impl Request {
     fn open(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
@@ -172,7 +172,7 @@ impl Request {
         let local_count = integer(&raw, 28) as usize;
         let legacy = local_count == 0 && &raw[..8] == b"MASKCPU3" && integer(&raw, 8) == 3;
         let masked = local_count > 0 && local_count <= MAX_LOCALS
-            && &raw[..8] == b"MASKCPU4" && integer(&raw, 8) == 4;
+            && &raw[..8] == b"MASKCPU5" && integer(&raw, 8) == 5;
         if (!legacy && !masked) || length != REQUEST_BYTES + local_count * LOCAL_BYTES
             || flags & !KNOWN_FLAGS != 0
             || width == 0 || height == 0 || width > 32768 || height > 32768
@@ -207,18 +207,28 @@ impl Request {
             exposure: edits[0], contrast: edits[1], highlights: edits[2],
             shadows: edits[3], whites: edits[4], blacks: edits[5], saturation, vibrance, wb, headroom, flags, creative,
         };
-        let locals: Vec<f64> = (0..local_count * 16)
-            .map(|index| number(&raw, REQUEST_BYTES + index * 8)).collect();
-        for local in locals.chunks_exact(16) {
-            if local.iter().any(|value| !value.is_finite())
-                || local[..7].iter().enumerate().any(|(index, value)|
-                    value.abs() > if index == 0 { 5.0 } else { 100.0 }
+        let mut locals = Vec::with_capacity(local_count);
+        for packet in raw[REQUEST_BYTES..].chunks_exact(LOCAL_BYTES) {
+            let light: [f64; 6] = std::array::from_fn(|i| number(packet, i * 8));
+            let wb: [f64; 9] = std::array::from_fn(|i| number(packet, (6 + i) * 8));
+            let saturation = number(packet, 15 * 8);
+            let vibrance = number(packet, 16 * 8);
+            if light.iter().enumerate().any(|(index, value)|
+                    !value.is_finite() || value.abs() > if index == 0 { 5.0 } else { 100.0 }
                     || if index == 0 { (value * 100.0 - (value * 100.0).round()).abs() > 1e-8 }
                        else { value.fract() != 0.0 })
-                || local[7..].iter().any(|value| value.abs() > 1e6)
+                || wb.iter().any(|value| !value.is_finite() || value.abs() > 1e6)
+                || [saturation, vibrance].iter().any(|v| !v.is_finite() || v.abs() > 100. || v.fract() != 0.)
             {
                 return Err("Invalid frozen local clipping parameters.".into());
             }
+            let creative = crate::creative::decode(packet, 15 * 8, saturation, vibrance)?;
+            let balance = wb != [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+            locals.push(Params {
+                exposure: light[0], contrast: light[1], highlights: light[2],
+                shadows: light[3], whites: light[4], blacks: light[5], saturation, vibrance,
+                wb, headroom: 0., flags: u32::from(balance), creative,
+            });
         }
         Ok(Self { raw, width, height, source_bytes, aces, proof, peak, parameters, locals })
     }
@@ -226,7 +236,7 @@ impl Request {
 
 fn render(context: &Context, request: &Request, input: &[f32], coverage: &[f32], rows: u32, output: &mut [u8]) -> Result<(), String> {
     let pixels = request.width as usize * rows as usize;
-    if input.len() != pixels * 4 || coverage.len() != pixels * (request.locals.len() / 16)
+    if input.len() != pixels * 4 || coverage.len() != pixels * request.locals.len()
         || output.len() != pixels || rows == 0 || rows > STRIP_ROWS {
         return Err("The C++ mask call escaped its exact owned strip spans.".to_owned());
     }
@@ -235,7 +245,7 @@ fn render(context: &Context, request: &Request, input: &[f32], coverage: &[f32],
     let result = unsafe { irodori_mask_render(
         context.0.as_ptr(), input.as_ptr(), request.width, rows, &request.parameters,
         request.proof.as_ptr(), request.peak, request.locals.as_ptr(),
-        (request.locals.len() / 16) as u32, coverage.as_ptr(), output.as_mut_ptr(),
+        request.locals.len() as u32, coverage.as_ptr(), output.as_mut_ptr(),
     ) };
     if result == 1 { Ok(()) } else { Err(bridge_error()) }
 }
@@ -260,7 +270,7 @@ fn render_strip(context: &Context, request: &Request, input: &[f32], coverage: &
             let count = mask.len() / request.width as usize;
             let first = row_start * request.width as usize * 4;
             let rgba = &input[first..first + count * request.width as usize * 4];
-            let local_count = request.locals.len() / 16;
+            let local_count = request.locals.len();
             let coverage_start = row_start * request.width as usize * local_count;
             let local_coverage = &coverage[coverage_start..coverage_start + count * request.width as usize * local_count];
             let worker = thread::Builder::new().name(format!("mask-strip-{index}"))
@@ -276,7 +286,7 @@ fn render_strip(context: &Context, request: &Request, input: &[f32], coverage: &
             let count = caller.len() / request.width as usize;
             let result = catch_unwind(AssertUnwindSafe(|| render(
                 context, request, &input[..count * request.width as usize * 4],
-                &coverage[..count * request.width as usize * (request.locals.len() / 16)], count as u32, caller,
+                &coverage[..count * request.width as usize * request.locals.len()], count as u32, caller,
             )));
             match result {
                 Ok(Ok(())) => {}
@@ -319,7 +329,7 @@ pub fn run(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::E
     let mut input = Vec::new();
     input.try_reserve_exact(strip_pixels * 4)?;
     input.resize(strip_pixels * 4, 0.0f32);
-    let local_count = request.locals.len() / 16;
+    let local_count = request.locals.len();
     let mut coverage = Vec::new();
     coverage.try_reserve_exact(strip_pixels * local_count)?;
     coverage.resize(strip_pixels * local_count, 0.0f32);
@@ -338,7 +348,7 @@ pub fn run(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::E
     let mut pixels = 0u64;
     let mut peak_worker_stack = 0usize;
     let base_owned = input.capacity() * 4 + coverage.capacity() * 4 + mask.capacity()
-        + output.capacity() + request.raw.capacity() + request.locals.capacity() * 8;
+        + output.capacity() + request.raw.capacity() + request.locals.capacity() * std::mem::size_of::<Params>();
     let mut peak_owned = base_owned;
     let timer = Instant::now();
     output.write_all(b"MASKOUT1")?;

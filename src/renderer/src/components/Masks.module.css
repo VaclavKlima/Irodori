@@ -156,6 +156,7 @@
   margin: 2px 0 6px;
 }
 .details {
+  container: mask-details / size;
   flex: 1;
   min-height: 48px;
   overflow-y: auto;
@@ -163,6 +164,15 @@
   scrollbar-gutter: stable;
   padding-right: 2px;
   padding-bottom: 6px;
+}
+/* Leave room for one complete wheel or both rows of swatches. The mask list
+   scrolls independently and keeps at least one row at minimum window size. */
+.panel:not(:has(.error))
+  .details:has(
+    [id='panel-adjustments']:not([hidden])
+      :is([id='mask-color-mixer-controls'], [id='mask-color-grading-controls']):not([hidden])
+  ) {
+  min-height: clamp(48px, 100% - 150px, 104px);
 }
 .section {
   border-bottom: 1px solid var(--line-subtle);

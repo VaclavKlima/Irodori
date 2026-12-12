@@ -18,7 +18,7 @@ export function GradingWheel({
   label: string
   value: GradingTone
   disabled: boolean
-  resetKey?: number
+  resetKey?: number | string
   onChange: (value: Pick<GradingTone, 'hue' | 'saturation'>) => void
   onCommit: () => void
   onCancel: () => void

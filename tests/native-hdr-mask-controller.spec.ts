@@ -9,12 +9,13 @@ import { analyzeHdr, hdrStatistics } from '../src/shared/hdr-statistics'
 import type { NativeHdrMaskDeclined, NativeHdrMaskResult } from '../src/shared/native-hdr-mask'
 import { nativeColorValues, NATIVE_MASK_REQUEST_BYTES } from '../src/shared/native-color-protocol'
 import {
+  NATIVE_LOCAL_MASK_BYTES,
   nativeLocalMaskRoots,
   nativeLocalMaskValues,
 } from '../src/shared/native-local-mask-protocol'
 import { writeNativeCpuMask } from '../src/main/native-cpu-mask-sink'
 import maskColorReference from '../assets/tests/references/mask-color/reference.json' with { type: 'json' }
-import { maskColorReferenceMasks } from './helpers/mask-color'
+import { maskColorCases } from './helpers/mask-color'
 import {
   controllerFixture,
   realNativeExecutable,
@@ -201,11 +202,11 @@ function localPacket(
 ) {
   const count = locals.length,
     height = pixels.length / 4 / width,
-    request = Buffer.alloc(NATIVE_MASK_REQUEST_BYTES + count * 128),
+    request = Buffer.alloc(NATIVE_MASK_REQUEST_BYTES + count * NATIVE_LOCAL_MASK_BYTES),
     source = Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength),
     identity = [1, 0, 0, 0, 1, 0, 0, 0, 1]
-  request.write(count ? 'MASKCPU4' : 'MASKCPU3')
-  request.writeUInt32LE(count ? 4 : 3, 8)
+  request.write(count ? 'MASKCPU5' : 'MASKCPU3')
+  request.writeUInt32LE(count ? 5 : 3, 8)
   request.writeUInt32LE(2 | 16, 12) // Authored Rec.2020 with known headroom.
   request.writeUInt32LE(width, 16)
   request.writeUInt32LE(height, 20)
@@ -223,9 +224,20 @@ function localPacket(
     request.writeDoubleLE(value, 432 + index * 8),
   )
   locals.forEach((local, index) => {
-    expect([7, 16]).toContain(local.length)
-    ;(local.length === 7 ? [...local, ...identity] : local).forEach((value, field) =>
-      request.writeDoubleLE(value, NATIVE_MASK_REQUEST_BYTES + index * 128 + field * 8),
+    const values =
+      local.length === 7
+        ? [
+            ...local.slice(0, 6),
+            ...identity,
+            ...nativeColorValues({ saturation: local[6], vibrance: 0 }),
+          ]
+        : local
+    expect(values.length * 8).toBe(NATIVE_LOCAL_MASK_BYTES)
+    values.forEach((value, field) =>
+      request.writeDoubleLE(
+        value,
+        NATIVE_MASK_REQUEST_BYTES + index * NATIVE_LOCAL_MASK_BYTES + field * 8,
+      ),
     )
   })
   const input: Buffer[] = []
@@ -331,7 +343,7 @@ test('native exact clipping consumes top-first roots in reverse and fractional c
   expect(await localOutput(fractional.request, fractional.input)).toEqual(Buffer.from([4]))
 })
 
-test('native local WB and saturation classify independent Decimal80 mask-color references including fractional and inactive coverage', async () => {
+test('native local WB, intensity, mixer and grading classify independent references including fractional and inactive coverage', async () => {
   const selected = [
       'warm',
       'cool',
@@ -343,19 +355,26 @@ test('native local WB and saturation classify independent Decimal80 mask-color r
       'neutral',
       'zero-coverage',
       'disabled',
+      'vibrance-100',
+      'creative-2',
+      'creative-6',
+      'creative-9',
+      'creative-9-half',
     ],
+    cases = maskColorCases('rec2020'),
     changed = new Set<string>()
   // Authored content and an identity proof matrix isolate the unchanged four-bit
   // predicates from tone rendering. The committed Decimal80 vectors are the
   // independent color oracle; no test-side WB/Light/Lab algorithm is reproduced.
   for (const id of selected) {
-    const entry = maskColorReference.cases.find((item) => item.id === id)!,
-      masks = maskColorReferenceMasks(id),
+    const entry = maskColorReference.cases.find((item) => item.id === id),
+      { masks, vectors: samples } = cases.find((item) => item.id === id)!,
       parameters = { localMasks: masks },
       roots = nativeLocalMaskRoots(parameters),
       values = nativeLocalMaskValues(parameters),
+      stride = NATIVE_LOCAL_MASK_BYTES / 8,
       locals = Array.from({ length: roots.length }, (_, index) =>
-        Array.from(values.subarray(index * 16, (index + 1) * 16)),
+        Array.from(values.subarray(index * stride, (index + 1) * stride)),
       ),
       peak = id === 'warm' || id === 'cool' ? 1.01 : 2,
       luminance = (rgb: number[]) =>
@@ -369,10 +388,8 @@ test('native local WB and saturation classify independent Decimal80 mask-color r
           (Number(y > 1) << 2)
         )
       },
-      vectors = maskColorReference.vectors
-        .filter(
-          (vector) => vector.case === id && vector.primaries === 'rec2020' && vector.white === 1,
-        )
+      vectors = samples
+        .filter((vector) => vector.white === 1)
         .map((vector) => ({ input: vector.input, output: vector.output }))
     // WB is linear. Scaling the independent white vector makes its changed
     // channel cross the selected peak while luminance stays far from white.
@@ -395,8 +412,12 @@ test('native local WB and saturation classify independent Decimal80 mask-color r
     expect(unambiguous.length, id).toBeGreaterThan(0)
     if (unambiguous.some((vector) => classify(vector.input) !== classify(vector.output)))
       changed.add(id)
-    const coverage = roots.map(
-        (root) => entry.masks[masks.findIndex((mask) => mask.id === root.id)].coverage,
+    const coverage = roots.map((root) =>
+        entry
+          ? entry.masks[masks.findIndex((mask) => mask.id === root.id)].coverage
+          : id.endsWith('-half')
+            ? 0.5
+            : 1,
       ),
       pixels = new Float32Array(unambiguous.flatMap((vector) => [...vector.input, 1])),
       packet = localPacket(pixels, locals, new Float32Array(unambiguous.flatMap(() => coverage))),
@@ -409,7 +430,9 @@ test('native local WB and saturation classify independent Decimal80 mask-color r
     }
     expect(await localOutput(packet.request, packet.input), id).toEqual(expected)
   }
-  expect([...changed]).toEqual(expect.arrayContaining(['warm', 'cool', 'saturate', 'desaturate']))
+  expect([...changed]).toEqual(
+    expect.arrayContaining(['warm', 'cool', 'saturate', 'desaturate', 'creative-9']),
+  )
 })
 
 test('native local packet rejects malformed counts, invalid controls and nonfinite GPU coverage', async () => {
@@ -420,6 +443,8 @@ test('native local packet rejects malformed counts, invalid controls and nonfini
     (request: Buffer) => request.writeUInt32LE(0, 28),
     (request: Buffer) => request.writeDoubleLE(6, NATIVE_MASK_REQUEST_BYTES),
     (request: Buffer) => request.writeDoubleLE(NaN, NATIVE_MASK_REQUEST_BYTES + 56),
+    (request: Buffer) => request.writeDoubleLE(101, NATIVE_MASK_REQUEST_BYTES + 16 * 8),
+    (request: Buffer) => request.writeDoubleLE(NaN, NATIVE_MASK_REQUEST_BYTES + 25 * 8),
   ]) {
     const p = make()
     corrupt(p.request)

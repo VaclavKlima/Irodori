@@ -15,13 +15,15 @@ const factorial = (n: number): number => (n <= 1 ? 1 : n * factorial(n - 1))
 /** Compensated color math is restricted to active creative controls in the point kernel. */
 export function creativeColorPrecisionWgsl(
   primaries: ColorPrimaries,
-  binding: number,
+  binding: number | 'mask',
   power: string,
 ): string {
+  const local = binding === 'mask'
   return `
 ${colorIntensityWgsl(primaries, power)}
-@group(0) @binding(${binding}) var<storage,read> creativeColorData:array<vec4f>;
-${compensatedScalarWgsl('cc', 'creativeColorData[2].z')}
+${local ? '' : `@group(0) @binding(${binding}) var<storage,read> creativeColorData:array<vec4f>;`}
+fn ccRead(index:u32)->vec4f {return ${local ? 'maskData' : 'creativeColorData'}[index];}
+${compensatedScalarWgsl('cc', local ? 'maskData[9].w' : 'creativeColorData[2].z')}
 ${creativeColorPrecisionBody(primaries, power)}
 `
 }
@@ -36,7 +38,7 @@ fn ccPairEqual(a:vec2f,b:vec2f)->bool {return all(a==b);}
 fn ccRgbEqual(a:vec3f,b:vec3f)->bool {return all(a==b);}
 fn ccZero(a:vec2f)->bool {return ccPairEqual(a,vec2f(0.));}
 fn ccEqual(a:array<vec2f,3>,b:array<vec2f,3>)->bool {return ccPairEqual(a[0],b[0]) && ccPairEqual(a[1],b[1]) && ccPairEqual(a[2],b[2]);}
-fn ccParameter(base:u32,index:u32,channel:u32)->vec2f {return vec2f(creativeColorData[base+2u*index][channel],creativeColorData[base+2u*index+1u][channel]);}
+fn ccParameter(base:u32,index:u32,channel:u32)->vec2f {return vec2f(ccRead(base+2u*index)[channel],ccRead(base+2u*index+1u)[channel]);}
 ${matrix('ccToXyz', RGB_TO_XYZ[primaries])}
 ${matrix('ccFromXyz', XYZ_TO_RGB[primaries])}
 fn ccSmooth(x:vec2f)->vec2f {
@@ -142,7 +144,7 @@ fn ccMixer(value:array<vec2f,3>,selected:CcSelection,base:u32)->array<vec2f,3> {
 }
 fn ccGradeAmounts(y:vec2f,base:u32)->array<vec2f,3> {
   let empty:array<vec2f,3>=array<vec2f,3>(vec2f(0.),vec2f(0.),vec2f(0.));
-  if(creativeColorData[base].w==0.) {return empty;}
+  if(ccRead(base).w==0.) {return empty;}
   var weights:array<vec2f,3>=array<vec2f,3>(vec2f(1.,0.),vec2f(0.),vec2f(0.));
   let positive:bool=ccLess(vec2f(0.),y);
   if(positive) {
@@ -180,7 +182,7 @@ fn ccResult(rgb:vec3f,original:array<vec2f,3>,value:array<vec2f,3>)->vec3f {
   let result:array<vec2f,3>=ccFromXyz(xyz);return vec3f(ccValue(result[0]),ccValue(result[1]),ccValue(result[2]));
 }
 fn creativeColorApplyAt(rgb:vec3f,base:u32)->vec3f {
-  let header:vec4f=creativeColorData[base];
+  let header:vec4f=ccRead(base);
   if(ccPairEqual(header.zw,vec2f(0.))) {return applyColorIntensity(rgb,header.xy);}
   let source:array<vec2f,3>=ccLab(array<vec2f,3>(vec2f(rgb.x,0.),vec2f(rgb.y,0.),vec2f(rgb.z,0.)));
   let colored:vec3f=ccResult(rgb,source,ccIntensity(source,header.xy));

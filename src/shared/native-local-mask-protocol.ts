@@ -2,9 +2,14 @@ import type { AdjustmentParameters } from './adjustments'
 import { maskColorBalanceMatrices } from './mask-color'
 import { clippingCoverageMasks } from './clipping-coverage'
 import { maskCapabilities, validateMaskColor, validateMaskLight } from './masks'
-import { NATIVE_MASK_REQUEST_BYTES } from './native-color-protocol'
+import {
+  nativeColorValues,
+  NATIVE_COLOR_PACKET_BYTES,
+  NATIVE_MASK_REQUEST_BYTES,
+} from './native-color-protocol'
 
-export const NATIVE_LOCAL_MASK_BYTES = 128
+/** Six Light values, the Rec.2020 balance matrix and one standard color packet. */
+export const NATIVE_LOCAL_MASK_BYTES = 15 * 8 + NATIVE_COLOR_PACKET_BYTES
 
 /** Top-first roots match the GPU coverage strip's pixel-major component order. */
 export const nativeLocalMaskRoots = clippingCoverageMasks
@@ -27,8 +32,8 @@ export function nativeLocalMaskValues(
       mask.light.shadows,
       mask.light.whites,
       mask.light.blacks,
-      mask.color.saturation,
       ...(maskColorBalanceMatrices(mask.color)?.rec2020 ?? [1, 0, 0, 0, 1, 0, 0, 0, 1]),
+      ...nativeColorValues({ ...mask.color, vibrance: mask.color.vibrance ?? 0 }),
     ]),
   )
 }
@@ -45,7 +50,7 @@ export function nativeMaskRequestLength(request: Uint8Array): number {
   if (
     count > maskCapabilities.maxMasks ||
     request.byteLength !== length ||
-    (count === 0 ? magic !== 'MASKCPU3' || version !== 3 : magic !== 'MASKCPU4' || version !== 4)
+    (count === 0 ? magic !== 'MASKCPU3' || version !== 3 : magic !== 'MASKCPU5' || version !== 5)
   )
     throw new Error('Invalid admitted mask request.')
   return length

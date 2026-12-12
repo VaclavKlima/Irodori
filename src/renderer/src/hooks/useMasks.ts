@@ -1321,7 +1321,7 @@ export function useMasks(
       })
     },
     commitLight: () => safely(flush()),
-    changeColor: (key: keyof MaskColor, value: number) => {
+    changeColor: (patch: Partial<MaskColor>) => {
       if (!available || !selected || !state || !photoId) return
       const previous = draftRef.current
       const prior =
@@ -1338,7 +1338,7 @@ export function useMasks(
         photoId,
         revision: state.revision,
         maskId: selected.id,
-        color: { ...(prior?.color ?? selected.color), [key]: value },
+        color: { ...(prior?.color ?? selected.color), ...patch },
       })
     },
     commitColor: () => safely(flush()),

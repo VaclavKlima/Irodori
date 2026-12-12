@@ -352,6 +352,11 @@ test(
                 id: maskId,
                 edge: { featherPx: 2, shiftPx: 1 },
                 light: { exposureEv: 0.25 },
+                color: {
+                  vibrance: 12,
+                  colorMixer: { ranges: { blue: { luminance: -20 } } },
+                  colorGrading: { tones: { highlights: { hue: 35, saturation: 8 } } },
+                },
               },
             ],
           }),
@@ -363,6 +368,11 @@ test(
         base: selection.base,
         edge: { featherPx: 2, shiftPx: 1 },
         light: { exposureEv: 0.25 },
+        color: {
+          vibrance: 12,
+          colorMixer: { ranges: { blue: { luminance: -20 } } },
+          colorGrading: { tones: { highlights: { hue: 35, saturation: 8 } } },
+        },
       })
       const coverage = await page.evaluate(
         async ({ photoId, maskId, revision }) => {

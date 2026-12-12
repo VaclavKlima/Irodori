@@ -1,5 +1,6 @@
 import { registeredFixtureSource } from './folder-storage.helpers'
 import { navigateInspector, openInspectorTool } from './inspector.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { mkdir, readFile } from 'node:fs/promises'
@@ -236,13 +237,7 @@ test('grading wheel groups repeated keys and pointer moves, cancels capture and 
   await expect(grade.getByRole('spinbutton', { name: 'Hue value', exact: true })).toHaveValue(
     '180.0',
   )
-  await (
-    await app.browserWindow(page)
-  ).evaluate((window) => {
-    window.unmaximize()
-    window.setContentSize(1100, 700)
-  })
-  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1100, 700])
+  await setEditorContentSize(app, page, 1100, 700)
   await activateButton(page.getByTestId('console-toggle'))
   // Hidden Wayland windows do not provide Playwright's post-resize animation stability.
   // Scroll the real inspector directly and assert its native content-size bounds below.
