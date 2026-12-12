@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto'
 import { constants, accessSync, lstatSync, realpathSync, type Stats } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import type { FolderLocation, Photo } from '../shared/contracts'
-import { PORTABLE_SETTINGS_FILE } from './portable-folder'
+import type { FolderLocation, FolderStatistics, Photo } from '../shared/contracts'
+import { inspectPortableFolder, PORTABLE_SETTINGS_FILE } from './portable-folder'
+import { rawDecoderId } from './processing/formats'
 
 export interface RegisteredFolder {
   id: string
@@ -70,6 +72,46 @@ export function folderAccess(directory: string): FolderLocation['availability'] 
   }
 }
 
+export const directoryIdentity = (stat: Stats) => JSON.stringify([stat.dev, stat.ino])
+
+/** An empty mount point or a different drive at the same path isn't the registered folder.
+ * Only display and availability polling reuse a successful check of an unchanged file. */
+export function registeredFolderAccess(
+  folder: IndexedFolder,
+  verified?: Map<string, string>,
+): FolderLocation['availability'] {
+  if (folder.displaced) return 'offline'
+  const access = folderAccess(folder.directory)
+  if (access === 'offline') {
+    verified?.delete(folder.id)
+    return access
+  }
+  try {
+    if (folder.portableId) {
+      const key =
+        verified &&
+        JSON.stringify([
+          folder.directory,
+          folder.portableId,
+          fileWitness(lstatSync(join(folder.directory, PORTABLE_SETTINGS_FILE))),
+        ])
+      if (key && verified.get(folder.id) === key) return access
+      if (inspectPortableFolder(folder.directory, false, null)?.folderId !== folder.portableId)
+        return 'offline'
+      if (key) verified.set(folder.id, key)
+    } else if (
+      folder.watchIdentity &&
+      directoryIdentity(lstatSync(folder.directory)) !== folder.watchIdentity
+    ) {
+      return 'offline'
+    }
+    return access
+  } catch {
+    verified?.delete(folder.id)
+    return 'offline'
+  }
+}
+
 export function referencedPath(
   source: Pick<FolderSource, 'directory' | 'filename' | 'derived'>,
 ): string {
@@ -96,6 +138,18 @@ const locations = `SELECT id,directory,portable_id AS portableId,displaced,direc
 
 export class FolderSources {
   constructor(private db: DatabaseSync) {}
+  private verifiedLocations = new Map<string, string>()
+
+  location(folder: IndexedFolder): FolderLocation {
+    return {
+      id: folder.id,
+      name: basename(folder.directory) || folder.directory,
+      path: folder.directory,
+      previous: Boolean(folder.displaced),
+      availability: registeredFolderAccess(folder, this.verifiedLocations),
+      watching: folder.watchIdentity !== null,
+    }
+  }
   initialize(): void {
     this.db
       .exec(`CREATE TABLE IF NOT EXISTS folder_locations (id TEXT PRIMARY KEY, directory TEXT NOT NULL UNIQUE, portable_id TEXT NOT NULL);
@@ -125,6 +179,71 @@ export class FolderSources {
   atDirectory(directory: string): IndexedFolder | undefined {
     return this.db.prepare(locations + ' WHERE NOT displaced AND directory=?').get(directory) as
       IndexedFolder | undefined
+  }
+  /** Settings reads the index on demand, never the originals or preview caches. */
+  statistics(): FolderStatistics {
+    const rows = this.db
+      .prepare(
+        `
+      SELECT folder_id, CASE WHEN derived THEN 'Merge' ELSE json_extract(photo,'$.format') END AS format,
+        COUNT(*) AS photos, SUM(CASE WHEN derived THEN 0 ELSE json_extract(photo,'$.bytes') END) AS bytes,
+        COUNT(*) FILTER (WHERE json_extract(photo,'$.sourceStatus')='offline') AS offline
+      FROM folder_sources JOIN photos ON photos.id=photo_id GROUP BY folder_id,format
+    `,
+      )
+      .all() as {
+      folder_id: string
+      format: string
+      photos: number
+      bytes: number
+      offline: number
+    }[]
+    const byFolder: FolderStatistics['byFolder'] = Object.create(null)
+    const counts = new Map<string, number>()
+    for (const row of rows) {
+      const totals = (byFolder[row.folder_id] ??= { photos: 0, originalBytes: 0, offline: 0 })
+      totals.photos += row.photos
+      totals.originalBytes += row.bytes
+      totals.offline += row.offline
+      const format = rawDecoderId(row.format)
+        ? 'RAW'
+        : row.format === 'JPG'
+          ? 'JPEG'
+          : row.format === 'TIF'
+            ? 'TIFF'
+            : row.format
+      counts.set(format, (counts.get(format) ?? 0) + row.photos)
+    }
+    return {
+      byFolder,
+      formats: Array.from(counts, ([format, count]) => ({ format, count })).sort(
+        (a, b) => b.count - a.count || a.format.localeCompare(b.format),
+      ),
+    }
+  }
+  /** Bind confirmation to the registration and exact members, not the path or a count.
+   * A discovery, relocation or same-count substitution invalidates the question. */
+  removal(id: string, expected?: string) {
+    if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid folder ID.')
+    const folder = this.folder(id)
+    if (!folder) throw new Error('This folder is no longer in the Library.')
+    const ids = this.db
+      .prepare('SELECT photo_id FROM folder_sources WHERE folder_id=? ORDER BY photo_id')
+      .all(id)
+      .map((row) => String(row.photo_id))
+    const token = createHash('sha256')
+      .update(JSON.stringify([folder, ids]))
+      .digest('hex')
+    if (expected !== undefined && expected !== token)
+      throw new Error('The folder changed. Review its photos and confirm removal again.')
+    return { folder, ids, token }
+  }
+  forget(id: string): void {
+    // The photo deletion trigger records exclusions, so clear them *after* removing members.
+    this.db.prepare('DELETE FROM discovery_exclusions WHERE folder_id=?').run(id)
+    this.db.prepare('DELETE FROM folder_watches WHERE folder_id=?').run(id)
+    this.db.prepare('DELETE FROM folder_locations WHERE id=?').run(id)
+    this.db.prepare('DELETE FROM displaced_folder_locations WHERE id=?').run(id)
   }
   setWatch(id: string, identity: string | null, excluded: string[]): void {
     if (identity === null) {

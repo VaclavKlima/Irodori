@@ -231,6 +231,11 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
     (event: LibraryEvent) => {
       if (!event.libraryChanged) return
       const previous = current.current
+      if (event.removedFolderId && event.removedFolderId === scope.current) {
+        request.current++
+        scope.current = undefined
+        setFolderId(undefined)
+      }
       if (event.deletedIds?.length) {
         request.current++
         selectionRevision.current++

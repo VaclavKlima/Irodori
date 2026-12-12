@@ -343,6 +343,18 @@ export class CatalogMutations {
           if (folder.replaces) sources.displace(folder.replaces, folder.directory)
           sources.putFolder(folder)
         })
+      case 'folder.remove':
+        return this.transaction(() => {
+          const sources = new FolderSources(this.db)
+          const { id, token } = command.payload
+          const { ids } = sources.removal(id, token)
+          const remove = this.db.prepare('DELETE FROM photos WHERE id=?')
+          for (const photoId of ids) {
+            remove.run(photoId)
+            this.stacks.repairRemoval(photoId)
+          }
+          sources.forget(id)
+        })
       case 'folder.watch': {
         const { id, identity, excluded } = command.payload
         return this.transaction(() => new FolderSources(this.db).setWatch(id, identity, excluded))
@@ -381,7 +393,13 @@ export class CatalogMutations {
           bindPortableEdits(this.db, command.payload.portable)
         })
       case 'folder.source':
-        return this.transaction(() => new FolderSources(this.db).putEntry(command.payload))
+        return this.transaction(() => {
+          // A slow hash check must not recreate membership removed during the read.
+          const { witness, photoId, folderId } = command.payload
+          this.db
+            .prepare('UPDATE folder_sources SET witness=? WHERE photo_id=? AND folder_id=?')
+            .run(witness, photoId, folderId)
+        })
       case 'original.publish':
         return this.transaction(() => {
           const { photo, processingIdentity, metadata, capture, createdAt } = command.payload

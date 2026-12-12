@@ -21,9 +21,186 @@ import { PORTABLE_SETTINGS_FILE } from '../src/main/portable-folder'
 import { hashFile, identity } from '../src/main/export/files'
 import { PreviewEngine } from '../src/main/preview-engine'
 import { gate } from './camera-import.helpers'
+import { DEFAULT_BROWSE_QUERY } from '../src/shared/browse'
 
 const image = resolve('tests/fixtures/photos/alpine-lake.jpg')
 const differentImage = resolve('tests/fixtures/photos/mountain-ridge.jpg')
+
+test('counts indexed originals and removes only a confirmed previous folder, preserving the active folder and its edits', async () => {
+  const t = await setup()
+  try {
+    const raw = join(t.root, 'Raw')
+    const original = join(t.root, 'Original')
+    await mkdir(raw)
+    await copyFile(image, join(raw, 'same.jpg'))
+    await t.service.openPaths([raw])
+    const [old] = t.service.list().photos
+    await t.service.updateEdits(old.id, { exposureEv: 1 }, 0)
+    await t.service.setFolderWatching(old.folderId!, true)
+    const before = t.service.prepareFolderRemoval(old.folderId!)
+    await rename(raw, original)
+    await mkdir(raw)
+    await copyFile(differentImage, join(raw, 'same.jpg'))
+    await t.service.openPaths([raw], false, async () => 'open-as-new')
+    const active = t.service.list().photos.find((p) => p.id !== old.id)!
+    await t.service.updateEdits(active.id, { exposureEv: -1 }, 0)
+    const previousSettings = await readFile(join(original, PORTABLE_SETTINGS_FILE))
+    const newSettings = await readFile(join(raw, PORTABLE_SETTINGS_FILE))
+    expect(t.service.getFolderStatistics()).toEqual({
+      byFolder: {
+        [old.folderId!]: { photos: 1, originalBytes: (await stat(image)).size, offline: 1 },
+        [active.folderId!]: {
+          photos: 1,
+          originalBytes: (await stat(differentImage)).size,
+          offline: 0,
+        },
+      },
+      formats: [{ format: 'JPEG', count: 2 }],
+    })
+    await expect(t.service.removeFolder(old.folderId!, before.token)).rejects.toThrow(
+      'folder changed',
+    )
+    const target = t.service.prepareFolderRemoval(old.folderId!)
+    expect(target).toMatchObject({
+      count: 1,
+      folder: { previous: true, watching: true, availability: 'offline' },
+    })
+    await expect(t.service.removeFolder(active.folderId!, target.token)).rejects.toThrow(
+      'folder changed',
+    )
+    await t.service.saveWorkspaceState({
+      state: {
+        query: { ...DEFAULT_BROWSE_QUERY, folderId: old.folderId },
+        activeId: old.id,
+        rangeAnchorId: old.id,
+      },
+      selection: { added: [old.id, active.id], removed: [] },
+    })
+    await t.service.removeFolder(old.folderId!, target.token)
+    expect(t.service.listFolders()).toMatchObject([
+      { id: active.folderId, previous: false, watching: false },
+    ])
+    expect(t.service.getWorkspaceState()).toMatchObject({
+      activePhoto: null,
+      selected: [{ id: active.id }],
+      state: { rangeAnchorId: null },
+    })
+    expect(t.service.getWorkspaceState().state?.query.folderId).toBeUndefined()
+    expect(t.service.list().photos).toEqual([active])
+    expect((await t.service.getEdits(active.id)).settings.exposureEv).toBe(-1)
+    expect(await readFile(join(raw, PORTABLE_SETTINGS_FILE))).toEqual(newSettings)
+    expect(await readFile(join(original, PORTABLE_SETTINGS_FILE))).toEqual(previousSettings)
+    await t.service.openPaths([original])
+    const restored = t.service.list().photos.find((p) => p.id !== active.id)!
+    expect(restored.id).not.toBe(old.id)
+    expect((await t.service.getEdits(restored.id)).settings.exposureEv).toBe(1)
+  } finally {
+    await t.close()
+  }
+})
+
+test('rejects stale folder membership and removes watched, read-only and empty registrations without deleting files', async () => {
+  const t = await setup()
+  const a = join(t.root, 'Watched'),
+    b = join(t.root, 'Read only'),
+    empty = join(t.root, 'Empty')
+  try {
+    for (const dir of [a, b, empty]) await mkdir(dir)
+    await copyFile(image, join(a, 'one.jpg'))
+    await copyFile(differentImage, join(b, 'other.jpeg'))
+    await t.service.openPaths([a, b, empty])
+    const id = (path: string) => t.service.listFolders().find((f) => f.path === path)!.id
+    const watchId = id(a),
+      other = id(b),
+      emptyId = id(empty)
+    expect(() => t.service.prepareFolderRemoval(a)).toThrow('Invalid folder ID')
+    await t.service.setFolderWatching(watchId, true)
+    const stale = t.service.prepareFolderRemoval(watchId)
+    await copyFile(differentImage, join(a, 'two.jpg'))
+    await t.service.folderDiscovery.check()
+    await expect(t.service.removeFolder(watchId, stale.token)).rejects.toThrow('folder changed')
+    expect(t.service.folderPhotoIds(watchId)).toHaveLength(2)
+    const all = t.service.list().photos.map((p) => p.id)
+    await t.service.groupPhotos(
+      all,
+      t.service.folderPhotoIds(watchId)[0],
+      t.service.listStacks().revision,
+    )
+    await t.service.removeFolder(watchId, t.service.prepareFolderRemoval(watchId).token)
+    expect(t.service.listStacks().stacks).toEqual([])
+    expect(t.service.list().photos).toMatchObject([{ folderId: other }])
+    await copyFile(image, join(a, 'later.jpg'))
+    await t.service.folderDiscovery.check()
+    expect(t.service.list().total).toBe(1)
+    expect(await hashFile(join(a, 'one.jpg'))).toBe(await hashFile(image))
+    await chmod(join(b, PORTABLE_SETTINGS_FILE), 0o444)
+    const readOnly = t.service.prepareFolderRemoval(other)
+    expect(readOnly.folder.availability).toBe('read-only')
+    await t.service.removeFolder(other, readOnly.token)
+    expect(await hashFile(join(b, 'other.jpeg'))).toBe(await hashFile(differentImage))
+    const target = t.service.prepareFolderRemoval(emptyId)
+    expect(target.count).toBe(0)
+    await t.service.removeFolder(emptyId, target.token)
+    expect(t.service.listFolders()).toEqual([])
+    expect(t.service.getFolderStatistics()).toEqual({ byFolder: {}, formats: [] })
+    for (const dir of [a, b, empty]) expect(await readdir(dir)).toContain(PORTABLE_SETTINGS_FILE)
+  } finally {
+    await t.close()
+  }
+})
+
+test('disconnected drives keep their counts, edits and watch until explicitly removed offline', async () => {
+  const t = await setup()
+  try {
+    const drive = join(t.root, 'Drive'),
+      unplugged = join(t.root, 'Disconnected')
+    await mkdir(drive)
+    await copyFile(image, join(drive, 'photo.jpg'))
+    await t.service.openPaths([drive])
+    const [photo] = t.service.list().photos
+    const id = photo.folderId!
+    await t.service.updateEdits(photo.id, { exposureEv: 1 }, 0)
+    await t.service.setFolderWatching(id, true)
+    const lastKnown = t.service.getFolderStatistics().byFolder[id]
+    await rename(drive, unplugged)
+    await t.service.refreshFolders(true)
+    expect(t.service.listFolders()).toMatchObject([
+      { id, availability: 'offline', watching: true, previous: false },
+    ])
+    expect(t.service.getFolderStatistics().byFolder[id]).toEqual({ ...lastKnown, offline: 1 })
+    // An unmounted drive can leave an empty mount directory; don't initialize it.
+    await mkdir(drive)
+    await t.service.refreshFolders(true)
+    expect(t.service.listFolders()[0].availability).toBe('offline')
+    expect(await readdir(drive)).toEqual([])
+    await copyFile(differentImage, join(drive, 'photo.jpg'))
+    await t.service.folderDiscovery.check()
+    expect(t.service.list().photos).toMatchObject([{ id: photo.id, sourceStatus: 'offline' }])
+    await rename(drive, drive + '-other')
+    await rename(unplugged, drive)
+    await t.service.refreshFolders(true)
+    expect(t.service.listFolders()).toMatchObject([{ id, availability: 'online', watching: true }])
+    expect(t.service.getFolderStatistics().byFolder[id]).toEqual(lastKnown)
+    expect((await t.service.getEdits(photo.id)).settings.exposureEv).toBe(1)
+    await copyFile(differentImage, join(drive, 'new.jpg'))
+    await t.service.folderDiscovery.check()
+    expect(t.service.getFolderStatistics().byFolder[id].photos).toBe(2)
+    await rename(drive, unplugged)
+    const settings = await readFile(join(unplugged, PORTABLE_SETTINGS_FILE))
+    const target = t.service.prepareFolderRemoval(id)
+    expect(target.folder.availability).toBe('offline')
+    await t.service.removeFolder(id, target.token)
+    await rename(unplugged, drive)
+    await t.service.refreshFolders(true)
+    await t.service.folderDiscovery.check()
+    expect(t.service.listFolders()).toEqual([])
+    expect(t.service.list().total).toBe(0)
+    expect(await readFile(join(drive, PORTABLE_SETTINGS_FILE))).toEqual(settings)
+    expect(await hashFile(join(drive, 'photo.jpg'))).toBe(await hashFile(image))
+  } finally {
+    await t.close()
+  }
+})
 
 test('discovers only new originals directly in opted-in folders, including an initially empty folder', async () => {
   const t = await setup()

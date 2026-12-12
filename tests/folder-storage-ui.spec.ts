@@ -15,6 +15,8 @@ import type { ElectronApplication, Locator } from '@playwright/test'
 import { expect, test } from './electron.fixture'
 import { setEditorContentSize } from './editor-window-size.helpers'
 import { PORTABLE_SETTINGS_FILE } from '../src/main/portable-folder'
+import { captureWindow } from './window-capture.helpers'
+import { testUiMode } from '../scripts/test-ui-mode.mjs'
 
 async function pick(app: ElectronApplication, paths: string[]) {
   await app.evaluate(({ dialog }, filePaths) => {
@@ -279,6 +281,115 @@ test('reopens a deleted and recreated folder once, without reusing the previous 
     (await restarted.page.evaluate((id) => window.irodori.getEdits(id), fresh.id)).settings
       .exposureEv,
   ).toBe(0)
+  await setEditorContentSize(restarted.app, restarted.page, 1100, 700)
+  await activateButton(restarted.page.getByTestId('console-toggle'))
+  await expect(restarted.page.getByTestId('console-panel')).toBeVisible()
+  await activateButton(restarted.page.getByRole('button', { name: 'Library', exact: true }))
+  const picker = restarted.page.getByRole('combobox', { name: 'Photo folder' })
+  await picker.selectOption(original.folderId!)
+  const manage = restarted.page.getByRole('button', { name: 'Manage folders…' })
+  await activateButton(manage)
+  const settings = restarted.page.getByRole('dialog', { name: 'Settings', exact: true })
+  const previous = settings.getByRole('button', { name: /^Raw \(previous folder\),/ })
+  await expect(previous).toHaveAttribute('aria-expanded', 'true')
+  await expect(settings).toContainText('2 folders · 2 photos · 1 offline folder')
+  if (testUiMode() === 'foreground')
+    await captureWindow(restarted.app, restarted.page, info.outputPath('folder-settings.png'))
+  await activateButton(settings.getByRole('button', { name: 'Statistics', exact: true }))
+  await expect(
+    settings.locator('dl div').filter({ hasText: 'Offline photos' }).locator('dd'),
+  ).toHaveText('1')
+  await expect(settings.getByText('JPEG', { exact: false })).toContainText('2')
+  if (testUiMode() === 'foreground')
+    await captureWindow(restarted.app, restarted.page, info.outputPath('folder-statistics.png'))
+  await activateButton(settings.getByRole('button', { name: /Raw \(previous folder\)/ }))
+  const remove = settings.getByRole('button', { name: 'Remove from Library…' })
+  await activateButton(remove)
+  const confirmation = restarted.page.getByRole('dialog', {
+    name: 'Remove “Raw (previous folder)” from Library?',
+  })
+  await expect(confirmation).toContainText(
+    'The current Raw folder and its 1 photo will stay in your Library.',
+  )
+  await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  if (testUiMode() === 'foreground')
+    await captureWindow(restarted.app, restarted.page, info.outputPath('folder-confirmation.png'))
+  await restarted.page.keyboard.press('Escape')
+  await expect(confirmation).toHaveCount(0)
+  await expect(previous).toBeVisible()
+  await activateButton(remove)
+  await activateButton(
+    confirmation.getByRole('button', { name: 'Remove from Library', exact: true }),
+  )
+  await expect(settings).toContainText('1 folder · 1 photo')
+  await expect(previous).toHaveCount(0)
+  await activateButton(settings.getByRole('button', { name: 'Close Settings' }))
+  await expect(manage).toBeFocused()
+  await expect(picker).toHaveValue('')
+  await expect(restarted.page.getByTestId('browse-selection-count')).toContainText('1 matching')
+  const final = await irodori.restart()
+  await expect(final.page.getByRole('combobox', { name: 'Photo folder' })).toHaveValue('')
+  expect(await final.page.evaluate(() => window.irodori.listPhotoFolders())).toMatchObject([
+    { id: current.id },
+  ])
+  expect(
+    await final.page.evaluate(async () => (await window.irodori.listPhotos()).photos),
+  ).toMatchObject([{ id: fresh.id }])
+  expect(await readFile(file)).toEqual(await readFile('tests/fixtures/photos/mountain-ridge.jpg'))
+})
+
+test('Settings opens, filters, watches and relocates real folders and removes the last empty one', async ({
+  irodori,
+}, info) => {
+  const { app, page } = irodori
+  const empty = info.outputPath('New captures')
+  const moved = info.outputPath('Relocated')
+  await mkdir(empty)
+  const gear = page.getByRole('button', { name: 'Settings', exact: true })
+  await activateButton(gear)
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await expect(settings).toContainText('Your Library has no folders')
+  await pick(app, [empty])
+  await activateButton(settings.getByRole('button', { name: 'Open Folder…' }))
+  const row = settings.getByRole('button', { name: /^New captures,/ })
+  await expect(row).toHaveAttribute('aria-expanded', 'true')
+  const search = settings.getByRole('searchbox', { name: 'Find a folder' })
+  await search.fill('unknown')
+  await expect(row).toHaveCount(0)
+  await activateButton(settings.getByRole('button', { name: 'Clear filters' }))
+  await activateButton(row)
+  const watch = settings.getByRole('switch', { name: 'Watch for new photos' })
+  await watch.press('Space')
+  await expect(watch).toBeChecked()
+  const filter = settings.getByRole('combobox', { name: 'Filter folders' })
+  await filter.selectOption('watched')
+  await expect(row).toBeVisible()
+  await search.fill(empty)
+  await expect(row).toBeVisible()
+  await rename(empty, moved)
+  await filter.selectOption('offline')
+  await expect(row).toBeVisible({ timeout: 10000 })
+  await expect(row).toContainText('Last known')
+  await expect(settings).toContainText('Watching is paused until the folder reconnects.')
+  await activateButton(settings.getByRole('button', { name: 'Remove from Library…' }))
+  const offline = page.getByRole('dialog', { name: 'Remove “New captures” from Library?' })
+  await expect(offline).toContainText('If the drive is only disconnected, choose Cancel.')
+  await activateButton(offline.getByRole('button', { name: 'Cancel' }))
+  await expect(watch).toBeChecked()
+  await pick(app, [moved])
+  await activateButton(settings.getByRole('button', { name: 'Locate Folder…' }))
+  await expect(settings.getByRole('button', { name: /^Relocated,/ })).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  )
+  await activateButton(settings.getByRole('button', { name: 'Remove from Library…' }))
+  const confirm = page.getByRole('dialog', { name: 'Remove “Relocated” from Library?' })
+  await expect(confirm).toContainText('stops watching')
+  await activateButton(confirm.getByRole('button', { name: 'Remove from Library', exact: true }))
+  await expect(settings).toContainText('Your Library has no folders')
+  await page.keyboard.press('Escape')
+  await expect(gear).toBeFocused()
+  expect(await readdir(moved)).toEqual([PORTABLE_SETTINGS_FILE])
 })
 
 test('imports a card photo into a recreated destination while keeping the card file', async ({

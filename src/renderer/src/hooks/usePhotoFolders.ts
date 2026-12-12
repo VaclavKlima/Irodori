@@ -19,6 +19,7 @@ export function usePhotoFolders(active: boolean, onError: (message: string) => v
         return (
           folder.id === other.id &&
           folder.name === other.name &&
+          folder.previous === other.previous &&
           folder.availability === other.availability &&
           folder.watching === other.watching &&
           folder.path === other.path
@@ -71,8 +72,6 @@ export function usePhotoFolders(active: boolean, onError: (message: string) => v
         await window.irodori.setFolderWatching(opened.folderId, true)
       if (opened) await reload()
       return opened
-    } catch (error) {
-      onError(String(error))
     } finally {
       busy.current = false
       setOpening(false)
@@ -84,8 +83,6 @@ export function usePhotoFolders(active: boolean, onError: (message: string) => v
     setLocating(folderId)
     try {
       if (await window.irodori.locatePhotoFolder(folderId)) await reload()
-    } catch (error) {
-      onError(String(error))
     } finally {
       locatingRef.current = false
       setLocating(null)
@@ -96,8 +93,6 @@ export function usePhotoFolders(active: boolean, onError: (message: string) => v
     try {
       await window.irodori.setFolderWatching(id, watching)
       await reload()
-    } catch (error) {
-      onError(String(error))
     } finally {
       setSavingWatch(false)
     }

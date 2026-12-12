@@ -41,6 +41,7 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   FolderRegistrationConflict,
   FolderSources,
+  directoryIdentity,
   fileWitness,
   folderAccess,
   referencedPath,
@@ -55,7 +56,7 @@ import {
   type PortableBinding,
 } from './portable-folder'
 import { createImportStaging, recoverImportStaging } from './import-staging'
-import { directoryIdentity, FolderDiscovery, resolveWatchedFolder } from './folder-discovery'
+import { FolderDiscovery, resolveWatchedFolder } from './folder-discovery'
 import { recoverImportPartial } from './import-partial'
 import { matchesImportName, publishImportFile } from './import-destination'
 import { LibraryAdmission } from './library-admission'
@@ -69,6 +70,7 @@ import {
   type BackgroundTask,
   type ForegroundActivity,
   type FolderLocation,
+  type FolderRemoval,
   type ImportCandidate,
   type ImportReview,
   type ImportReviewChunk,
@@ -1209,13 +1211,39 @@ export class PhotoLibrary {
   }
 
   listFolders(): FolderLocation[] {
-    return this.folderSources.folders().map((f) => ({
-      id: f.id,
-      name: (basename(f.directory) || f.directory) + (f.displaced ? ' (previous folder)' : ''),
-      path: f.directory,
-      availability: f.displaced ? 'offline' : folderAccess(f.directory),
-      watching: f.watchIdentity !== null,
-    }))
+    return this.folderSources.folders().map((folder) => this.folderSources.location(folder))
+  }
+  getFolderStatistics() {
+    return this.folderSources.statistics()
+  }
+  prepareFolderRemoval(id: string): FolderRemoval {
+    const { folder, ids, token } = this.folderSources.removal(id)
+    return { folder: this.folderSources.location(folder), count: ids.length, token }
+  }
+  async removeFolder(id: string, token: string): Promise<void> {
+    if (typeof token !== 'string' || !hashPattern.test(token))
+      throw new Error('Confirm the folder removal first.')
+    this.assertFolderRemovable(id)
+    const { ids } = this.folderSources.removal(id, token)
+    const task = this.startRemoval(ids, { id, token })!
+    await task.work
+    if (task.snapshot.status !== 'completed')
+      throw new Error(task.errors[0]?.message ?? task.snapshot.title)
+  }
+  private assertFolderRemovable(id: string) {
+    if (
+      this.session?.destination?.id === id &&
+      (this.session.accepting || this.session.phase === 'importing')
+    )
+      throw new Error('Finish or cancel the import into this folder before removing it.')
+    if (
+      [...this.tasks.values()].some(
+        ({ snapshot }) =>
+          (snapshot.kind === 'open' || snapshot.kind === 'merge') &&
+          (snapshot.status === 'running' || snapshot.status === 'cancelling'),
+      )
+    )
+      throw new Error('Finish opening or merging photos before removing a folder.')
   }
   async setFolderWatching(id: string, watching: boolean): Promise<void> {
     this.admission.assertTask()
@@ -1269,25 +1297,17 @@ export class PhotoLibrary {
     let changed = false
     for (const folder of this.folderSources.folders()) {
       if (folder.displaced) continue
-      const availability = folderAccess(folder.directory)
+      const { availability } = this.folderSources.location(folder)
       const dir = await lstat(folder.directory).catch(() => undefined)
       const signature = JSON.stringify([availability, dir?.dev, dir?.ino])
       if (availabilityOnly && signature === this.observedFolders.get(folder.id)) continue
       this.observedFolders.set(folder.id, signature)
-      let matchingFolder = true
-      if (availability !== 'offline' && folder.portableId) {
-        try {
-          matchingFolder =
-            inspectPortableFolder(folder.directory, false, null)?.folderId === folder.portableId
-        } catch {
-          matchingFolder = false
-        }
-      }
       for (const source of this.folderSources.entries(folder.id)) {
         const photo = this.find(source.photoId)
         if (!photo) continue
-        let status = matchingFolder ? this.folderSources.status(source) : ('changed' as const)
-        if (matchingFolder && status === 'changed') {
+        let status =
+          availability === 'offline' ? ('offline' as const) : this.folderSources.status(source)
+        if (status === 'changed') {
           const path = referencedPath(source)
           if ((await realpath(path).catch(() => undefined)) === path) {
             const before = await lstat(path).catch(() => undefined)
@@ -1586,8 +1606,7 @@ export class PhotoLibrary {
         if (discoveryWitness) {
           this.assertRecovered()
           const current = this.folderSources.folder(folder.id)
-          const watched =
-            current?.directory === folder.directory && (await resolveWatchedFolder(current))
+          const watched = current?.directory === folder.directory && resolveWatchedFolder(current)
           if (
             !watched ||
             this.folderSources.excludedFromDiscovery(folder.id, name) ||
@@ -3276,6 +3295,52 @@ export class PhotoLibrary {
   }
 
   deletePhotos(ids: string[]): string | null {
+    return this.startRemoval(ids)?.snapshot.id ?? null
+  }
+
+  /** Unlike a selection, a registration and all its members must disappear together. */
+  private async forgetFolder(
+    folder: { id: string; token: string },
+    ids: string[],
+    signal: AbortSignal,
+  ) {
+    await this.scheduler.mutate(async () => {
+      this.assertRecovered()
+      this.assertFolderRemovable(folder.id)
+      this.folderSources.removal(folder.id, folder.token)
+      const blocked: string[] = []
+      let removed = false
+      try {
+        for (const id of ids) {
+          signal.throwIfAborted()
+          blocked.push(id)
+          await this.fullPreviews.beginRemoval(id)
+        }
+        signal.throwIfAborted()
+        if (this.exports?.leased(ids) || this.merges.leased(ids))
+          throw new Error('Finish the export or merge before removing this folder.')
+        await this.write({ operation: 'folder.remove', payload: folder })
+        removed = true
+        this.observedFolders.delete(folder.id)
+        this.folderDiscovery.watchChanged(folder.id, false)
+        if (!this.closed) {
+          const replacementId = this.db
+            .prepare('SELECT id FROM photos ORDER BY imported_at DESC,rowid DESC LIMIT 1')
+            .get()?.id as string | undefined
+          this.emit({
+            libraryChanged: true,
+            removedFolderId: folder.id,
+            deletedIds: ids,
+            replacementId,
+          })
+        }
+      } finally {
+        for (const id of blocked) this.fullPreviews.endRemoval(id, removed)
+      }
+    }, signal)
+  }
+
+  private startRemoval(ids: string[], folder?: { id: string; token: string }) {
     this.admission.assertTask()
     if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !hashPattern.test(id)))
       throw new Error('Invalid photo selection.')
@@ -3288,19 +3353,26 @@ export class PhotoLibrary {
       throw new Error(
         'Close the merge review or cancel its task before removing source photographs.',
       )
-    const photos = [...new Set(ids)]
-      .map((id) => this.find(id))
-      .filter((photo): photo is Photo => Boolean(photo))
-    if (!photos.length) return null
+    const photos = folder
+      ? []
+      : [...new Set(ids)]
+          .map((id) => this.find(id))
+          .filter((photo): photo is Photo => Boolean(photo))
+    if (!photos.length && !folder) return null
+    const targets = folder ? ids : photos.map((p) => p.id)
     const id = randomUUID()
     const task = {
       snapshot: {
         id,
         kind: 'delete',
-        title: 'Removing photos from Library',
+        title: folder ? 'Removing folder from Library' : 'Removing photos from Library',
         status: 'running',
-        progress: { completed: 0, total: photos.length, unit: 'items' },
-        items: { completed: 0, total: photos.length, label: 'photos removed from Library' },
+        progress: { completed: 0, total: folder ? 1 : photos.length, unit: 'items' },
+        items: {
+          completed: 0,
+          total: folder ? 1 : photos.length,
+          label: folder ? 'folder removed from Library' : 'photos removed from Library',
+        },
         errorCount: 0,
       } as BackgroundTask,
       errors: [] as TaskErrorPage['errors'],
@@ -3309,17 +3381,17 @@ export class PhotoLibrary {
     }
     this.tasks.set(id, task)
     this.changed()
-    for (const photo of photos) this.checkpointRemovals.add(photo.id)
+    for (const id of targets) this.checkpointRemovals.add(id)
     task.work = Promise.all(
-      photos.flatMap((photo) => [
-        this.editComparisons.remove(photo.id),
-        this.retouch?.beginRemoval(photo.id),
-        this.depthBlur.remove(photo.id),
-        this.objectSelections.beginRemoval(photo.id),
-        this.maskPreviews.beginRemoval(photo.id),
-        this.photoDiagnostics.beginRemoval(photo.id),
-        this.maskEdges.beginRemoval(photo.id),
-        this.maskRanges.beginRemoval(photo.id),
+      targets.flatMap((id) => [
+        this.editComparisons.remove(id),
+        this.retouch?.beginRemoval(id),
+        this.depthBlur.remove(id),
+        this.objectSelections.beginRemoval(id),
+        this.maskPreviews.beginRemoval(id),
+        this.photoDiagnostics.beginRemoval(id),
+        this.maskEdges.beginRemoval(id),
+        this.maskRanges.beginRemoval(id),
       ]),
     )
       .then(() =>
@@ -3329,6 +3401,11 @@ export class PhotoLibrary {
             try {
               if (this.session && this.session.phase !== 'importing')
                 await this.dispose(this.session.id)
+              if (folder) {
+                await this.forgetFolder(folder, targets, task.abort.signal)
+                task.snapshot.items!.completed = task.snapshot.progress!.completed = 1
+                return
+              }
               for (const photo of photos) {
                 if (task.abort.signal.aborted) break
                 task.snapshot.detail = photo.filename
@@ -3384,16 +3461,18 @@ export class PhotoLibrary {
             } catch (error) {
               task.errors.push({ filename: 'Library', message: errorMessage(error) })
             } finally {
-              task.snapshot.status = task.abort.signal.aborted
-                ? 'cancelled'
-                : task.errors.length
-                  ? 'failed'
-                  : 'completed'
-              task.snapshot.title = task.abort.signal.aborted
-                ? 'Removal cancelled'
-                : task.errors.length
-                  ? 'Removal finished with errors'
-                  : 'Removed from Library'
+              task.snapshot.status =
+                task.abort.signal.aborted && !(folder && task.snapshot.items!.completed)
+                  ? 'cancelled'
+                  : task.errors.length
+                    ? 'failed'
+                    : 'completed'
+              task.snapshot.title =
+                task.snapshot.status === 'cancelled'
+                  ? 'Removal cancelled'
+                  : task.errors.length
+                    ? 'Removal finished with errors'
+                    : 'Removed from Library'
               task.snapshot.errorCount = task.errors.length
               task.snapshot.detail = undefined
               task.snapshot.finishedAt = Date.now()
@@ -3415,22 +3494,22 @@ export class PhotoLibrary {
         }
       })
       .finally(async () => {
-        for (const photo of photos) {
-          this.checkpointRemovals.delete(photo.id)
-          this.objectSelections.endRemoval(photo.id)
-          this.retouch?.endRemoval(photo.id)
-          if (!this.find(photo.id))
+        for (const id of targets) {
+          this.checkpointRemovals.delete(id)
+          this.objectSelections.endRemoval(id)
+          this.retouch?.endRemoval(id)
+          if (!this.find(id))
             await Promise.all([
-              this.retouchAssets.removePhoto(photo.id),
-              rm(join(this.root, 'cache', 'browsing', photo.id), { recursive: true, force: true }),
+              this.retouchAssets.removePhoto(id),
+              rm(join(this.root, 'cache', 'browsing', id), { recursive: true, force: true }),
             ]).catch(() => undefined)
-          this.maskPreviews.endRemoval(photo.id)
-          this.photoDiagnostics.endRemoval(photo.id)
-          this.maskEdges.endRemoval(photo.id)
-          this.maskRanges.endRemoval(photo.id)
+          this.maskPreviews.endRemoval(id)
+          this.photoDiagnostics.endRemoval(id)
+          this.maskEdges.endRemoval(id)
+          this.maskRanges.endRemoval(id)
         }
       })
-    return id
+    return task
   }
 
   private hasCaptureTask(): boolean {

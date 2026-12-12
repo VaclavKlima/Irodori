@@ -1,9 +1,14 @@
-# Irodori 0.3.6 for Linux x86-64
+# Irodori 0.3.7 for Linux x86-64
 
 This is the unsigned portable photo editor, tested on Bazzite. Extract the whole
 directory, keep it somewhere you own, then run `./irodori` from that directory.
 No root access, Node.js installation or build is needed. Choose **Open Folder**
 to work on your own photos. Do not copy just the executable.
+
+Choose **Manage folders…** in Library to watch, locate or remove a folder.
+Disconnected drives stay listed as **Offline**. Reconnect the original drive to
+resume watching. **Remove from Library…** does not delete files or saved edits
+on disk. Use **Settings → Statistics** to see counts and sizes by folder.
 
 If you deleted a photo folder and created another at the same path, select it
 and choose **Open as new folder**. No rename is needed. The previous photos

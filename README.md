@@ -9,10 +9,10 @@ Irodori (彩り, Japanese for “an arrangement of colors”) is a desktop photo
 
 ## Install Irodori
 
-- **[Download for Mac (Apple Silicon)](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/Irodori-0.3.6-macos-arm64.zip)** — macOS 26 or later, M-series chip. [Verify, install and open](docs/install.md#macos-download). This build is not Apple-notarized.
-- **[Download for Linux x86-64](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/Irodori-0.3.6-linux-x64.tar.zst)** — unsigned portable app tested on Bazzite. [Verify, unpack and launch](docs/install.md#linux-download).
+- **[Download for Mac (Apple Silicon)](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/Irodori-0.3.6-macos-arm64.zip)** — [0.3.6](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.6) for macOS 26 or later, M-series chip. [Verify, install and open](docs/install.md#macos-download). This build is not Apple-notarized.
+- **[Download for Linux x86-64](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.7/Irodori-0.3.7-linux-x64.tar.zst)** — [0.3.7](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.7), an unsigned portable app tested on Bazzite. [Verify, unpack and launch](docs/install.md#linux-download).
 
-Both downloads are [Irodori 0.3.6](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.6). No developer tools or account are needed for manual editing. There is no Intel Mac or Windows download.
+No developer tools or account are needed for manual editing. There is no Intel Mac or Windows download.
 
 The bundled **Select Sky** model is [noncommercial only (CC BY-NC 4.0)](assets/app/object-selection/automatic/NOTICE). This restriction does not apply to Irodori’s own code or its manual editing tools.
 
@@ -32,6 +32,8 @@ Use your own photo or save one of these practice JPEGs by [Václav Klíma](asset
 1. Choose **Open Folder** and pick the writable folder where you saved the photo. Use **Import** instead if you want to copy it from a card or drive.
 2. Double-click the photo to open it in **Editor** and try the edit above. For a light adjustment, click **Before** and **After** above the photo to compare, or choose **Split** and drag the divider.
 3. Choose **Export → High quality** and pick a destination. The edit becomes a separate JPEG; your original stays untouched.
+
+**Keep photos on an external drive?** In 0.3.7, [Manage folders…](docs/using-irodori.md#manage-folders-and-view-statistics) in Library shows which folders are offline. Reconnect a drive to resume watching, or remove a folder from the Library without deleting its files.
 
 ## Inside the Edit
 

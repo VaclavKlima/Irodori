@@ -78,6 +78,7 @@ export function AllPhotos({
   onOpenFolder,
   folderId,
   onFolderChange,
+  onManageFolders,
   folders,
   locating,
   onLocate,
@@ -103,6 +104,7 @@ export function AllPhotos({
   onOpenFolder: () => void
   folderId?: string
   onFolderChange: (id?: string) => void
+  onManageFolders: () => void
   folders: FolderLocation[]
   locating: string | null
   onLocate: (id: string) => void
@@ -645,9 +647,18 @@ export function AllPhotos({
     >
       <div className={styles.toolbar}>
         <h1>Library</h1>
-        <label className={styles.grouping}>
+        <div className={styles.grouping}>
           <FolderSelect folders={folders} selected={folderId} onChange={onFolderChange} />
-        </label>
+          <button
+            type="button"
+            className={styles.foldAll}
+            data-focus-key="manage-folders"
+            aria-haspopup="dialog"
+            onClick={onManageFolders}
+          >
+            Manage folders…
+          </button>
+        </div>
         <label className={styles.search}>
           <Search size={15} />
           <input

@@ -469,6 +469,9 @@ const api: IrodoriApi = {
   openPhotoSources: (kind, recursive) =>
     ipcRenderer.invoke('library:open-sources', kind, recursive),
   listPhotoFolders: () => ipcRenderer.invoke('library:folders'),
+  getFolderStatistics: () => ipcRenderer.invoke('library:folder-statistics'),
+  prepareFolderRemoval: (id) => ipcRenderer.invoke('library:prepare-folder-removal', id),
+  removePhotoFolder: (id, token) => ipcRenderer.invoke('library:remove-folder', id, token),
   refreshPhotoFolders: (availabilityOnly = false) =>
     ipcRenderer.invoke('library:refresh-folders', availabilityOnly),
   locatePhotoFolder: (id) => ipcRenderer.invoke('library:locate-folder', id),

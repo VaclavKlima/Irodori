@@ -8,6 +8,16 @@ In **Library**, search by filename, camera, lens or capture date. Double-click a
 
 If you delete a folder and create another with the same name, choose it with **Open Folder** or as your **Import** destination. When Irodori asks, choose **Open as new folder** to keep using that path. The previous folder’s photos stay offline in the Library; their edits are never applied to the new photos. If the current folder has saved edits of its own, it keeps them. If you moved the original instead, choose **Locate previous folder…** and select it. **Cancel** leaves both folders alone.
 
+### Manage folders and view statistics
+
+Choose **Settings → Folders**, or **Manage folders…** next to the folder picker in Library to go straight to the selected folder. Search by name or path, or filter by availability or watching. Expand a row to change watching, locate an offline folder, or choose **Remove from Library…**. If the same path appears twice, the **Previous folder** badge identifies the older entry.
+
+**External drive disconnected?** Leave the folder in the Library. It stays **Offline** with its last known counts and sizes. Watching pauses until the original folder is available again. Reconnect the drive at the same path, or choose **Locate Folder…** if the drive mounts somewhere else. Use **Remove from Library…** only if you want to forget the folder on this device.
+
+Check the folder and photo count before confirming. Removal stops watching and removes just that folder and its photos from this device’s Library, including offline photos. It does not delete original files, merge results or saved edits on disk, or remove separately opened subfolders. Reopen the original folder with its settings file to bring back its photos and saved edits. Removing a folder cannot recover files you previously deleted.
+
+**Settings → Statistics** shows the Library’s photo count, offline photos, formats and sizes by folder. Select a folder to manage it. Sizes are the last known sizes of indexed originals, not disk usage. Merge results count as photos but do not add to original size. **Settings → Preview memory** keeps the separate RAM and GPU memory budgets; choose **Apply** to save changes.
+
 ### Watch for new photos
 
 For a folder that keeps receiving photos, such as game screenshots, choose **Open and Watch Folder…** from the **Open Folder** menu. If the folder is already open, select it in **Library** and enable **Watch for new photos**. Irodori checks it in the background when enabled, after launch, and about every two minutes while running. New images appear in place without copying files, opening Import, or switching the photo you’re editing. Each batch gets one status-bar message and, when Irodori is in the background, a silent desktop notification if your system allows it.

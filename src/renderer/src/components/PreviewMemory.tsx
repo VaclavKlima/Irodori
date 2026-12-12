@@ -1,6 +1,5 @@
 import { Button } from './ui/Controls'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { X } from 'lucide-react'
 import {
   DEFAULT_RESOURCE_SETTINGS,
   RESOURCE_MIB,
@@ -11,12 +10,14 @@ import {
   type ResourceSettings,
   type ResourceSettingsView,
 } from '../../../shared/resource-policy'
-import styles from './ResourceSettingsDialog.module.css'
+import styles from './PreviewMemory.module.css'
 
 interface Props {
   load: () => Promise<ResourceSettingsView>
   save: (settings: ResourceSettings) => Promise<ResourceSettingsView>
   onClose: () => void
+  onDirtyChange: (dirty: boolean) => void
+  onSaving: (saving: boolean) => void
 }
 
 interface BudgetDraft {
@@ -177,8 +178,7 @@ function BudgetField({
   )
 }
 
-export function ResourceSettingsDialog({ load, save, onClose }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null)
+export function PreviewMemory({ load, save, onClose, onDirtyChange, onSaving }: Props) {
   const cancel = useRef<HTMLButtonElement>(null)
   const loadOnOpen = useRef(load)
   const life = useRef<{
@@ -196,19 +196,11 @@ export function ResourceSettingsDialog({ load, save, onClose }: Props) {
   const [saveError, setSaveError] = useState('')
 
   useLayoutEffect(() => {
-    const owner = life.current,
-      element = dialog.current,
-      previousFocus = document.activeElement
+    const owner = life.current
     owner.mounted = true
-    element?.showModal()
     cancel.current?.focus()
     return () => {
       owner.mounted = false
-      element?.close()
-      queueMicrotask(() => {
-        if (!owner.mounted && previousFocus instanceof HTMLElement && previousFocus.isConnected)
-          previousFocus.focus({ preventScroll: true })
-      })
     }
   }, [])
 
@@ -253,15 +245,14 @@ export function ResourceSettingsDialog({ load, save, onClose }: Props) {
     unknownGpu = state?.policy.vram.capacityStatus === 'unknown',
     fallbackBytes = automatic?.vram.fallbackBytes ?? state?.policy.vram.fallbackBytes
 
-  function close() {
-    if (life.current.saving) return
-    onClose()
-  }
+  const dirty = changed || !!ram.error || !!vram.error
+  useLayoutEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange])
 
   async function apply() {
     if (!canApply || life.current.saving) return
     life.current.saving = true
     setSaving(true)
+    onSaving(true)
     setSaveError('')
     try {
       const result = await save(validateResourceSettings(settings))
@@ -273,7 +264,10 @@ export function ResourceSettingsDialog({ load, save, onClose }: Props) {
       if (life.current.mounted) setSaveError(error instanceof Error ? error.message : String(error))
     } finally {
       life.current.saving = false
-      if (life.current.mounted) setSaving(false)
+      if (life.current.mounted) {
+        setSaving(false)
+        onSaving(false)
+      }
     }
   }
 
@@ -283,24 +277,13 @@ export function ResourceSettingsDialog({ load, save, onClose }: Props) {
   }
 
   return (
-    <dialog
-      ref={dialog}
-      className={styles.dialog}
+    <section
+      className={styles.page}
       aria-labelledby={`${prefix}-heading`}
       aria-describedby={`${prefix}-scope ${prefix}-limits`}
       aria-busy={loading || saving}
-      onKeyDown={(event) => event.stopPropagation()}
-      onCancel={(event) => {
-        event.preventDefault()
-        close()
-      }}
     >
-      <header className={styles.header}>
-        <h2 id={`${prefix}-heading`}>Preview memory</h2>
-        <Button type="button" aria-label="Close memory settings" disabled={saving} onClick={close}>
-          <X size={16} />
-        </Button>
-      </header>
+      <h2 id={`${prefix}-heading`}>Preview memory</h2>
       <form
         id={`${prefix}-form`}
         className={styles.body}
@@ -389,7 +372,7 @@ export function ResourceSettingsDialog({ load, save, onClose }: Props) {
           {saving ? 'Saving settings…' : 'Changes are saved only when you apply.'}
         </p>
         <div>
-          <Button ref={cancel} type="button" disabled={saving} onClick={close}>
+          <Button ref={cancel} type="button" disabled={saving} onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" type="submit" form={`${prefix}-form`} disabled={!canApply}>
@@ -397,6 +380,6 @@ export function ResourceSettingsDialog({ load, save, onClose }: Props) {
           </Button>
         </div>
       </footer>
-    </dialog>
+    </section>
   )
 }
