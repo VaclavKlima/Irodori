@@ -10,7 +10,7 @@ Irodori (彩り, Japanese for “an arrangement of colors”) is a desktop photo
 ## Install Irodori
 
 - **[Download for Mac (Apple Silicon)](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/Irodori-0.3.6-macos-arm64.zip)** — [0.3.6](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.6) for macOS 26 or later, M-series chip. [Verify, install and open](docs/install.md#macos-download). This build is not Apple-notarized.
-- **[Download for Linux x86-64](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.7/Irodori-0.3.7-linux-x64.tar.zst)** — [0.3.7](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.7), an unsigned portable app tested on Bazzite. [Verify, unpack and launch](docs/install.md#linux-download).
+- **[Download for Linux x86-64](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.8/Irodori-0.3.8-linux-x64.tar.zst)** — [0.3.8](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.8), an unsigned portable app tested on Bazzite. [Verify, unpack and launch](docs/install.md#linux-download).
 
 No developer tools or account are needed for manual editing. There is no Intel Mac or Windows download.
 
@@ -40,7 +40,7 @@ Use your own photo or save one of these practice JPEGs by [Václav Klíma](asset
   <img src="assets/readme/library/folders.webp" alt="The Japan · 2025 folder is offline with watching enabled. Statistics counts its three photos among six in the Library: five JPEGs and one RAW.">
 </picture>
 
-Keep your originals on an external drive. In Irodori 0.3.7, [**Library → Manage folders…**](docs/using-irodori.md#manage-folders-and-view-statistics) shows each folder’s last known photo count and size, even when the drive is disconnected. **Settings → Statistics** includes offline photos in the totals.
+Keep your originals on an external drive. Since Irodori 0.3.7, [**Library → Manage folders…**](docs/using-irodori.md#manage-folders-and-view-statistics) shows each folder’s last known photo count and size, even when the drive is disconnected. **Settings → Statistics** includes offline photos in the totals.
 
 Reconnect the drive at the same location to resume watching, or choose **Locate Folder…** if the folder moved. **Remove from Library…** forgets the folder on this device without deleting originals or saved edits.
 
