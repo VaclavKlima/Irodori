@@ -33,7 +33,16 @@ Use your own photo or save one of these practice JPEGs by [Václav Klíma](asset
 2. Double-click the photo to open it in **Editor** and try the edit above. For a light adjustment, click **Before** and **After** above the photo to compare, or choose **Split** and drag the divider.
 3. Choose **Export → High quality** and pick a destination. The edit becomes a separate JPEG; your original stays untouched.
 
-**Keep photos on an external drive?** In 0.3.7, [Manage folders…](docs/using-irodori.md#manage-folders-and-view-statistics) in Library shows which folders are offline. Reconnect a drive to resume watching, or remove a folder from the Library without deleting its files.
+## Your photos, your folders
+
+<picture>
+  <source media="(max-width: 1023px)" srcset="assets/readme/library/folders-compact.webp">
+  <img src="assets/readme/library/folders.webp" alt="The Japan · 2025 folder is offline with watching enabled. Statistics counts its three photos among six in the Library: five JPEGs and one RAW.">
+</picture>
+
+Keep your originals on an external drive. In Irodori 0.3.7, [**Library → Manage folders…**](docs/using-irodori.md#manage-folders-and-view-statistics) shows each folder’s last known photo count and size, even when the drive is disconnected. **Settings → Statistics** includes offline photos in the totals.
+
+Reconnect the drive at the same location to resume watching, or choose **Locate Folder…** if the folder moved. **Remove from Library…** forgets the folder on this device without deleting originals or saved edits.
 
 ## Inside the Edit
 

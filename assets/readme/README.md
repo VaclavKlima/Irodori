@@ -29,6 +29,14 @@ The JPEGs retain the camera preview’s sRGB appearance and full 1616 × 1080 fr
 
 To rebuild both layouts from the three JPEGs and bundled Lato fonts, run `node assets/readme/field-notes/compose.mjs` from the repository root with the project’s npm dependencies installed. It writes only `gallery.webp` and `gallery-compact.webp` beside the samples. The wide layout is a three-photo strip; at 600 CSS pixels and below the dragon leads, with the other two photographs underneath. No camera files, network access or running editor are needed.
 
+## Your photos, your folders
+
+The [wide](library/folders.webp) and [compact](library/folders-compact.webp) layouts pair crops of **Settings → Folders** and **Statistics** from the same isolated [Irodori 0.3.7](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.7) session. The folder names are examples. The counts, sizes and format chart come from the app. No photographs appear in the artwork.
+
+To recapture, use a fresh profile and temporary copies of the [Sony ARW](../../tests/fixtures/README.md) in **Alps** and the [five JPEG fixtures](../../tests/fixtures/photos/CREDITS.md) split between **Japan · 2025** (alpine lake, coastal dunes and quiet valley), **Studio** (mountain ridge) and **Wildlife** (forest light). Watch **Japan · 2025**, then rename its temporary parent to simulate a disconnected drive. Check that the folder is **Offline** and Statistics shows three offline photos out of six.
+
+Capture both views at 2×, abbreviate the temporary path prefix and crop to the relevant controls. Keep the two panels side by side on wide screens. At 1023 CSS pixels and below, stack them and omit the size column so the controls stay legible beside GitHub’s repository sidebar. Use the bundled [Lato](../app/fonts/lato/OFL.txt) for captions. Keep only the finished, metadata-free WebPs here.
+
 ## Inside the Edit
 
 The eight [feature spreads](inside-the-edit/README.md) pair Václav Klíma’s photographs with real Irodori controls. Their credits, capture notes and publication scope are separate from the Field Notes practice downloads.
