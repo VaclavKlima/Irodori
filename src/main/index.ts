@@ -1731,6 +1731,19 @@ app
       trusted(event)
       return library!.listFolders()
     })
+    handleLibraryRequest('library:folder-statistics', (event) => {
+      trusted(event)
+      return library!.getFolderStatistics()
+    })
+    handleLibraryRequest('library:prepare-folder-removal', (event, id: string) => {
+      trusted(event)
+      return library!.prepareFolderRemoval(id)
+    })
+    handleLibraryRequest('library:remove-folder', (event, id: string, token: string) => {
+      trusted(event)
+      if (picking) throw new Error('Close the file picker first.')
+      return library!.removeFolder(id, token)
+    })
     handleLibraryRequest('library:set-folder-watch', (event, id: string, watching: boolean) => {
       trusted(event)
       return library!.setFolderWatching(id, watching)

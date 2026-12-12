@@ -10,6 +10,7 @@ import {
   type WorkspaceSnapshot,
 } from '../shared/workspace'
 import type { BrowseStore } from './browse'
+import { FolderSources } from './folder-sources'
 import type { CollectionAnchor } from '../shared/collections'
 import { validPresetWorkspace, DEFAULT_PRESET_WORKSPACE } from '../shared/presets'
 
@@ -60,8 +61,11 @@ export class WorkspaceStore {
         ) as { id: string } | undefined
       return row ? { id: row.id, index: value.index, inset: value.inset } : null
     }
+    const query = { ...state.query }
+    if (query.folderId && !new FolderSources(this.db).folder(query.folderId)) delete query.folderId
     return {
       ...state,
+      query,
       activeId: live(state.activeId),
       editorFocusId: live(state.editorFocusId),
       libraryFocusId: live(state.libraryFocusId),

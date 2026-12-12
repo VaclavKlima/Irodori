@@ -14,7 +14,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
 import sharp from 'sharp'
@@ -412,6 +412,18 @@ for (const version of [MERGE_VERSION] as const)
         width: f.result.asset.width,
         height: f.result.asset.height,
       })
+      const location = library.listFolders().find((folder) => folder.path === remounted)!
+      expect(library.getFolderStatistics().byFolder[location.id]).toMatchObject({
+        photos: 1,
+        originalBytes: 0,
+      })
+      await library.removeFolder(location.id, library.prepareFolderRemoval(location.id).token)
+      expect(library.listFolders()).toEqual([])
+      const bundle = join(remounted, basename(resultPath))
+      expect(await readFile(join(bundle, 'linear.f32'))).toEqual(frozenMaster)
+      expect(await readFile(join(bundle, 'manifest.json'))).toEqual(frozenManifest)
+      await library.openPaths([bundle])
+      expect(await library.getEditHistory(id)).toEqual(history)
     } finally {
       await library.close()
       await f.close()

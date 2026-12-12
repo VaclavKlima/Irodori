@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import type { FolderLocation } from '../../../shared/contracts'
-import { sourceStatusLabel } from './photo-source-status'
+import { folderLabel, sourceStatusLabel } from './photo-source-status'
 
 export function FolderSelect({
   folders,
@@ -13,7 +13,10 @@ export function FolderSelect({
 }) {
   const names = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const folder of folders) counts.set(folder.name, 1 + (counts.get(folder.name) ?? 0))
+    for (const folder of folders) {
+      const label = folderLabel(folder)
+      counts.set(label, 1 + (counts.get(label) ?? 0))
+    }
     return counts
   }, [folders])
   return (
@@ -26,7 +29,7 @@ export function FolderSelect({
       <option value="">All Photos</option>
       {folders.map((folder) => (
         <option key={folder.id} value={folder.id} title={folder.path}>
-          {names.get(folder.name) === 1 ? folder.name : folder.path}
+          {folderLabel(folder, names.get(folderLabel(folder)) !== 1)}
           {folder.availability === 'online' ? '' : ` · ${sourceStatusLabel(folder.availability)}`}
         </option>
       ))}

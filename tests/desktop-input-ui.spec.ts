@@ -22,6 +22,7 @@ test('Select All never selects app chrome, including the native Edit command', a
   )
   await expect.poll(() => selectedText(page)).toBe('')
   await activateButton(page.getByRole('button', { name: 'Settings', exact: true }))
+  await activateButton(page.getByRole('button', { name: 'Preview memory', exact: true }))
   const cancel = page.getByRole('button', { name: 'Cancel', exact: true })
   await cancel.press('ControlOrMeta+a')
   expect(await selectedText(page)).toBe('')

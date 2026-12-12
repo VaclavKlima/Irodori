@@ -2,6 +2,7 @@ import type { ElectronApplication, Page } from '@playwright/test'
 import { readFile, readdir } from 'node:fs/promises'
 import { expect, test } from './electron.fixture'
 import { importPhotos } from './import.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { isolateTrash } from './photo-actions.helpers'
 import { browseSources, holdBrowseSelections, seedLargeBrowser } from './all-photos.helpers'
 import { DEFAULT_BROWSE_QUERY } from '../src/shared/browse'
@@ -23,12 +24,7 @@ async function browse(page: Page, count: number) {
 }
 
 async function minimumConsole(app: ElectronApplication, page: Page) {
-  const window = await app.browserWindow(page)
-  await window.evaluate((window) => {
-    window.unmaximize()
-    window.setContentSize(1100, 700)
-  })
-  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1100, 700])
+  await setEditorContentSize(app, page, 1100, 700)
   await page.getByTestId('console-toggle').click()
   await expect(page.getByTestId('console-panel')).toBeVisible()
 }
@@ -247,9 +243,12 @@ test('queued range and section gestures retain their query and deletion waits be
   const { app, page } = await irodori.restart()
   const trash = await isolateTrash(app)
   await browse(page, 75)
+  const [destination] = await page.evaluate(() => window.irodori.listPhotoFolders())
+  await expect(page.getByRole('combobox', { name: 'Photo folder' })).toHaveValue(destination.id)
+  const originalQuery = { ...DEFAULT_BROWSE_QUERY, folderId: destination.id }
   const references = await page.evaluate(
     (query) => window.irodori.getBrowseSection(query, '2026-10-04'),
-    DEFAULT_BROWSE_QUERY,
+    originalQuery,
   )
   await browserCard(page, references[0].id).click()
   const hold = await holdBrowseSelections(app)
@@ -269,8 +268,8 @@ test('queued range and section gestures retain their query and deletion waits be
         h.calls.map((call) => ({ channel: call.channel, query: call.query })),
       ),
     ).toEqual([
-      { channel: 'browse:range', query: DEFAULT_BROWSE_QUERY },
-      { channel: 'browse:section', query: DEFAULT_BROWSE_QUERY },
+      { channel: 'browse:range', query: originalQuery },
+      { channel: 'browse:section', query: originalQuery },
     ])
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await hold.evaluate((h) => h.calls[1].release())
@@ -300,6 +299,8 @@ test('a real background import refreshes browsing without replacing selection or
   await minimumConsole(app, page)
   const preview = page.getByTestId('preview-viewport')
   await expect(preview).toHaveAttribute('data-resolution', 'full')
+  // The initial display canvas is replaced when the editable raster is ready.
+  await expect(page.getByTestId('main-preview')).toHaveAttribute('data-editing', 'ready')
   await page.getByRole('combobox', { name: 'Preview zoom' }).selectOption('2')
   await preview.dispatchEvent('wheel', { deltaX: 37, deltaY: 23 })
   await expect.poll(() => preview.evaluate((el) => Number(el.dataset.panX))).not.toBe(0)

@@ -17,7 +17,7 @@ import {
 import { MergeDialog } from './components/MergeDialog'
 import { PasteEditsDialog } from './components/PasteEditsDialog'
 import { ExportDialog } from './components/ExportDialog'
-import { ResourceSettingsDialog } from './components/ResourceSettingsDialog'
+import { SettingsDialog } from './components/SettingsDialog'
 import type { ResourceSettings } from '../../shared/resource-policy'
 import { groupMergeUnavailable, type MergeMode } from '../../shared/merge'
 import type { PhotoActionId, PhotoActionsContext } from '../../shared/photo-actions'
@@ -251,8 +251,10 @@ export function App() {
       setError(String(error))
     }
   }
+  const reportFolderError = (error: unknown) => setError(String(error))
+  const locateFolder = (id: string) => folders.locate(id).catch(reportFolderError)
   const openSources = async (mode: PhotoOpenMode) => {
-    const opened = await folders.open(mode)
+    const opened = await folders.open(mode).catch(reportFolderError)
     if (opened) await changeFolder(opened.folderId)
   }
   const flushEdits = edits.flush
@@ -1338,7 +1340,11 @@ export function App() {
       </div>
     )
   const photoBrowserCovered =
-    importOpen || !!deleteTargets || !!mergeTargets || !!contextMenu || tasksOpen
+    importOpen || settingsOpen || !!deleteTargets || !!mergeTargets || !!contextMenu || tasksOpen
+  const openSettings = () => {
+    closeContextMenu()
+    setSettingsOpen(true)
+  }
   return (
     <div
       className={styles.app}
@@ -1388,10 +1394,7 @@ export function App() {
             aria-label="Settings"
             aria-haspopup="dialog"
             aria-expanded={settingsOpen}
-            onClick={() => {
-              closeContextMenu()
-              setSettingsOpen(true)
-            }}
+            onClick={openSettings}
           >
             <Settings size={14} />
           </button>
@@ -1547,7 +1550,7 @@ export function App() {
                 <button
                   className={styles.headerButton}
                   disabled={!!folders.locating}
-                  onClick={() => void folders.locate(photo.folderId!)}
+                  onClick={() => void locateFolder(photo.folderId!)}
                 >
                   {folders.locating ? 'Locating…' : 'Locate Folder…'}
                 </button>
@@ -1799,11 +1802,14 @@ export function App() {
         <AllPhotos
           folderId={library.folderId}
           onFolderChange={changeFolder}
+          onManageFolders={openSettings}
           folders={folders.folders}
           locating={folders.locating}
-          onLocate={folders.locate}
+          onLocate={locateFolder}
           onRefreshFolders={() => void folders.refresh()}
-          onSetWatching={folders.setWatching}
+          onSetWatching={(id, enabled) =>
+            void folders.setWatching(id, enabled).catch(reportFolderError)
+          }
           savingWatch={folders.savingWatch}
           active={workspace === 'library'}
           covered={photoBrowserCovered}
@@ -1897,7 +1903,16 @@ export function App() {
         />
       )}
       {settingsOpen && (
-        <ResourceSettingsDialog
+        <SettingsDialog
+          folders={folders}
+          folderId={library.folderId}
+          beforeChange={async () => {
+            if (crop.active || crop.pending) throw new Error('Apply or cancel the crop first.')
+            if (checkpoints.active) throw new Error('End version comparison first.')
+            await getSelection()
+            await edits.flush()
+          }}
+          onOpened={library.setFolder}
           load={loadResourceSettings}
           save={saveResourceSettings}
           onClose={() => setSettingsOpen(false)}

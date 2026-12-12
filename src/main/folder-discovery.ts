@@ -1,33 +1,24 @@
-import type { Stats } from 'node:fs'
 import { lstat, opendir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   fileWitness,
-  folderAccess,
+  registeredFolderAccess,
   type FolderSources,
   type IndexedFolder,
   type RegisteredFolder,
 } from './folder-sources'
-import { inspectPortableFolder } from './portable-folder'
 import { isPhotoFilename } from './processing/formats'
 import { ForegroundYield } from './work-scheduler'
 
 const intervalMs = 2 * 60_000
-export const directoryIdentity = (stat: Stats) => JSON.stringify([stat.dev, stat.ino])
 
 /** Never follow a replacement drive or directory just because its mount path was reused. */
-export async function resolveWatchedFolder(
-  location: IndexedFolder,
-): Promise<RegisteredFolder | undefined> {
-  const { directory, portableId, watchIdentity } = location
-  if (!watchIdentity || location.displaced) return
-  const access = folderAccess(directory)
+export function resolveWatchedFolder(location: IndexedFolder): RegisteredFolder | undefined {
+  if (!location.watchIdentity) return
+  const access = registeredFolderAccess(location)
   if (access === 'offline') return
-  if (portableId) {
-    if (inspectPortableFolder(directory, false, null)?.folderId !== portableId) return
-  } else if (directoryIdentity(await lstat(directory)) !== watchIdentity) return
-  return { ...location, readOnly: !portableId || access === 'read-only' }
+  return { ...location, readOnly: !location.portableId || access === 'read-only' }
 }
 
 async function settledCandidates(directory: string, ignored: Set<string>, signal: AbortSignal) {
@@ -112,7 +103,7 @@ export class FolderDiscovery {
     this.active = { id: location.id, abort }
     let added = 0
     try {
-      const folder = await resolveWatchedFolder(location)
+      const folder = resolveWatchedFolder(location)
       if (!folder) return
       const ignored = this.owner.sources().ignoredForDiscovery(folder.id)
       const candidates = await settledCandidates(folder.directory, ignored, abort.signal)

@@ -109,6 +109,7 @@ export interface CatalogOperations {
     input: Omit<import('../folder-sources').RegisteredFolder, 'readOnly'> & { replaces?: string }
     output: void
   }
+  'folder.remove': { input: { id: string; token: string }; output: void }
   'folder.watch': {
     input: { id: string; identity: string | null; excluded: string[] }
     output: void

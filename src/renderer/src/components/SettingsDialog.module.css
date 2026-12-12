@@ -1,0 +1,115 @@
+.dialog {
+  width: min(966px, calc(100vw - 44px));
+  height: min(620px, calc(100dvh - 44px));
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  box-shadow: 0 12px 40px #0003;
+}
+.dialog[open] {
+  display: grid;
+  grid-template-columns: 182px minmax(0, 1fr);
+  grid-template-rows: 51px minmax(0, 1fr);
+}
+.header {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 0 16px 0 18px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+.header h1 {
+  margin: 0 auto 0 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.rail {
+  background: color-mix(in srgb, var(--canvas), var(--surface));
+  padding: 23px 12px 15px;
+  border-right: 1px solid var(--line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow: auto;
+}
+.rail h2 {
+  margin: 0 10px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--quiet);
+  letter-spacing: 1.15px;
+  text-transform: uppercase;
+}
+.rail h2:not(:first-child) {
+  margin-top: 19px;
+}
+.rail button {
+  gap: 10px;
+  padding: 8px 11px;
+  justify-content: start;
+  color: var(--muted);
+  font-weight: 400;
+  border: none;
+  min-height: 36px;
+}
+.rail button[aria-current] {
+  background: var(--surface-raised);
+  box-shadow: inset 2px 0 var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+.rail button[aria-current] svg {
+  color: var(--accent);
+}
+.rail > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding: 12px 10px 3px;
+  font-size: 12px;
+  color: var(--quiet);
+}
+.content {
+  padding: 23px 23px 0;
+  min-width: 0;
+  min-height: 0;
+}
+.content h2 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+  line-height: 1.2;
+}
+.confirm {
+  width: min(454px, calc(100vw - 44px));
+  padding: 22px;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.dialog .confirm h2 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.35;
+  font-weight: 600;
+}
+.dialog .confirm p {
+  color: var(--muted);
+  margin: 11px 0;
+}
+.confirm strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.confirm footer {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 22px;
+}
