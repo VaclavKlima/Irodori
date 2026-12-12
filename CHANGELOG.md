@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.9 — Color inside masks
+
+- Choose **Masks → Adjustments** to change Vibrance, mix eight color ranges or grade shadows, midtones and highlights inside a mask. A dot marks edited mixer ranges. Each section resets independently. The [Console](docs/features/agent-console.md#using-the-console) can adjust the same controls and shares your Undo history.
+- **Before upgrading:** This version upgrades the local catalog and writable folder settings. Earlier builds, including Mac 0.3.6, cannot open upgraded edits. If you share folders with an older build, keep a separate copy or wait to upgrade. Originals are unchanged. [Upgrade details](docs/install.md#linux-download).
+
 ## 0.3.8 — Codex Console startup
 
 - [Console](docs/features/agent-console.md#using-the-console) connects again with Codex 0.177.1. If 0.3.7 refused startup with `unknown configuration field features.code_mode_all_tools_schema`, open the updated app and reconnect. No changes to `config.toml` or your Codex installation are needed. The photo-tool restrictions and hook trust checks remain in place.
