@@ -36,6 +36,8 @@ flowchart LR
 
 Try **Crop and straighten**, shape contrast with a [tone curve](features/tone-curves.md), or open **Masks** to [brush or draw a gradient](features/local-adjustments.md) over just part of the frame. Use **Undo** to step back. In **Versions**, save two looks, compare the same region and restore the one you prefer. Saved Versions survive a restart.
 
+To deepen a blue sky without changing its reflection, select the sky in **Masks** and open **Adjustments → Color Mixer**. Choose **Blue** and lower **Luminance**. A dot marks each edited band. **Color → Vibrance** favors less saturated colors. **Color Grading** lets you tint shadows, midtones and highlights separately; expand **Tone blending** to adjust how they overlap. Each section resets independently. Use **Coverage** only when you want to change the selection itself.
+
 Manual editing works locally without sign-in. If you want help, install a compatible Codex CLI, open **Console → Connect Codex**, sign in and review the hooks. Try “Lift the shadows a little, but leave the exposure alone.” The online assistant can receive prompts, photo previews and tool results. Its supported edits appear in the same controls and Undo history as yours. See [Console setup and limits](features/agent-console.md#using-the-console).
 
 ## Compare light and detail

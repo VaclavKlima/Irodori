@@ -13,6 +13,7 @@ import {
   maskHash,
   maskBaseReference,
   neutralMaskLight,
+  mergeMaskColor,
   neutralMaskColor,
   resolveMasks,
   validateMaskMutation,
@@ -211,7 +212,7 @@ export function prepareMaskMutation(current: readonly MaskDescriptor[], mutation
         if (op.enabled !== undefined) mask.enabled = op.enabled
         if (op.inverted !== undefined) mask.inverted = op.inverted
         if (op.light) root.light = { ...root.light, ...op.light }
-        if (op.color) root.color = { ...root.color, ...op.color }
+        if (op.color) root.color = mergeMaskColor(root.color, op.color)
         if (op.texture !== undefined) root.texture = op.texture
         if (op.edge) mask.edge = { ...mask.edge, ...op.edge }
         replaceSource(mask, op)

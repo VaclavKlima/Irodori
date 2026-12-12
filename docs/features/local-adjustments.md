@@ -12,6 +12,77 @@ integration checks pass; their exact scope is recorded in the edge brief,
 separately from the earlier brush/selection passes below. Image-guided matting and
 recovered fine hair/fur/feather coverage remain separate research.
 
+## Masked creative color — issue #213
+
+[Issue #213](https://github.com/VaclavKlima/Irodori/issues/213) extends the
+selected root's **Adjustments**. **Color** now includes Vibrance (−100…+100,
+zero neutral). **Color Mixer** uses the [eight global ranges](color-mixer.md)
+with a dot and accessible description for modified ranges. **Color Grading**
+uses the [three global wheels and numeric controls](color-grading.md), with
+Blending and Balance under **Tone blending**. Each disclosure resets only
+its own group in one history step. Range and tone selection do not edit the
+photograph. A [Color range](mask-ranges.md) still selects canonical source
+pixels; a mixer instead changes colors reaching this mask's mixer stage.
+
+The shared `update` mask operation accepts partial `color` patches, e.g.
+`{ vibrance: 12, colorMixer: { ranges: { blue: { luminance: -20 } } }, colorGrading: { tones: { highlights: { hue: 35, saturation: 8 } } } }`.
+Only roots own these fields. Missing groups are neutral; partial patches
+preserve other authored values, including hue at zero saturation. Settings
+22/catalog 34 migrate all earlier supported histories and named versions,
+preserving v21 upscaling. Portable folder migration backs up the old database
+before the transaction. Older builds cannot edit upgraded folders.
+
+After global adjustments, each enabled root runs Texture → relative balance →
+Light → Saturation/Vibrance → Mixer → Grading → one coverage blend. The GPU
+point and ordered Texture paths use the same compensated creative operator,
+in linear sRGB or Rec.2020 as appropriate. The existing descriptor stores
+Vibrance and an offset to a 416-byte packet only allocated for active mixing
+or grading. Neutral groups skip this arithmetic and retain the intensity path.
+No new plane or RAW decode is required. Native HDR clipping uses `MASKCPU5`
+for local roots (six doubles for Light, nine for balance, then the common
+52-double color packet), with the existing GPU coverage and exact classifier.
+Rebuild the native host. Unmasked `MASKCPU3` and the existing clipping limits
+for Texture and curves are unchanged.
+
+[Other-device verification](https://github.com/VaclavKlima/Irodori/issues/214)
+is separate from Bazzite delivery.
+
+### Local verification — December 12, 2026
+
+Bazzite 45, Wayland, Electron 44.12.1, Node 24.23.0, RX 7900 XTX
+(Dawn RADV Navi31, Mesa 26.3.1; ANGLE Vulkan Navi31). Focused verification
+and exact reruns reconcile **82 selected passes plus 1,155 other fast passes**,
+no unresolved failures, **one skipped**. Latest passing case times sum to
+222.25 s, not one wall-clock run. Build, types, lint and formatting passed.
+The final foreground `mask-color-ui`, `sunflower-fidelity`, `portable-edits`
+invocation was incomplete (1,179 passed, one skipped, 117.51 s, exit 2):
+the display reported no HDR headroom. It exceeded the routine budget; tests
+were not shortened. Physical HDR, a live signed-in Console, sustained
+performance and other platforms were not verified.
+
+- `mask-color`, `masks-model`, `masks-service`, `masks-mcp`, `presets-mcp`,
+  `catalog-migration` and `portable-edits`: partial patches, atomic rejection,
+  duplication, history, named versions, restart, v32/v33 catalog upgrades and
+  portable migration. Updated stale preset expectations and supplied the
+  managed request ID to schema validation.
+- `mask-color-gpu`, `masks-webgl`, `creative-color-gpu`, `creative-color-webgl`
+  and `native-hdr-mask-controller`: independent signed/HDR references, including
+  Vibrance alone and half-strength combined edits, at the existing tolerance.
+  The local shader checks exercise 1,752 sRGB inputs per frontend and 1,635
+  Rec.2020 inputs per authored/scene WGSL path. The native rerun used the
+  actual built helper path and arithmetic digest.
+- `masks-rendering`, `masked-texture-production-gpu` and `masks-hdr-ui`:
+  frozen proof/export, prepared Texture, compound edits through restart,
+  actual cropped Sony ZV-1 RAW, forest JPEG and synthetic HDR/merge inputs.
+  The service test now registers an isolated photo folder; native Wayland
+  capture waits for presented geometry in foreground. Before, Undo and
+  outside-coverage checks retain their original bounds.
+- `creative-color-ui`, `mask-color-ui` and `sunflower-fidelity`: independent
+  resets, keyboard cancellation, modified swatches and restart. At 1100 × 700
+  with Console open, the entire mask wheel and both swatch rows can each be
+  brought into view with one or two masks without moving the outer workspace.
+  Native captures were inspected after fixing the initially cut-off wheel.
+
 ## Masked Texture — issue #80
 
 **Masks → Adjustments → Texture** adds one optional
@@ -23,7 +94,7 @@ history snapshots without changing previous edits, history cursors or timestamps
 
 The common isolated GPU stage uses the frozen signed native-crop-grid method.
 After global Detail/crop and point edits, roots run bottom-to-top as **Texture →
-Balance → Light → Saturation → one coverage blend**. Each spatial root sees the
+Balance → Light → Saturation/Vibrance → Mixer → Grading → one coverage blend**. Each spatial root sees the
 complete preceding result. Zero amount bypasses spatial work; zoom does not
 change its scale. Existing mask coverage, signed sRGB/Rec.2020, alpha, original
 source taps, strict resource admission and explicit GPU failure are preserved.
@@ -167,7 +238,7 @@ verification is tracked on [#95](https://github.com/VaclavKlima/Irodori/issues/9
 Camera captures and downloaded fixtures undergo full image/embedded-preview/metadata
 review and retain original bytes, hashes and permission/credit notices. Fixture
 intake alone does not establish a photographic quality pass or true HDR visual
-acceptance. Texture is tracked by the subsequent [#80 application integration](#masked-texture--issue-80); Clarity, local Vibrance/mixer/grading and broader masked-clipping qualification remain separately scoped.
+acceptance. Texture is tracked by the subsequent [#80 application integration](#masked-texture--issue-80) and creative color by [#213](#masked-creative-color--issue-213); Clarity and broader masked-clipping qualification remain separately scoped.
 
 ### macOS masked Color qualification — November 16, 2026
 
@@ -297,7 +368,7 @@ Use one **Create mask** command menu rather than adding a header button for ever
 
 The mask list shows each name, type/status, visibility toggle, drag handle and **⋯** menu. Names use 12px text and metadata 11px; long names retain accessible full text. The list is bounded to two visible rows at content heights of 760px or less and four above that, with its own scrolling. Header controls and detail tabs remain visible while the selected-mask details scroll independently. **Show overlay** is available above both tabs.
 
-**Coverage** contains the selected mask's object-refinement action and Paint/Erase tools. Brush size and feather appear while Paint or Erase is active and remain fixed for a stroke; pressure/flow accumulation is deferred. Object guides, processing, errors and proposals remain inside Coverage until explicit Use mask or Cancel selection. **Adjustments** groups the six local tonal controls in Light and the three local color controls in Color disclosures; later implemented operators use the same group structure. Hidden tab/disclosure bodies remain mounted. Numeric adjustments use `AdjustmentInput`.
+**Coverage** contains the selected mask's object-refinement action and Paint/Erase tools. Brush size and feather appear while Paint or Erase is active and remain fixed for a stroke; pressure/flow accumulation is deferred. Object guides, processing, errors and proposals remain inside Coverage until explicit Use mask or Cancel selection. **Adjustments** groups controls into Light, Color, Color Mixer, Color Grading and Texture disclosures. Hidden tab/disclosure bodies remain mounted. Numeric adjustments use `AdjustmentInput`.
 
 **Coverage → Mask edges** shapes the completed selected coverage, including
 Paint/Erase and inversion. Feather is 0–64 canonical native pixels in 0.5-pixel
@@ -316,7 +387,7 @@ Store brush polylines in normalized, oriented, uncorrected native source coordin
 
 Evaluate fixed-radius polyline distance with smoothstep feathering, independently of event rate and zoom. Paint combines coverage with `max`; Erase multiplies existing coverage by `1 - strokeCoverage`. Apply inversion after the complete stroke sequence. Preserve zero and full coverage exactly. GPU geometry candidate indexing bounds work to relevant image regions; TypeScript owns validation, indexing and orchestration rather than per-pixel processing.
 
-Evaluate enabled masks bottom-to-top, after the existing global point adjustments and before output/display conversion. Each mask reads the complete previous native-grid result and applies optional Texture, relative balance, six Light operators and local Saturation, in that order, then blends `previous + coverage * (local - previous)` once. Texture 0 bypasses spatial work and preserves the existing point path. Do not repeat global white balance, curves or creative color. Retain existing scene-linear Rec.2020 versus authored-image semantics and alpha. Apply the same frozen geometry/order independently to authored HDR and its SDR primary. A geometry or local-control edit must not decode RAW again.
+Evaluate enabled masks bottom-to-top, after the existing global point adjustments and before output/display conversion. Each mask reads the complete previous native-grid result and applies optional Texture, relative balance, six Light operators and [local creative color](#masked-creative-color--issue-213), in that order, then blends `previous + coverage * (local - previous)` once. Texture 0 bypasses spatial work and preserves the existing point path. Do not repeat global white balance, curves or creative color. Retain existing scene-linear Rec.2020 versus authored-image semantics and alpha. Apply the same frozen geometry/order independently to authored HDR and its SDR primary. A geometry or local-control edit must not decode RAW again.
 
 Use shared GPU numeric modules in the existing GLSL/WGSL frontends and native point renderer on both platforms. Include geometry/index buffers in admission, retain cancellation and explicit GPU retry, and never restart equivalent CPU image work on failure. Analysis that cannot include active local edits reports an explicit unavailable reason rather than pre-mask values.
 

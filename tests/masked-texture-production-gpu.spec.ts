@@ -17,6 +17,7 @@ import {
 import { cropGeometry, type CropSettings } from '../src/shared/crop'
 import { croppedMaskGeometry, identityMaskGeometry } from '../src/shared/mask-geometry'
 import {
+  mergeMaskColor,
   neutralMaskColor,
   neutralMaskEdge,
   neutralMaskLight,
@@ -315,7 +316,12 @@ test('frozen export prepares Texture after shared Detail independently for raste
           feather: 35,
         },
         light: { ...neutralMaskLight, contrast: 12 },
-        color: { ...neutralMaskColor, saturation: 10 },
+        color: mergeMaskColor(neutralMaskColor, {
+          saturation: 10,
+          vibrance: 22,
+          colorMixer: { ranges: { blue: { hue: -35, luminance: -20 } } },
+          colorGrading: { tones: { midtones: { hue: 60, saturation: 19 } } },
+        }),
         texture: 25,
       }
       const source = {

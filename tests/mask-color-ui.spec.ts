@@ -1,10 +1,12 @@
 import { expect } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
 import { test } from './electron.fixture'
+import { testUiMode } from '../scripts/test-ui-mode.mjs'
 import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
 import { navigateInspector } from './inspector.helpers'
 import { createMask, maskDetailTab } from './mask-panel.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { foregroundTest } from './foreground'
 import { focusPreviewWindow } from './preview-pan.helpers'
 import { captureWindow } from './window-capture.helpers'
@@ -124,6 +126,137 @@ test('relative masked color gestures, group reset and shared Undo persist indepe
   ).toHaveValue('-18')
 })
 
+test('local Vibrance, Mixer and Grading edit the selected mask, reset independently and survive restart', async ({
+  irodori,
+}, info) => {
+  test.setTimeout(90000)
+  let { page } = irodori
+  await importPhotos(irodori.app, page, ['tests/fixtures/photos/alpine-lake.jpg'], true, 'keyboard')
+  const photoId = (await page.evaluate(() => window.irodori.listPhotos())).photos[0].id
+  const history = () => page.evaluate((id) => window.irodori.getEditHistory(id), photoId)
+  const before = (await history()).settings
+  await setEditorContentSize(irodori.app, page, 1100, 700)
+  if (!(await page.getByTestId('console-panel').isVisible()))
+    await activateButton(page.getByTestId('console-toggle'))
+  await expect(page.getByTestId('console-panel')).toBeVisible()
+  await navigateInspector(page, 'Masks')
+  await createMask(page)
+  const canvas = page.getByTestId('main-preview')
+  await expect(canvas).toHaveAttribute('data-frame-geometry-revision', '1')
+  await canvas.focus()
+  await canvas.press('Space')
+  await canvas.press('ArrowRight')
+  await canvas.press('Space')
+  await expect.poll(history).toMatchObject({ revision: 2 })
+  await openColor(page)
+  const button = (name: string) =>
+    page.getByTestId('masks-panel').getByRole('button', { name, exact: true })
+  const field = (name: string) =>
+    page.getByRole('spinbutton', { name: `Local ${name} value`, exact: true })
+  const edit = async (name: string, value: string, revision: number) => {
+    const input = field(name)
+    await expect(input).toBeEditable()
+    await input.fill(value)
+    await input.press('Enter')
+    await expect.poll(history).toMatchObject({ revision })
+    await expect(input).toHaveValue(value)
+    await expect(input).toBeFocused()
+    await expect(canvas).toHaveAttribute('data-frame-geometry-revision', String(revision))
+  }
+  await edit('Vibrance', '20', 3)
+  await expect(button('Color Mixer')).toHaveAttribute('aria-expanded', 'false')
+  await activateButton(button('Color Mixer'))
+  await expect(page.locator('#mask-color-mixer-controls [aria-pressed]')).toHaveCount(8)
+  await activateButton(button('Blue'))
+  await edit('Blue Hue', '-32', 4)
+  await expect(button('Blue')).toHaveAttribute('aria-description', 'Modified')
+  await activateButton(button('Aqua'))
+  await edit('Aqua Luminance', '14', 5)
+  const reveal = async (control: import('@playwright/test').Locator) => {
+    // Center in the inner scroller only, not the native workspace or the pinned controls.
+    await control.evaluate((element) => {
+      const options = { block: 'center', container: 'nearest' } as const
+      element.scrollIntoView(options)
+    })
+    await expect(control).toBeInViewport({ ratio: 1 })
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    expect(await page.getByTestId('inspector-scroll').evaluate((node) => node.scrollTop)).toBe(0)
+  }
+  const revealSwatches = () => reveal(page.getByRole('group', { name: 'Color mixer range' }))
+  await revealSwatches()
+  if (testUiMode() === 'foreground')
+    await captureWindow(irodori.app, page, info.outputPath('mask-mixer.png'))
+  await activateButton(button('Color Grading'))
+  await activateButton(button('Shadows'))
+  await edit('Shadows Hue', '212.5', 6)
+  await edit('Shadows Saturation', '18', 7)
+  const revealWheel = async () => {
+    const wheel = page.getByRole('slider', { name: 'Local Shadows color wheel' })
+    await reveal(wheel)
+    expect((await wheel.boundingBox())!.width).toBeGreaterThanOrEqual(90)
+    return wheel
+  }
+  const wheel = await revealWheel()
+  await wheel.focus()
+  await page.keyboard.down('ArrowUp')
+  await expect(wheel).toHaveAttribute('aria-valuetext', '212.5 degrees, saturation 19')
+  await page.keyboard.press('Escape')
+  await page.keyboard.up('ArrowUp')
+  await expect(wheel).toHaveAttribute('aria-valuetext', '212.5 degrees, saturation 18')
+  expect((await history()).revision).toBe(7)
+  if (testUiMode() === 'foreground')
+    await captureWindow(irodori.app, page, info.outputPath('mask-grading.png'))
+  await activateButton(button('Tone blending'))
+  await edit('Blending', '68', 8)
+  await edit('Balance', '-9', 9)
+  const saved = (await history()).settings
+  expect(saved).toEqual({ ...before, maskStack: saved.maskStack })
+  const color = saved.maskStack[0].color
+  expect(color).toMatchObject({
+    vibrance: 20,
+    colorMixer: { ranges: { blue: { hue: -32 }, aqua: { luminance: 14 } } },
+    colorGrading: { tones: { shadows: { hue: 212.5, saturation: 18 } }, blending: 68, balance: -9 },
+  })
+  for (const [index, [name, key]] of (
+    [
+      ['Color Mixer', 'colorMixer'],
+      ['Color Grading', 'colorGrading'],
+      ['Color', 'vibrance'],
+    ] as const
+  ).entries()) {
+    await activateButton(button(`Reset mask ${name}`))
+    await expect.poll(history).toMatchObject({ revision: 10 + index * 2 })
+    const expected = structuredClone(color)
+    delete expected[key]
+    expect((await history()).settings.maskStack[0].color).toEqual(expected)
+    await activateButton(page.getByRole('button', { name: 'Undo', exact: true }))
+    await expect.poll(history).toMatchObject({ revision: 11 + index * 2 })
+    expect((await history()).settings).toEqual(saved)
+  }
+  const restarted = await irodori.restart()
+  page = restarted.page
+  await expect.poll(async () => (await history()).settings).toEqual(saved)
+  await maskDetailTab(page, 'Adjustments')
+  await activateButton(button('Color Mixer'))
+  await expect(button('Blue')).toHaveAttribute('aria-description', 'Modified')
+  await activateButton(button('Blue'))
+  await expect(field('Blue Hue')).toHaveValue('-32')
+  await setEditorContentSize(restarted.app, page, 1100, 700)
+  await expect(page.getByTestId('console-panel')).toBeVisible()
+  await createMask(page)
+  await maskDetailTab(page, 'Adjustments')
+  await expect(field('Blue Hue')).toHaveValue('0')
+  await revealSwatches()
+  await activateButton(button('Color Grading'))
+  await activateButton(button('Shadows'))
+  await revealWheel()
+  await expect(page.getByRole('tab', { name: 'Coverage', exact: true })).toBeInViewport({
+    ratio: 1,
+  })
+  await expect(button('Create mask')).toBeInViewport({ ratio: 1 })
+  expect((await history()).settings.maskStack[1].color).toEqual(color)
+})
+
 test('local color drafts flush to their selected mask and external revisions replace stale fields', async ({
   irodori: { app, page },
 }) => {
@@ -198,7 +331,7 @@ test.describe('foreground masked Color', () => {
     async ({ irodori }, info) => {
       test.setTimeout(120000)
       let { app, page } = irodori
-      await (await app.browserWindow(page)).evaluate((window) => window.setContentSize(1100, 700))
+      await setEditorContentSize(app, page, 1100, 700)
       await focusPreviewWindow(app, page)
       await page.evaluate(() => window.irodori.setPreviewPreference('hdr'))
       let target = await page.evaluate(() => window.irodori.getDisplayState())
@@ -350,7 +483,7 @@ test.describe('foreground masked Color', () => {
       await expect.poll(history).toMatchObject({ revision: 9 })
       expect((await history()).settings).toEqual(edited)
       ;({ app, page } = await irodori.restart())
-      await (await app.browserWindow(page)).evaluate((window) => window.setContentSize(1100, 700))
+      await setEditorContentSize(app, page, 1100, 700)
       await focusPreviewWindow(app, page)
       await presented(9)
       expect((await history()).settings).toEqual(edited)

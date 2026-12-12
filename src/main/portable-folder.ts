@@ -14,6 +14,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { migrateEditingSettings, supportsEditingSettings } from './catalog/editing-migration'
 import { validateCheckpointSettings, validateEditCheckpoint } from '../shared/edit-checkpoints'
 import { SETTINGS_VERSION, type EditHistory, type EditSettings } from '../shared/edits'
+import { nativeUpscaling } from '../shared/upscaling'
 import { MaskContentStore } from './mask-store'
 import { installRetouchSchema, RetouchAssets } from './retouch/store'
 
@@ -285,6 +286,10 @@ export function openPortableFolder(
       throw new PortableFolderMismatch(rows[0].id)
     if (settingsVersion !== SETTINGS_VERSION) {
       if (!write) throw new Error('These folder settings need a writable migration.')
+      const validateV21 = (value: unknown) => {
+        if (!supportsEditingSettings(value as Record<string, unknown>, 33))
+          throw new Error('Invalid version 21 folder edits.')
+      }
       migratePortableSettings(db, path, settingsVersion, SETTINGS_VERSION, [
         {
           from: 20,
@@ -292,6 +297,16 @@ export function openPortableFolder(
             if (!supportsEditingSettings(value as Record<string, unknown>, 32))
               throw new Error('Invalid version 20 folder edits.')
           },
+          transform: (settings) => ({
+            ...settings,
+            version: 21,
+            upscaling: { ...nativeUpscaling },
+          }),
+          validate: validateV21,
+        },
+        {
+          from: 21,
+          validatePrevious: validateV21,
           transform: migrateEditingSettings,
           validate: validateCheckpointSettings,
         },

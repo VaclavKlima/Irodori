@@ -50,7 +50,7 @@ Add zero-valued ranges to every historical settings snapshot transactionally. Pe
 
 ## Dependencies
 
-Requires [HDR processing](hdr-processing.md), [tone mapping](tone-mapping.md), and the validated model from [vibrance/saturation](vibrance-saturation.md). Local mixer support, if offered later, also uses [local adjustments](local-adjustments.md).
+Requires [HDR processing](hdr-processing.md), [tone mapping](tone-mapping.md), and the validated model from [vibrance/saturation](vibrance-saturation.md). [Masked creative color](local-adjustments.md#masked-creative-color--issue-213) uses the same range model inside each mask.
 
 ## Failure handling
 

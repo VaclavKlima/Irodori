@@ -33,7 +33,7 @@ import {
   neutralMaskColor,
   neutralMaskEdge,
   neutralMaskLight,
-  type MaskColor,
+  type MaskColorAmounts,
   type MaskLight,
 } from '../../../shared/masks'
 import type { MaskDetailTab } from '../../../shared/workspace'
@@ -41,6 +41,7 @@ import { skyModelNotice } from '../../../shared/sky-model-license'
 import { Button, IconButton, TabPanel, Tabs } from './ui/Controls'
 import { CommandMenu, type CommandMenuAction, type MenuInitialFocus } from './ui/CommandMenu'
 import { AdjustmentInput } from './AdjustmentInput'
+import { MaskCreativeColorControls } from './CreativeColorControls'
 import { InspectorSection } from './InspectorSection'
 import type { MasksController } from '../hooks/useMasks'
 import type { ObjectSelectionController } from '../hooks/useObjectSelection'
@@ -59,10 +60,11 @@ const controls: readonly { key: keyof MaskLight; label: string }[] = [
   { key: 'whites', label: 'Whites' },
   { key: 'blacks', label: 'Blacks' },
 ]
-const colorControls: readonly { key: keyof MaskColor; label: string }[] = [
+const colorControls: readonly { key: keyof MaskColorAmounts; label: string }[] = [
   { key: 'temperature', label: 'Temperature' },
   { key: 'tint', label: 'Tint' },
   { key: 'saturation', label: 'Saturation' },
+  { key: 'vibrance', label: 'Vibrance' },
 ]
 type MaskAction = 'rename' | 'duplicate' | 'retouch' | 'invert' | 'up' | 'down' | 'delete'
 type OpenMenu = {
@@ -826,7 +828,7 @@ export function Masks({
                           masks.update({
                             kind: 'update',
                             id: selected.id,
-                            color: { ...neutralMaskColor },
+                            color: { ...neutralMaskColor, vibrance: 0 },
                           })
                         }
                       />
@@ -837,7 +839,7 @@ export function Masks({
                         <AdjustmentInput
                           key={key}
                           label={`Local ${label}`}
-                          value={masks.colorValues[key]}
+                          value={masks.colorValues[key] ?? 0}
                           min={-100}
                           max={100}
                           step={1}
@@ -845,7 +847,7 @@ export function Masks({
                           resetKey={masks.resetKey}
                           disabled={!masks.supported}
                           busy={masks.busy}
-                          onChange={(value) => masks.changeColor(key, value)}
+                          onChange={(value) => masks.changeColor({ [key]: value })}
                           onCommit={masks.commitColor}
                           onCancel={masks.cancel}
                         />
@@ -853,6 +855,7 @@ export function Masks({
                     </div>
                     <p className={styles.hint}>Relative balance; 0 preserves current color.</p>
                   </InspectorSection>
+                  <MaskCreativeColorControls masks={masks} />
                   <InspectorSection
                     id="mask-texture-controls"
                     title="Texture"

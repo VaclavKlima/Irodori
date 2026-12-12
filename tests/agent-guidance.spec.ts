@@ -89,7 +89,9 @@ test('operator examples satisfy the same underlying mutation, sampling and proof
 
 test('specialist guidance preserves source/color, inspection, proofing and preset authorization semantics', () => {
   const color = getEditingGuidance({ topic: 'color' }).workflow.join('\n')
-  expect(color).toContain('color:{temperature,tint,saturation}')
+  expect(color).toContain('color:{temperature,tint,saturation,vibrance}')
+  expect(color).toContain('color.colorMixer.ranges')
+  expect(color).toContain('color.colorGrading.tones')
   expect(color).toContain(`${maskCapabilities.color.min} to ${maskCapabilities.color.max}`)
   expect(color).toContain('Positive temperature warms; positive tint adds magenta')
   expect(color).toContain('not Kelvin or camera white balance')

@@ -8,13 +8,13 @@ extern "C" int irodori_mask_render(void* context, const float* input,
                                  uint32_t width, uint32_t rows,
                                  const IrodoriCpuParams* parameters,
                                  const double* proof_values, double peak,
-                                 const double* local_values, uint32_t local_count,
+                                 const IrodoriCpuParams* locals, uint32_t local_count,
                                  const float* coverage,
                                  uint8_t* mask) noexcept {
     last_error[0] = '\0';
     try {
         if (!context || !input || !parameters || !proof_values || !mask
-            || local_count > 32 || (local_count && (!local_values || !coverage))
+            || local_count > 32 || (local_count && (!locals || !coverage))
             || !width || width > 32768 || !rows || rows > 64
             || (parameters->flags & ~(IRODORI_CPU_WHITE_BALANCE | IRODORI_CPU_SOURCE_DISPLAY
                 | IRODORI_CPU_HEADROOM_PRESENT))
@@ -30,28 +30,7 @@ extern "C" int irodori_mask_render(void* context, const float* input,
         // Reuse the qualified exact-analysis adjustment primitives. Only bounded
         // coefficients and GPU-evaluated coverage enter this stage; it has no
         // independent brush, generated-mask, edge or composition implementation.
-        std::array<IrodoriCpuParams, 32> locals{};
-        for (uint32_t index = 0; index < local_count; ++index) {
-            const double* values = local_values + index * 16;
-            for (uint32_t field = 0; field < 16; ++field) {
-                if (!std::isfinite(values[field])
-                    || std::abs(values[field]) > (field == 0 ? 5. : field < 7 ? 100. : 1e6))
-                    throw std::invalid_argument("Invalid isolated local mask parameters.");
-            }
-            auto& local = locals[index];
-            local.exposure = values[0];
-            local.contrast = values[1];
-            local.highlights = values[2];
-            local.shadows = values[3];
-            local.whites = values[4];
-            local.blacks = values[5];
-            local.saturation = values[6];
-            for (uint32_t field = 0; field < 9; ++field) {
-                local.wb[field] = values[field + 7];
-                if (local.wb[field] != (field % 4 == 0 ? 1. : 0.))
-                    local.flags |= IRODORI_CPU_WHITE_BALANCE;
-            }
-        }
+        // The host validates and decodes each root once, before parallel strip work.
         const std::size_t pixels = static_cast<std::size_t>(width) * rows;
         for (std::size_t pixel = 0; pixel < pixels; ++pixel) {
             const std::size_t at = pixel * 4;

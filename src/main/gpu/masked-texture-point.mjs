@@ -149,13 +149,10 @@ ${numeric ? numericDeclaration : ''}
      ? `
  for(var remaining=u32(maskData[0].x);remaining>0u;remaining--){
   let index=remaining-1u;let offset=6u+index*12u;let descriptor=maskData[offset];
-  let light=maskData[offset+1u];let config=maskData[offset+2u];let endpoints=config.xy;let color=config.zw;
-  if(descriptor.z==0.||(all(light==vec4f(0.))&&all(config==vec4f(0.)))){continue;}
+  if(descriptor.z==0.||!maskPointActive(offset)){continue;}
   let amount=numericCoverage[index*proof.size.x+i];
   if(amount>0.){
-   var changed=rgb;if(color.y!=0.){changed=maskBalance(changed,offset,${scene});}
-   changed=maskLight(changed,light,endpoints,${white},${scene});
-   if(color.x!=0.){changed=maskSaturation(changed/${white},color.x,${scene})*${white};}
+   let changed=maskPointEdits(rgb,offset,${white},${scene});
    if(!localMaskFinite(changed)){atomicAdd(&result.peak,1u);}
    rgb=mix(rgb,changed,amount);
   }
@@ -172,16 +169,14 @@ ${numeric ? numericDeclaration : ''}
 @compute @workgroup_size(64) fn proofRoot(@builtin(global_invocation_id) gid:vec3u){
  let i=gid.x+gid.y*16384u;if(i>=proof.size.x){return;}
  let previous=input[i];let index=proof.size.w;let offset=6u+index*12u;
- let descriptor=maskData[offset];let light=maskData[offset+1u];let config=maskData[offset+2u];
+ let descriptor=maskData[offset];
  var amount=0.;if(descriptor.z!=0.){amount=${numeric ? 'numericCoverage[i]' : 'maskCoverage(index,maskCanonical(vec2f(f32(i%proof.size.y)+.5,f32(i/proof.size.y)+.5)))'};}
  coverageResult[i]=amount;
  if(amount==0.){proofStore(i,previous.rgb,previous.a);return;}
  var changed=bitcast<vec4f>(candidate[i]).rgb;
  // Texture alone bypasses hidden RGB; legacy local point edits still execute.
  if(previous.a==0.){changed=previous.rgb;}
- if(config.w!=0.){changed=maskBalance(changed,offset,${scene});}
- changed=maskLight(changed,light,config.xy,${white},${scene});
- if(config.z!=0.){changed=maskSaturation(changed/${white},config.z,${scene})*${white};}
+ changed=maskPointEdits(changed,offset,${white},${scene});
  if(!localMaskFinite(changed)){atomicAdd(&result.peak,1u);}
  proofStore(i,mix(previous.rgb,changed,amount),previous.a);
 }`

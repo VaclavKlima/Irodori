@@ -56,9 +56,9 @@ const example = (
   args,
   note: `${note} Template only: replace IDs, revision and context identities with current values. Managed Console calls also require the current requestId.`,
 })
-const relativeMaskColor = `Local color:{temperature,tint,saturation} accepts relative integers ${maskCapabilities.color.min} to ${maskCapabilities.color.max}, neutral ${maskCapabilities.color.default}. Positive temperature warms; positive tint adds magenta. These are creative units, not Kelvin or camera white balance. Global white balance is unchanged.`
+const relativeMaskColor = `Local color:{temperature,tint,saturation,vibrance} accepts relative integers ${maskCapabilities.color.min} to ${maskCapabilities.color.max}, neutral ${maskCapabilities.color.default}. Positive temperature warms; positive tint adds magenta. These are creative units, not Kelvin or camera white balance. Global white balance is unchanged. Use color.colorMixer.ranges and color.colorGrading.tones, blending and balance on the root for selective changes within its existing coverage. Omitted groups are neutral until edited.`
 const maskTexture =
-  'Root texture accepts an integer -100 to +100, neutral 0. Negative softens fine detail; positive enhances it. It processes the cropped working grid before local Balance/Light/Saturation and one coverage blend, without recovering missing detail. Texture is a root adjustment, never a coverage component.'
+  'Root texture accepts an integer -100 to +100, neutral 0. Negative softens fine detail; positive enhances it. It processes the cropped working grid before local Balance/Light/Saturation and Vibrance, Mixer, Grading and one coverage blend, without recovering missing detail. Texture is a root adjustment, never a coverage component.'
 const maskEdges = `Whole-mask edge:{featherPx,shiftPx} uses canonical source pixels: Feather ${maskCapabilities.edge.featherPx.min}–${maskCapabilities.edge.featherPx.max} in ${maskCapabilities.edge.featherPx.step}-pixel steps, Expand/Contract ${maskCapabilities.edge.shiftPx.min}–${maskCapabilities.edge.shiftPx.max} in integer pixels. Positive shift grows the affected region after inversion. These controls do not recover missing hair, feathers or physical transparency.`
 const maskCreation =
   'Create a neutral root with a flat operation {kind:"create",id:<fresh UUID>,name:<name>} and optionally one gradient or range. Put Light/Color, inversion and other controls in a separate {kind:"update",id:<same UUID>,...} operation; both can share one operations batch and Undo step. The creation field is id, not maskId; op/type discriminators and a nested mask object are invalid. Read confirmed masks/revision after acceptance.'
@@ -107,13 +107,34 @@ const guidance: Record<EditingGuidanceTopic, Omit<EditingGuidance, 'version' | '
       'irodori_sample_mask_range',
     ],
     limitations: [
-      'Depth masks, local Vibrance, mixer, grading, clarity and dehaze remain unavailable. Do not describe a global color range as a spatial selection.',
+      'Depth masks, local clarity and dehaze remain unavailable. A mixer changes color within the mask; it does not change the selection.',
     ],
     examples: [
       example(
         'irodori_update_edits',
         { photoId, expectedRevision: 0, patch: { saturation: -5, vibrance: 12 } },
         'This is a partial color patch, not a requirement to change both controls.',
+      ),
+      example(
+        'irodori_mutate_masks',
+        {
+          photoId,
+          expectedRevision: 1,
+          maskMutation: {
+            operations: [
+              {
+                kind: 'update',
+                id: maskId,
+                color: {
+                  vibrance: 8,
+                  colorMixer: { ranges: { blue: { luminance: -12 } } },
+                  colorGrading: { tones: { highlights: { hue: 35, saturation: 5 } } },
+                },
+              },
+            ],
+          },
+        },
+        'Use the confirmed mask ID and revision. Unspecified ranges and tones are preserved.',
       ),
     ],
   },

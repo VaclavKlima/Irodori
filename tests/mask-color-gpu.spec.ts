@@ -1,12 +1,11 @@
 import { expect, test } from '@playwright/test'
-import reference from '../assets/tests/references/mask-color/reference.json' with { type: 'json' }
 import { RawGpuRenderer } from '../src/main/gpu/raw-renderer'
 import { hdrRenderingWgsl } from '../src/renderer/src/preview/hdr-shader'
 import { localMasksWgsl, packLocalMasks } from '../src/shared/masks-gpu'
 import { identityMaskGeometry } from '../src/shared/mask-geometry'
-import { maskColorReferenceMasks, maskColorReferencePoint } from './helpers/mask-color'
+import { maskColorCases, maskColorReferencePoint } from './helpers/mask-color'
 
-test('common mask color matches independent signed/HDR balance→Light→saturation and single-blend references', async () => {
+test('common mask color matches independent signed/HDR balance, Light, intensity, mixer, grading and single-blend references', async () => {
   const gpu = new RawGpuRenderer()
   try {
     const { device, adapter } = await gpu.mergeDevice()
@@ -33,7 +32,7 @@ struct ColorCase{pixel:vec4f,settings:vec4f}
         })
       let maximumRatio = 0,
         worst: unknown
-      for (const entry of reference.cases) {
+      for (const entry of maskColorCases(scene ? 'rec2020' : 'srgb')) {
         const buffers: GPUBuffer[] = [],
           allocate = (size: number, usage: number) => {
             const buffer = device.createBuffer({ size, usage })
@@ -41,13 +40,10 @@ struct ColorCase{pixel:vec4f,settings:vec4f}
             return buffer
           }
         try {
-          const vectors = reference.vectors.filter(
-              (vector) =>
-                vector.case === entry.id && vector.primaries === (scene ? 'rec2020' : 'srgb'),
-            ),
+          const vectors = entry.vectors,
             packed = packLocalMasks(
               {
-                localMasks: maskColorReferenceMasks(entry.id),
+                localMasks: entry.masks,
                 maskGeometry: identityMaskGeometry(1, 1),
               },
               { width: 1, height: 1 },

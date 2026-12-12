@@ -147,10 +147,13 @@ export interface CompiledColorMixer {
   /** Rotation real delta/imaginary, saturation delta, and luminance EV. */
   readonly ranges: readonly (readonly [number, number, number, number])[]
 }
+export function colorMixerActive(settings: ColorMixerSettings): boolean {
+  return colorRangeIds.some((id) => Object.values(settings.ranges[id]).some((v) => v !== 0))
+}
 export function compileColorMixer(settings: ColorMixerSettings): CompiledColorMixer {
   validateColorMixer(settings)
   return Object.freeze({
-    active: colorRangeIds.some((id) => Object.values(settings.ranges[id]).some((v) => v !== 0)),
+    active: colorMixerActive(settings),
     ranges: Object.freeze(
       colorRangeIds.map((id) => {
         const v = settings.ranges[id],

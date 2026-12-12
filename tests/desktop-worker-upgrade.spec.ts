@@ -8,16 +8,20 @@ import {
   assertTestWindowPolicy,
   launchPackagedTestElectron,
 } from '../scripts/electron-test-launch.mjs'
-import type { EditSettings } from '../src/shared/edits'
+import { SETTINGS_VERSION, type EditSettings } from '../src/shared/edits'
 import { foregroundTest, requiresForeground } from './foreground'
 
 type V20Settings = Omit<EditSettings, 'version' | 'upscaling'> & { version: 20 }
 
 function expectedAfterUpgrade(settings: V20Settings | EditSettings): EditSettings {
-  if (settings.version !== 20) return settings
+  if (settings.version !== 20) return { ...settings, version: SETTINGS_VERSION }
   // The v20 → v21 migration adds a native-size working grid, not a photographic edit.
   expect(settings).not.toHaveProperty('upscaling')
-  return { ...settings, version: 21, upscaling: { version: 1, method: 'lanczos3', scale: 1 } }
+  return {
+    ...settings,
+    version: SETTINGS_VERSION,
+    upscaling: { version: 1, method: 'lanczos3', scale: 1 },
+  }
 }
 
 test(

@@ -4,7 +4,10 @@ import { highlightsModule } from './highlights'
 import { shadowsModule } from './shadows'
 import { whitesModule } from './whites'
 import { blacksModule } from './blacks'
-import { colorIntensityGlslFor, colorIntensityWgsl } from './color-intensity'
+import { CREATIVE_COLOR_VERSION, prepareCreativeColor } from './creative-color'
+import { packCreativeColor } from './creative-color-gpu'
+import { creativeColorGlsl } from './creative-color-glsl'
+import { creativeColorPrecisionWgsl } from './creative-color-precision-wgsl'
 import { maskColorBalanceGain, maskColorBalanceMatrices, MASK_COLOR_VERSION } from './mask-color'
 import { identityMatrix } from './white-balance'
 import { identityMaskGeometry, validateMaskGeometry } from './mask-geometry'
@@ -15,6 +18,7 @@ import {
   validateMaskBaseContent,
   validateMaskLight,
   hasMaskAdjustments,
+  maskCreativeColorActive,
   validateMaskStroke,
   type ResolvedMask,
   type ResolvedMaskCoverage,
@@ -27,8 +31,7 @@ import {
   neutralMaskEdge,
 } from './masks'
 
-export const MASK_RENDERING_VERSION =
-  'ordered-light-color-compound-range-postfix-native-v7-' + MASK_COLOR_VERSION
+export const MASK_RENDERING_VERSION = `ordered-light-color-compound-range-postfix-native-v8-${MASK_COLOR_VERSION}-${CREATIVE_COLOR_VERSION}`
 export const MASK_DESCRIPTOR_VEC4S = 12
 export const MASK_GPU_TEXTURE_WIDTH = 256
 export const MAX_MASK_BASE_ATLAS_BYTES = maskCapabilities.maxBaseAtlasBytes
@@ -456,6 +459,8 @@ export function packLocalMasks(
             0,
           ]
     const balance = maskColorBalanceMatrices(mask.color)
+    // The first balance row's padding (maskData[9].w) is also the runtime +0
+    // rounding word for compensated color math, independent of the selected root.
     const packedBalance = [
       balance?.srgb ?? identityMatrix,
       balance?.rec2020 ?? identityMatrix,
@@ -499,6 +504,13 @@ export function packLocalMasks(
       values[(table + i) * 4 + 1] = bins[i].length
       for (const [segment, metadata] of bins[i]) add(segment, metadata, 0, 0)
     }
+    // The postfix descriptor's spare channels hold Vibrance and an optional
+    // vec4 offset. Ordered Texture also indexes this packet with all roots retained.
+    const vibrance = mask.color.vibrance ?? 0
+    const creativeOffset =
+      mask.enabled && ordinal < roots.length && maskCreativeColorActive(mask.color)
+        ? add(...packCreativeColor(prepareCreativeColor({ ...mask.color, vibrance })!))
+        : 0
     values.splice(
       (6 + ordinal * MASK_DESCRIPTOR_VEC4S) * 4,
       MASK_DESCRIPTOR_VEC4S * 4,
@@ -518,8 +530,8 @@ export function packLocalMasks(
       ...packedGradient,
       0,
       0,
-      0,
-      0,
+      vibrance,
+      creativeOffset,
     )
   }
   for (let index = 0; index < programs.length; index++) {
@@ -541,12 +553,15 @@ const lightShader = (language: 'wgsl' | 'glsl') =>
   modules.map((module) => module[language].replaceAll('apply', 'maskApply')).join('\n')
 
 const colorShader = (language: 'wgsl' | 'glsl', primaries: 'srgb' | 'rec2020', power: string) => {
-  let shader =
-    language === 'wgsl' ? colorIntensityWgsl(primaries, power) : colorIntensityGlslFor(primaries)
+  const shader =
+    language === 'wgsl'
+      ? creativeColorPrecisionWgsl(primaries, 'mask', power)
+      : creativeColorGlsl(primaries, true)
   const prefix = primaries === 'srgb' ? 'maskSrgb_' : 'maskRec2020_'
-  for (const name of ['colorLabF', 'colorLabInverse', 'colorLabDelta', 'applyColorIntensity'])
-    shader = shader.replaceAll(new RegExp('\\b' + name + '\\b', 'g'), prefix + name)
-  return shader
+  return shader.replace(
+    /\b(?:[cC]c[A-Z]\w*|colorLab\w+|applyColorIntensity|creativeColorApplyAt|applyCreativeColor)\b/g,
+    (name) => prefix + name,
+  )
 }
 
 export function localMasksWgsl(binding = 16, baseBinding?: number, power = 'pow') {
@@ -657,23 +672,39 @@ fn maskBalance(input:vec3f,offset:u32,scene:bool)->vec3f {
  let start=offset+select(3u,6u,scene);
  return vec3f(dot(maskData[start].xyz,input),dot(maskData[start+1u].xyz,input),dot(maskData[start+2u].xyz,input));
 }
+fn maskPointActive(offset:u32)->bool {
+ return any(maskData[offset+1u]!=vec4f(0.)) || any(maskData[offset+2u]!=vec4f(0.)) || any(maskData[offset+11u].zw!=vec2f(0.));
+}
+fn maskIntensity(input:vec3f,intensity:vec2f,scene:bool)->vec3f {
+ if(scene){return maskRec2020_applyColorIntensity(input,intensity);}
+ return maskSrgb_applyColorIntensity(input,intensity);
+}
+// The retained ordered Texture proof calls the original saturation-only entry point.
 fn maskSaturation(input:vec3f,saturation:f32,scene:bool)->vec3f {
- if(scene){return maskRec2020_applyColorIntensity(input,vec2f(saturation,0.));}
- return maskSrgb_applyColorIntensity(input,vec2f(saturation,0.));
+ return maskIntensity(input,vec2f(saturation,0.),scene);
+}
+fn maskPointEdits(input:vec3f,offset:u32,white:f32,scene:bool)->vec3f {
+ let config=maskData[offset+2u];let extra=maskData[offset+11u].zw;
+ var changed=input;
+ if(config.w!=0.){changed=maskBalance(changed,offset,scene);}
+ changed=maskLight(changed,maskData[offset+1u],config.xy,white,scene);
+ if(extra.y!=0.){
+  if(scene){return maskRec2020_creativeColorApplyAt(changed/white,u32(extra.y))*white;}
+  return maskSrgb_creativeColorApplyAt(changed/white,u32(extra.y))*white;
+ }
+ let intensity=vec2f(config.z,extra.x);
+ if(all(intensity==vec2f(0.))){return changed;}
+ return maskIntensity(changed/white,intensity,scene)*white;
 }
 fn applyLocalMasks(input:vec3f,pixel:vec2f,white:f32,scene:bool)->vec3f {
  let point=maskCanonical(pixel); var rgb=input;
  // Descriptors are stored top first. The top mask consumes every lower result.
  for(var remaining=u32(maskData[0].x);remaining>0u;remaining--){
   let index=remaining-1u;let offset=6u+index*${MASK_DESCRIPTOR_VEC4S}u;let descriptor=maskData[offset];
-  let light=maskData[offset+1u];let config=maskData[offset+2u];let endpoints=config.xy;let color=config.zw;
-  if(descriptor.z==0. || (all(light==vec4f(0.)) && all(config==vec4f(0.)))){continue;}
+  if(descriptor.z==0. || !maskPointActive(offset)){continue;}
   let coverage=maskCoverage(index,point);
   if(coverage>0.){
-   var changed=rgb;
-   if(color.y!=0.){changed=maskBalance(changed,offset,scene);}
-   changed=maskLight(changed,light,endpoints,white,scene);
-   if(color.x!=0.){changed=maskSaturation(changed/white,color.x,scene)*white;}
+   let changed=maskPointEdits(rgb,offset,white,scene);
    if(!localMaskFinite(changed)){return changed;}
    rgb=mix(rgb,changed,coverage);
   }
@@ -757,7 +788,8 @@ vec3 applyLocalMasks(vec3 inputRgb,vec2 pixel,float white){
  vec2 point=maskCanonical(pixel);vec3 rgb=inputRgb;
  for(int remaining=int(maskDataAt(0).x);remaining>0;remaining--){
   int index=remaining-1,offset=6+index*${MASK_DESCRIPTOR_VEC4S};vec4 descriptor=maskDataAt(offset),light=maskDataAt(offset+1),config=maskDataAt(offset+2);vec2 endpoints=config.xy,color=config.zw;
-  if(descriptor.z==0. || (all(equal(light,vec4(0.))) && all(equal(config,vec4(0.)))))continue;
+  vec2 extra=maskDataAt(offset+11).zw;
+  if(descriptor.z==0. || (all(equal(light,vec4(0.))) && all(equal(config,vec4(0.))) && all(equal(extra,vec2(0.)))))continue;
   float coverage=maskCoverage(index,point);if(coverage<=0.)continue;
   vec3 changed=rgb;
   if(color.y!=0.){changed=vec3(dot(maskDataAt(offset+3).xyz,changed),dot(maskDataAt(offset+4).xyz,changed),dot(maskDataAt(offset+5).xyz,changed));}
@@ -766,7 +798,8 @@ vec3 applyLocalMasks(vec3 inputRgb,vec2 pixel,float white){
    changed=maskApplyHighlights(changed,light.z,white);changed=maskApplyShadows(changed,light.w,white);
    changed=maskApplyWhites(changed,endpoints.x,white);changed=maskApplyBlacks(changed,endpoints.y,white);
   }
-  if(color.x!=0.){changed=maskSrgb_applyColorIntensity(changed/white,vec2(color.x,0.))*white;}
+  if(extra.y!=0.){changed=maskSrgb_creativeColorApplyAt(changed/white,uint(extra.y))*white;}
+  else if(color.x!=0. || extra.x!=0.){changed=maskSrgb_applyColorIntensity(changed/white,vec2(color.x,extra.x))*white;}
   if(!localMaskFinite(changed))return changed;
   rgb=mix(rgb,changed,coverage);
   if(!localMaskFinite(rgb))return rgb;

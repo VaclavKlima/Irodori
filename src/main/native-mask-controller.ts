@@ -1,7 +1,10 @@
 import { constants } from 'node:fs'
 import { ClippingCoverageProcess } from './clipping-coverage/process'
 import type { ClippingCoverageResult } from './clipping-coverage/types'
-import { nativeLocalMaskValues } from '../shared/native-local-mask-protocol'
+import {
+  nativeLocalMaskValues,
+  NATIVE_LOCAL_MASK_BYTES,
+} from '../shared/native-local-mask-protocol'
 import { CLIPPING_COVERAGE_ROWS, clippingCoverageMemory } from '../shared/clipping-coverage'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -606,15 +609,15 @@ export class NativeMaskController {
     coverageSha256?: string,
   ) {
     const local = nativeLocalMaskValues(parameters)
-    const maskCount = local.length / 16
+    const maskCount = local.byteLength / NATIVE_LOCAL_MASK_BYTES
     const data = Buffer.alloc(NATIVE_MASK_REQUEST_BYTES + local.byteLength),
       wb = hdrAdjustmentMatrix(parameters, asset.whiteBalance),
       flags =
         Number(Boolean(wb)) |
         (Number(Boolean(asset.source.display)) << 1) |
         (Number(request.target.headroom !== null) << 4)
-    data.write(maskCount ? 'MASKCPU4' : 'MASKCPU3')
-    data.writeUInt32LE(maskCount ? 4 : 3, 8)
+    data.write(maskCount ? 'MASKCPU5' : 'MASKCPU3')
+    data.writeUInt32LE(maskCount ? 5 : 3, 8)
     data.writeUInt32LE(maskCount, 28)
     data.writeUInt32LE(flags, 12)
     data.writeUInt32LE(asset.width, 16)

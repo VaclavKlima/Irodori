@@ -613,7 +613,7 @@ export class PhotoLibrary {
     const fresh =
       version.user_version === 0 &&
       !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get()
-    if (!fresh && ![32, CATALOG_VERSION].includes(version.user_version))
+    if (!fresh && ![32, 33, CATALOG_VERSION].includes(version.user_version))
       throw new Error(
         version.user_version > CATALOG_VERSION
           ? 'This library requires a newer version of Irodori.'
@@ -688,7 +688,7 @@ export class PhotoLibrary {
         this.workspace.initialize()
         new ExportReadStore(this.db).initialize()
       } else {
-        if (version.user_version === 32) migrateEditingHistory(this.db)
+        if (version.user_version < CATALOG_VERSION) migrateEditingHistory(this.db)
         this.cameraRecognition.prepare()
       }
       this.folderSources.initialize()

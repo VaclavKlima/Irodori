@@ -68,7 +68,7 @@ import {
   type UpscalingSettings,
 } from './upscaling'
 
-export const SETTINGS_VERSION = 21
+export const SETTINGS_VERSION = 22
 export const editCapabilities = {
   settingsVersion: SETTINGS_VERSION,
   objectSelection: objectSelectionCapabilities,

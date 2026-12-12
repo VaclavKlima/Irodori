@@ -132,6 +132,15 @@ test('portable history, redo, named Versions, generated masks and Retouch pixels
       operations: [
         { kind: 'create', id: maskId, name: 'Subject' },
         {
+          kind: 'update',
+          id: maskId,
+          color: {
+            vibrance: 9,
+            colorMixer: { ranges: { orange: { saturation: -17 } } },
+            colorGrading: { tones: { midtones: { hue: 22.5, saturation: 11 } } },
+          },
+        },
+        {
           kind: 'stroke',
           id: maskId,
           stroke: { mode: 'add', radius: 0.1, feather: 0.5, points: [{ x: 0.5, y: 0.5 }] },
@@ -192,6 +201,8 @@ test('portable history, redo, named Versions, generated masks and Retouch pixels
     expect(saved.name).toBe('Portrait')
     const restored = second.checkpoints.get(secondId, saved.id)
     expect(restored.settings.exposureEv).toBe(1.5)
+    expect(restored.settings.maskStack[0].color).toEqual(mask.stack[0].color)
+    expect(opened.snapshots[1].settings.maskStack[0].color).toEqual(mask.stack[0].color)
     expect(new MaskContentStore(second.db).bases(secondId, restored.settings.maskStack)).toEqual([
       base,
     ])
@@ -519,7 +530,7 @@ test('opening a version 20 folder migrates every snapshot and named version to n
       expect(current.settings.contrast).toBe(12)
       for (const row of current.snapshots)
         expect(row.settings).toMatchObject({
-          version: 21,
+          version: SETTINGS_VERSION,
           upscaling: { version: 1, method: 'lanczos3', scale: 1 },
         })
       const saved = JSON.parse(String(db.prepare('SELECT data FROM edit_checkpoints').get()!.data))

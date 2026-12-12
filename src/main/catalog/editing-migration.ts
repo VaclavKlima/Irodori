@@ -23,7 +23,7 @@ import { validateRetouchStack } from '../../shared/retouch-validation'
 
 import { nativeUpscaling, validateUpscaling } from '../../shared/upscaling'
 
-export const CATALOG_VERSION = 33
+export const CATALOG_VERSION = 34
 
 /** Validate the entire library before startup permits any migration or recovery write. */
 export function supportsEditingSettings(
@@ -43,7 +43,7 @@ export function supportsEditingSettings(
     return false
   const legacy = settings.version === 7
   if (
-    ![7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, SETTINGS_VERSION].includes(
+    ![7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, SETTINGS_VERSION].includes(
       settings.version as number,
     )
   )
@@ -69,6 +69,7 @@ export function supportsEditingSettings(
           30: 20,
           31: 20,
           32: 20,
+          33: 21,
           [CATALOG_VERSION]: SETTINGS_VERSION,
         } as Record<number, number>
       )[catalogVersion]
@@ -113,6 +114,11 @@ export function supportsEditingSettings(
             typeof mask !== 'object' ||
             (version < 15 && Object.hasOwn(mask, 'edge')) ||
             (version < 16 && Object.hasOwn(mask, 'color')) ||
+            (version < 22 &&
+              mask.color &&
+              ['vibrance', 'colorMixer', 'colorGrading'].some((key) =>
+                Object.hasOwn(mask.color, key),
+              )) ||
             (version < 20 && Object.hasOwn(mask, 'texture')) ||
             (version < 17 && Object.hasOwn(mask, 'gradient')) ||
             (version < 18 &&
@@ -175,7 +181,7 @@ export function migrateEditingSettings(settings: Record<string, unknown>) {
   return {
     ...settings,
     version: SETTINGS_VERSION,
-    upscaling: { ...nativeUpscaling },
+    upscaling: (settings.version as number) >= 21 ? settings.upscaling : { ...nativeUpscaling },
     ...(settings.version === 7 ? { saturation: 0, vibrance: 0 } : {}),
     crop: (settings.version as number) >= 9 ? settings.crop : { ...identityCrop },
     colorMixer:

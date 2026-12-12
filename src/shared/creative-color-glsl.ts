@@ -39,7 +39,7 @@ vec2 ccDiv(vec2 a,vec2 b) {
 `
 
 /** Translate only this module's explicitly typed pure color functions, never user shaders. */
-export function creativeColorGlsl(primaries: ColorPrimaries = 'srgb'): string {
+export function creativeColorGlsl(primaries: ColorPrimaries = 'srgb', local = false): string {
   let body = creativeColorPrecisionBody(primaries)
     .replace('struct CcSplit {fract:f32,exp:i32}', '')
     .replace('fn ccSplit(v:f32)->CcSplit {let p=frexp(v);return CcSplit(p.fract,p.exp);}', '')
@@ -85,8 +85,12 @@ export function creativeColorGlsl(primaries: ColorPrimaries = 'srgb'): string {
   body = body.replace(/\b(vec[234]f|f32|u32|i32)\b/g, (v) => types[v])
   if (/\b(fn|let|var)\b|->|array<|\b\w+:\w+/.test(body))
     throw new Error('Unsupported creative-color shader syntax.')
+  const data = local
+    ? 'vec4 ccRead(uint index){return maskDataAt(int(index));}'
+    : `uniform vec4 creativeColorData[${CREATIVE_COLOR_PARAMETER_VECTORS}];
+vec4 ccRead(uint index){return creativeColorData[index];}`
   return `${colorIntensityGlslFor(primaries)}
-uniform vec4 creativeColorData[${CREATIVE_COLOR_PARAMETER_VECTORS}];
-${arithmetic}
+${data}
+${local ? arithmetic.replace('creativeColorData[2].z', 'maskDataAt(9).w') : arithmetic}
 ${body}`
 }

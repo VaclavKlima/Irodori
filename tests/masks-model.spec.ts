@@ -193,7 +193,9 @@ test('local Color validates bounded relative integers independently from Light',
     { temperature: Infinity },
     { saturation: '10' },
     { kelvin: 5500 },
-    { vibrance: 10 },
+    { vibrance: 101 },
+    { colorMixer: { ranges: { blue: { hue: -101 } } } },
+    { colorGrading: { tones: { midtones: { hue: 360 } } } },
   ])
     expect(() => validateMaskMutation({ operations: [{ kind: 'update', id, color }] })).toThrow()
   expect(() => validateMaskColor({ temperature: 0, tint: 0 })).toThrow()

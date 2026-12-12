@@ -131,12 +131,15 @@ export interface CompiledColorGrading {
   readonly width: number
   readonly balanceStops: number
 }
+export function colorGradingActive(settings: ColorGradingSettings): boolean {
+  return gradingToneIds.some(
+    (id) => settings.tones[id].saturation !== 0 || settings.tones[id].luminance !== 0,
+  )
+}
 export function compileColorGrading(settings: ColorGradingSettings): CompiledColorGrading {
   validateColorGrading(settings)
   return Object.freeze({
-    active: gradingToneIds.some(
-      (id) => settings.tones[id].saturation !== 0 || settings.tones[id].luminance !== 0,
-    ),
+    active: colorGradingActive(settings),
     tones: Object.freeze(
       gradingToneIds.map((id) => {
         const tone = settings.tones[id],

@@ -1,5 +1,24 @@
 import { maskRangeCapabilities, validateMaskRange, type MaskRange } from './mask-ranges'
 import {
+  colorMixerActive,
+  mergeColorMixer,
+  neutralColorMixer,
+  validateColorMixer,
+  validateColorMixerPatch,
+  type ColorMixerPatch,
+  type ColorMixerSettings,
+} from './color-mixer'
+import {
+  colorGradingActive,
+  mergeColorGrading,
+  neutralColorGrading,
+  validateColorGrading,
+  validateColorGradingPatch,
+  type ColorGradingPatch,
+  type ColorGradingSettings,
+} from './color-grading'
+import { creativeColorCapabilities } from './creative-color-controls'
+import {
   maskBrushLimits,
   maskBrushValidationError,
   validateBrushFields,
@@ -29,11 +48,20 @@ export interface MaskLight {
   whites: number
   blacks: number
 }
-/** Relative, zero-centered local balance and saturation. Temperature is not Kelvin. */
-export interface MaskColor {
+/** Relative local amounts. Temperature is not Kelvin. Omitted extensions are neutral. */
+export interface MaskColorAmounts {
   temperature: number
   tint: number
   saturation: number
+  vibrance?: number
+}
+export interface MaskColor extends MaskColorAmounts {
+  colorMixer?: ColorMixerSettings
+  colorGrading?: ColorGradingSettings
+}
+export interface MaskColorPatch extends Partial<MaskColorAmounts> {
+  colorMixer?: ColorMixerPatch
+  colorGrading?: ColorGradingPatch
 }
 /** Whole-mask edge distances in canonical oriented source pixels. */
 export interface MaskEdgeSettings {
@@ -112,7 +140,7 @@ export type MaskOperation =
       enabled?: boolean
       inverted?: boolean
       light?: Partial<MaskLight>
-      color?: Partial<MaskColor>
+      color?: MaskColorPatch
       texture?: number
       edge?: Partial<MaskEdgeSettings>
       gradient?: MaskGradient
@@ -195,23 +223,27 @@ export const maskCapabilities = {
     'temperature',
     'tint',
     'saturation',
+    'vibrance',
+    'colorMixer',
+    'colorGrading',
     'texture',
   ],
   color: {
-    controls: ['temperature', 'tint', 'saturation'],
+    controls: ['temperature', 'tint', 'saturation', 'vibrance'],
+    ...creativeColorCapabilities,
     min: -100,
     max: 100,
     step: 1,
     default: 0,
     balance: 'relative-d65-bradford-half-mired-ucs-lab-v1',
-    order: 'balance-light-saturation-coverage',
+    order: 'balance-light-saturationVibrance-mixer-grading-coverage',
   },
   texture: {
     min: -100,
     max: 100,
     step: 1,
     default: 0,
-    order: 'texture-balance-light-saturation-coverage',
+    order: 'texture-balance-light-saturationVibrance-mixer-grading-coverage',
     grid: 'prepared-crop-native-pixels',
     algorithm: 'masked-texture-llf-residual-v1',
   },
@@ -256,13 +288,48 @@ export const neutralMaskLight: Readonly<MaskLight> = {
 }
 export const neutralMaskEdge: Readonly<MaskEdgeSettings> = { featherPx: 0, shiftPx: 0 }
 export const neutralMaskColor: Readonly<MaskColor> = { temperature: 0, tint: 0, saturation: 0 }
+
+/** Keep the common neutral case compact, but retain inactive authored hue/blending choices. */
+export function mergeMaskColor(base: MaskColor, patch: MaskColorPatch): MaskColor {
+  const { colorMixer, colorGrading, ...amounts } = patch
+  const color = { ...base, ...amounts }
+  if (color.vibrance === 0) delete color.vibrance
+  if (colorMixer) {
+    const mixer = mergeColorMixer(base.colorMixer ?? neutralColorMixer, colorMixer)
+    if (colorMixerActive(mixer)) color.colorMixer = mixer
+    else delete color.colorMixer
+  }
+  if (colorGrading) {
+    const grade = mergeColorGrading(base.colorGrading ?? neutralColorGrading, colorGrading)
+    if (
+      colorGradingActive(grade) ||
+      grade.balance !== 0 ||
+      grade.blending !== neutralColorGrading.blending ||
+      Object.values(grade.tones).some((tone) => tone.hue !== 0)
+    )
+      color.colorGrading = grade
+    else delete color.colorGrading
+  }
+  return color
+}
+
+export function maskCreativeColorActive(color: MaskColor): boolean {
+  return Boolean(
+    (color.colorMixer && colorMixerActive(color.colorMixer)) ||
+    (color.colorGrading && colorGradingActive(color.colorGrading)),
+  )
+}
 export function hasMaskAdjustments(
   mask: Pick<MaskDescriptor, 'light' | 'color'> & { texture?: number },
 ): boolean {
   return (
     (mask.texture ?? 0) !== 0 ||
     Object.values(mask.light).some((value) => value !== 0) ||
-    Object.values(mask.color).some((value) => value !== 0)
+    mask.color.temperature !== 0 ||
+    mask.color.tint !== 0 ||
+    mask.color.saturation !== 0 ||
+    (mask.color.vibrance ?? 0) !== 0 ||
+    maskCreativeColorActive(mask.color)
   )
 }
 export function validateMaskTexture(value: unknown): asserts value is number {
@@ -408,13 +475,29 @@ export function validateMaskEdge(
       )
   }
 }
-export function validateMaskColor(value: unknown, partial = false): asserts value is MaskColor {
+export function validateMaskColor(value: unknown): asserts value is MaskColor
+export function validateMaskColor(value: unknown, partial: true): asserts value is MaskColorPatch
+export function validateMaskColor(value: unknown, partial = false) {
   const keys = Object.keys(neutralMaskColor)
-  if (!fields(value, partial ? [] : keys, partial ? keys : []))
+  const optional = ['vibrance', 'colorMixer', 'colorGrading']
+  if (!fields(value, partial ? [] : keys, partial ? [...keys, ...optional] : optional))
     throw new Error('Invalid local Color controls.')
-  for (const number of Object.values(value))
+  if ('colorMixer' in value) {
+    if (partial) validateColorMixerPatch(value.colorMixer)
+    else validateColorMixer(value.colorMixer)
+  }
+  if ('colorGrading' in value) {
+    if (partial) validateColorGradingPatch(value.colorGrading)
+    else validateColorGrading(value.colorGrading)
+  }
+  for (const key of [...keys, 'vibrance']) {
+    if (!(key in value)) continue
+    const number = value[key]
     if (typeof number !== 'number' || !Number.isInteger(number) || Math.abs(number) > 100)
-      throw new Error('Local Temperature, Tint and Saturation require integers from -100 to 100.')
+      throw new Error(
+        'Local Temperature, Tint, Saturation and Vibrance require integers from -100 to 100.',
+      )
+  }
 }
 /** Source dimensions are required at geometry admission to enforce the one-pixel minimum. */
 export function validateMaskGradient(
