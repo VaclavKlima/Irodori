@@ -19,29 +19,29 @@ When you’re ready, [try your first edit](../README.md#try-your-first-edit). Th
 
 ## Linux download
 
-The [v0.3.6 release](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.6) includes an unsigned, portable **Linux x86-64** app tested on Bazzite. You need `sha256sum`, `tar` and `zstd` to verify and unpack it, but no npm, Rust, `camera-runtime` or source download.
+The [v0.3.7 release](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.7) includes an unsigned, portable **Linux x86-64** app tested on Bazzite. You need `sha256sum`, `tar` and `zstd` to verify and unpack it, but no npm, Rust, `camera-runtime` or source download.
 
-1. Download the [app archive](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/Irodori-0.3.6-linux-x64.tar.zst) and [SHA256SUMS](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/SHA256SUMS) into the same folder.
+1. Download the [app archive](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.7/Irodori-0.3.7-linux-x64.tar.zst) and [SHA256SUMS](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.7/SHA256SUMS) into the same folder.
 2. Open a terminal there and verify the download:
 
    ```sh
    sha256sum --check --ignore-missing SHA256SUMS
    ```
 
-   Continue only if it prints `Irodori-0.3.6-linux-x64.tar.zst: OK`.
+   Continue only if it prints `Irodori-0.3.7-linux-x64.tar.zst: OK`.
 
 3. Extract into a **new directory** and launch:
 
    ```sh
    mkdir -p "$HOME/.local/opt"
-   mkdir "$HOME/.local/opt/irodori-0.3.6" &&
-     tar --zstd -xf Irodori-0.3.6-linux-x64.tar.zst -C "$HOME/.local/opt/irodori-0.3.6" --strip-components=1 &&
-     "$HOME/.local/opt/irodori-0.3.6/irodori"
+   mkdir "$HOME/.local/opt/irodori-0.3.7" &&
+     tar --zstd -xf Irodori-0.3.7-linux-x64.tar.zst -C "$HOME/.local/opt/irodori-0.3.7" --strip-components=1 &&
+     "$HOME/.local/opt/irodori-0.3.7/irodori"
    ```
 
-   On later launches, run `~/.local/opt/irodori-0.3.6/irodori`. Keep the whole directory together. Unpacking does not install a desktop shortcut or import any photos. When you’re ready, [try your first edit](../README.md#try-your-first-edit).
+   On later launches, run `~/.local/opt/irodori-0.3.7/irodori`. Keep the whole directory together. Unpacking does not install a desktop shortcut or import any photos. When you’re ready, [try your first edit](../README.md#try-your-first-edit).
 
-**Washed-out menus on a Wayland SDR display?** Fully quit Irodori, then run `~/.local/opt/irodori-0.3.6/irodori --sdr-compatibility`. This changes window presentation, not your library, edits or exports. Quit and launch normally for HDR preview. See [launcher options and the older v0.3.1 workaround](desktop-integration.md#wayland-sdr-compatibility).
+**Washed-out menus on a Wayland SDR display?** Fully quit Irodori, then run `~/.local/opt/irodori-0.3.7/irodori --sdr-compatibility`. This changes window presentation, not your library, edits or exports. Quit and launch normally for HDR preview. See [launcher options and the older v0.3.1 workaround](desktop-integration.md#wayland-sdr-compatibility).
 
 ## Model terms for both downloads
 
@@ -51,7 +51,7 @@ The [v0.3.6 release](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.6)
 
 If you prefer to build locally, use **Apple Silicon macOS** or **Linux x86-64**. Windows packaging is not supported.
 
-Download and extract the [v0.3.6 application source](https://github.com/VaclavKlima/Irodori/archive/refs/tags/v0.3.6.tar.gz), or use a Git clone if contributing. The source archive includes the build inputs but omits test photographs; a clone includes them. Run the following in the extracted `Irodori-0.3.6` directory or the root of your clone.
+Download and extract the [v0.3.7 application source](https://github.com/VaclavKlima/Irodori/archive/refs/tags/v0.3.7.tar.gz), or use a Git clone if contributing. The source archive includes the build inputs but omits test photographs; a clone includes them. Run the following in the extracted `Irodori-0.3.7` directory or the root of your clone.
 
 Install Node.js **24 or newer** (24 LTS recommended), npm, Rust with Cargo, Python 3, a C/C++ toolchain and an archiver. Linux also needs GNU Make, CMake, NASM, `patch`, `curl` and `tar`. Keep npm optional dependencies and install scripts enabled.
 

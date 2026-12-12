@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.7 — Library folders and statistics
+
+- Open **Settings → Folders** or **Manage folders…** in Library to find, watch, locate or remove a folder. **Remove from Library…** only removes the selected entry and its photos from this device’s Library. It never deletes originals, merge results or saved edits on disk.
+- Disconnected folders stay **Offline** with their last known counts and sizes. Watching resumes when the original folder reconnects. A **Previous folder** badge distinguishes an older entry at a reused path.
+- **Settings → Statistics** shows photos by format, offline photos and the size of indexed originals by folder. Select a folder to manage it. RAM and GPU budgets remain under **Preview memory**. [Manage folders and view statistics](docs/using-irodori.md#manage-folders-and-view-statistics).
+
 ## 0.3.6 — Reopen a recreated photo folder
 
 - If you delete a photo folder and create another at the same path, choose **Open as new folder** when opening it or choosing it as an Import destination. The previous photos stay offline and their edits are not applied to the new photos. If you moved the original, choose **Locate previous folder…** instead. [Open your photos](docs/using-irodori.md#open-your-photos).
