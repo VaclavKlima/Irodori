@@ -94,7 +94,6 @@ export const disabledAgentFeatures = [
   'apps',
   'plugins',
   'remote_plugin',
-  'remote_control',
   'tool_suggest',
   'browser_use',
   'browser_use_external',
@@ -114,7 +113,7 @@ export const disabledAgentFeatures = [
 /** The generated policy uses single-line JSON-compatible TOML values only. */
 export async function agentConfigOverrides(home: string): Promise<string[]> {
   const args: string[] = []
-  const features: string[] = []
+  const dottedFeatures: string[] = []
   let section = ''
   for (const line of (await readFile(join(home, 'irodori-policy.toml'), 'utf8')).split('\n')) {
     if (!line.trim()) continue
@@ -124,15 +123,19 @@ export async function agentConfigOverrides(home: string): Promise<string[]> {
     }
     const match = line.match(/^([a-zA-Z_][\w]*|"[a-z][a-z0-9_.]*")\s*=\s*(.+)$/)
     if (!match) throw new Error('Invalid generated Codex policy.')
-    // CLI dotted overrides split literal dots and do not decode quoted path segments.
-    // One TOML table preserves feature names exactly, including future dotted names.
     if (section === 'features') {
-      features.push(`${match[1]} = ${match[2]}`)
+      const name = match[1].replaceAll('"', '')
+      if (match[2] !== 'true' && match[2] !== 'false')
+        throw new Error('Invalid generated Codex feature policy.')
+      // Codex can list flags that -c rejects. Its dedicated switches split dots
+      // into nested paths, so only literal dotted names still need a TOML table.
+      if (name.includes('.')) dottedFeatures.push(`${match[1]} = ${match[2]}`)
+      else args.push(match[2] === 'true' ? '--enable' : '--disable', name)
       continue
     }
     args.push('-c', `${section ? `${section}.` : ''}${match[1]}=${match[2]}`)
   }
-  args.push('-c', `features={${features.join(', ')}}`)
+  if (dottedFeatures.length) args.push('-c', `features={${dottedFeatures.join(', ')}}`)
   return args
 }
 const quoted = (text: string) => JSON.stringify(text)
@@ -223,11 +226,9 @@ export const agentLocalTransport = '--no-daemon'
 // Codex routes MCP tools through its execution host even when code mode is not opted in.
 // This infrastructure does not enable shell tools or add any MCP capabilities.
 const enabledAgentFeatures = new Set(['hooks', 'code_mode_host', 'code_mode_interrupt'])
-// This retired alias is absent from some inventories; active tool gates remain required.
-const requiredAgentFeatures = [
-  'hooks',
-  ...disabledAgentFeatures.filter((name) => name !== 'remote_control'),
-]
+// Only require flags we can name before discovery. Optional aliases such as
+// remote_control are disabled with the rest of the active inventory if present.
+const requiredAgentFeatures = ['hooks', ...disabledAgentFeatures]
 
 /** Inventory is read from the installed CLI, including flags added by future releases. */
 async function agentFeatures(executable: string, workspace: string, env: Record<string, string>) {

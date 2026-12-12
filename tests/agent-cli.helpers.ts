@@ -46,13 +46,26 @@ for (let i = 0; i < argv.length; i++) if (argv[i] === '-c') {
     ? Object.fromEntries([...value.matchAll(/"([^"]+)"\\s*=\\s*(true|false)/g)].map(match => [match[1], match[2] === 'true']))
     : JSON.parse(value));
 }
-const defaults = { hooks: true, code_mode_host: true, code_mode_interrupt: true, code_mode: false, code_mode_host_grpc: false, ...Object.fromEntries(${JSON.stringify(disabledAgentFeatures)}.map(name => [name, true])), ordinary_feature: true, removed_alias: true, ...options.featureDefaults };
+const defaults = { hooks: true, code_mode_host: true, code_mode_interrupt: true, code_mode: false, code_mode_host_grpc: false, ...Object.fromEntries(${JSON.stringify(disabledAgentFeatures)}.map(name => [name, true])), remote_control: true, ordinary_feature: true, removed_alias: true, ...options.featureDefaults };
 const features = { ...defaults };
 const configuredFeatures = { ...(overrides.get('features') ?? {}) };
 for (const [path, value] of overrides) if (path.startsWith('features.')) {
   const key = path.slice('features.'.length);
   const name = key.startsWith('"') ? JSON.parse(key) : key;
   configuredFeatures[name] = value;
+}
+if ('code_mode_all_tools_schema' in configuredFeatures) {
+  console.error('Unknown configuration field features.code_mode_all_tools_schema for -c/--config.');
+  process.exit(1);
+}
+for (let i = 0; i < argv.length; i++) {
+  const flag = argv[i];
+  if (flag !== '--enable' && flag !== '--disable') continue;
+  const name = argv[++i];
+  if (!Object.hasOwn(defaults, name) || options.omitFeatures?.includes(name)) {
+    console.error('Unknown feature flag: ' + name); process.exit(1);
+  }
+  configuredFeatures[name] = flag === '--enable';
 }
 for (const [name, value] of Object.entries(configuredFeatures)) {
   if (!(options.ignoredFeatures ?? []).includes(name)) features[name] = value;

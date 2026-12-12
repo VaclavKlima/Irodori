@@ -365,13 +365,28 @@ returns before creating shell tools when `shell_tool` is disabled. This was the
 only runtime-inventory exception under 0.168.0; unknown enabled features still
 refuse startup.
 
-Feature overrides use one TOML table so literal dotted feature names survive the
-CLI's override parser. Inspection and terminal use the same dedicated `CODEX_HOME`
-and generated overrides. The redundant terminal-only named profile is removed:
+Inspection and terminal use the same dedicated `CODEX_HOME` and generated
+overrides. The redundant terminal-only named profile is removed:
 Codex 0.168.0 rejects that option on inspection commands, and using a separate
 terminal configuration would leave it outside the preflight. The base configuration
 and its normal hook trust remain untouched. Effective configuration also verifies
 plugin defaults, project-instruction suppression and login-shell restrictions.
+
+**Codex 0.177.1 ([#211](https://github.com/VaclavKlima/Irodori/issues/211)).**
+Irodori 0.3.7 passed all active feature overrides through
+`-c features={...}`. This CLI lists `code_mode_all_tools_schema` but rejects it
+in that table even when set to `false`. The Console now uses `--enable` and
+`--disable` for ordinary names. Only literal dotted names stay in a quoted TOML
+table because the switches interpret dots as nested paths. The first probe names
+only required gates; optional aliases such as `remote_control` are disabled if
+the inventory reports them as active. The second probe, strict `config/read`
+and terminal all use the same complete policy. No user `config.toml` edit is
+needed.
+
+On Bazzite/Linux x64 with Node 24.23.0, isolated strict preflight preserved hook
+trust with Codex 0.166.0, 0.168.0, 0.174.0 and 0.177.1. The real terminal reached
+sign-in with the corrected policy on 0.177.1 and with the original 0.3.7 policy
+on 0.174.0. No account or model turn was used.
 
 Automatic preflight establishes these runtime restrictions, not universal future
 CLI or authenticated-model acceptance. Other-device qualification remains tracked

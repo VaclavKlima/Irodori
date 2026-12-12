@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.8 — Codex Console startup
+
+- [Console](docs/features/agent-console.md#using-the-console) connects again with Codex 0.177.1. If 0.3.7 refused startup with `unknown configuration field features.code_mode_all_tools_schema`, open the updated app and reconnect. No changes to `config.toml` or your Codex installation are needed. The photo-tool restrictions and hook trust checks remain in place.
+
 ## 0.3.7 — Library folders and statistics
 
 - Open **Settings → Folders** or **Manage folders…** in Library to find, watch, locate or remove a folder. **Remove from Library…** only removes the selected entry and its photos from this device’s Library. It never deletes originals, merge results or saved edits on disk.
