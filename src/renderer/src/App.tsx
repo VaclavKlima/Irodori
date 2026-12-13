@@ -1,7 +1,7 @@
 import { useDepthBlur } from './hooks/useDepthBlur'
 import { useObjectSelection } from './hooks/useObjectSelection'
 import { configureCollections } from './collections/controller'
-import { APP_NAME, APP_TAGLINE } from '../../shared/app-identity'
+import { APP_NAME } from '../../shared/app-identity'
 import { useWorkspaceCheckpoint } from './hooks/useWorkspaceCheckpoint'
 import {
   DEFAULT_INSPECTOR_SECTIONS,
@@ -1333,9 +1333,16 @@ export function App() {
     },
     [saveWorkspace],
   )
+  const brand = (
+    <div className={styles.brand}>
+      <img className={styles.brandIcon} src={littleJizo} width="32" height="32" alt="" />
+      <span>{APP_NAME}</span>
+    </div>
+  )
   if (!hydrated)
     return (
       <div className={styles.app} role="status">
+        <header className={styles.appHeader}>{brand}</header>
         {error || 'Restoring workspace…'}
       </div>
     )
@@ -1361,11 +1368,7 @@ export function App() {
       }}
     >
       <header className={styles.appHeader}>
-        <div className={styles.brand}>
-          <img className={styles.brandIcon} src={littleJizo} width="32" height="32" alt="" />
-          <span>{APP_NAME}</span>
-        </div>
-        <span className={styles.brandTagline}>{APP_TAGLINE}</span>
+        {brand}
         <nav className={styles.workspaceMode} aria-label="Workspaces">
           <button
             aria-current={workspace === 'editor' ? 'page' : undefined}

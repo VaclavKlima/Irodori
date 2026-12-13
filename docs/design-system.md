@@ -73,6 +73,25 @@ the prototype's aperture mark. This approved override takes precedence over that
 part of the retained prototype. Keep the prototype unchanged as the historical
 reference; preserve Little Jizō in future header work.
 
+### Window header
+
+The approved **Workspaces left** layout uses the same 48px row for the main
+window's title bar and toolbar. Put Editor / Library beside the wordmark and
+keep Settings, Actions, Open Folder, Import and Export on the right. Keep
+“Personal photo editing” in the window title, not in the visible toolbar.
+
+Separate the wordmark from the compact workspace tabs with a 21px vertical
+divider. Use unboxed, full-height buttons with 12px labels. Only the current
+workspace has a yellow icon, label and 2px underline. Keep the other icon and
+label muted and the keyboard focus outline inside the button.
+
+Electron owns the window buttons. Use its reported title bar area to leave
+room for controls on either edge, with a divider after Export only when there
+are buttons on the right. Draw the full-width 1px separator immediately below
+the native overlay, not inside it where the buttons would cover it. The empty
+center drags the window; both button groups opt out of dragging. Keep command
+menus and modal dialogs below the header.
+
 ### Editor geometry
 
 | Element                             | Final geometry                                                 |

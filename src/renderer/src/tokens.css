@@ -20,6 +20,7 @@
   --focus: var(--accent);
   --radius: 3px;
   --motion-feedback: 140ms;
+  --app-header-height: 48px;
   --photos-width: 224px;
   --inspector-width: 368px;
   --inspector-rail: 52px;

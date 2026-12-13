@@ -400,6 +400,9 @@ function createWindow(): void {
   const window = createAppWindow({
     icon: desktopIcon,
     title: APP_TITLE,
+    // Let Electron position the system buttons within the Sunflower header.
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { height: 48, color: '#202020', symbolColor: '#f2f2f2' },
     // These are the windowed dimensions when the user restores from maximized.
     width: Math.min(1440, width),
     height: Math.min(900, height),

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.10 — More room for photos
+
+- The window controls now share one row with the toolbar. Drag the empty space in the middle to move the window. Choose **Editor** or **Library** beside Irodori; the yellow underline marks the active workspace.
+- Menus and dialogs stay below the window controls. The divider beneath the header runs the full width of the window.
+- There is no new catalog or folder format change from 0.3.9. If upgrading from an earlier version, read the [shared-folder warning](docs/install.md#linux-download) first.
+
 ## 0.3.9 — Color inside masks
 
 - Choose **Masks → Adjustments** to change Vibrance, mix eight color ranges or grade shadows, midtones and highlights inside a mask. A dot marks edited mixer ranges. Each section resets independently. The [Console](docs/features/agent-console.md#using-the-console) can adjust the same controls and shares your Undo history.
