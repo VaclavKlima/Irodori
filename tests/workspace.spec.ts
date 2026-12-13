@@ -1,5 +1,6 @@
 import type { ElectronApplication, Locator, Page } from '@playwright/test'
 import { readFile, realpath, writeFile } from 'node:fs/promises'
+import sharp from 'sharp'
 import type { IrodoriApi, Photo } from '../src/shared/contracts'
 import type { PreviewPresentation } from '../src/shared/preview-diagnostics'
 import { activateButton } from './button.helpers'
@@ -100,7 +101,7 @@ test('starts the built desktop application with its isolated preload bridge', as
   const packageInfo = JSON.parse(await readFile('package.json', 'utf8')) as { version: string }
   await expect(page).toHaveTitle('Irodori — Personal photo editing')
   await expect(page.getByText('Irodori', { exact: true })).toBeVisible()
-  await expect(page.getByText('Personal photo editing', { exact: true })).toBeVisible()
+  await expect(page.getByText('Personal photo editing', { exact: true })).toHaveCount(0)
   const navigation = page.getByRole('navigation', { name: 'Workspaces' })
   await expect(navigation.getByRole('button', { name: 'Editor', exact: true })).toHaveAttribute(
     'aria-current',
@@ -356,6 +357,87 @@ test('starts the built desktop application with its isolated preload bridge', as
   await expect(page.getByTestId('preview-resolution')).toHaveCount(0)
   await expect(page.getByRole('combobox', { name: 'Preview zoom' })).toBeDisabled()
 })
+
+test(
+  'shares the title bar with native controls in both workspaces',
+  foregroundTest('Measure native title bar insets in maximized and restored windows.'),
+  async ({ irodori: { app, page } }) => {
+    const native = await app.browserWindow(page)
+    const navigation = page.getByRole('navigation', { name: 'Workspaces' })
+    const header = page.locator('header').filter({ has: navigation })
+    const settings = header.getByRole('button', { name: 'Settings' })
+    const exportButton = header.getByRole('button', { name: 'Export photo' })
+    const expectTitleBar = async () => {
+      const current = navigation.locator('button[aria-current="page"]')
+      const inactive = navigation.locator('button:not([aria-current])')
+      await expect(header).toHaveCSS('height', '48px')
+      await expect(header).toHaveCSS('-webkit-app-region', 'drag')
+      await expect(navigation).toHaveCSS('-webkit-app-region', 'no-drag')
+      await expect(settings).toHaveCSS('-webkit-app-region', 'no-drag')
+      await expect(current).toHaveCSS('height', '48px')
+      await expect(current).toHaveCSS('font-size', '12px')
+      await expect(current).toHaveCSS('border-width', '0px')
+      await expect(current).toHaveCSS('box-shadow', 'rgb(231, 199, 92) 0px -2px 0px 0px inset')
+      await expect(inactive).toHaveCSS('box-shadow', 'none')
+      await expect(inactive.locator('svg')).toHaveCSS('color', 'rgb(192, 192, 192)')
+      await expect(async () => {
+        const area = await page.evaluate(() => {
+          const { windowControlsOverlay } = navigator as Navigator & {
+            windowControlsOverlay: { getTitlebarAreaRect(): DOMRect }
+          }
+          const { left, right, height } = windowControlsOverlay.getTitlebarAreaRect()
+          return { left, right, height, windowWidth: innerWidth }
+        })
+        expect(area.height).toBe(48)
+        expect(area.right - area.left).toBeLessThan(area.windowWidth)
+        const logo = (await header.locator('img').boundingBox())!
+        const tabs = (await navigation.boundingBox())!
+        const start = (await settings.boundingBox())!
+        const end = (await exportButton.boundingBox())!
+        expect(logo.x).toBeGreaterThanOrEqual(area.left + 16)
+        expect(tabs.x - logo.x).toBeLessThan(140)
+        expect(start.x - tabs.x - tabs.width).toBeGreaterThan(160)
+        expect(end.x + end.width).toBeLessThanOrEqual(area.right - 16)
+      }).toPass({ timeout: 5000 })
+
+      // The first row outside the overlay must be brighter than the gutter
+      // across the entire window, including directly below the native buttons.
+      const strip = await page.screenshot({
+        clip: { x: 0, y: 48, width: await page.evaluate(() => innerWidth), height: 3 },
+        scale: 'css',
+      })
+      const { data, info } = await sharp(strip).removeAlpha().greyscale().raw().toBuffer({
+        resolveWithObject: true,
+      })
+      expect(Math.min(...data.subarray(0, info.width))).toBeGreaterThan(
+        Math.max(...data.subarray(2 * info.width)),
+      )
+    }
+
+    await expect.poll(() => native.evaluate((window) => window.isMaximized())).toBe(true)
+    await expectTitleBar()
+    await resizeWindow(app, page, 1100, 700)
+    await activateButton(page.getByTestId('console-toggle'))
+    const library = navigation.getByRole('button', { name: 'Library' })
+    await activateButton(library, 'pointer')
+    await expect(library).toHaveAttribute('aria-current', 'page')
+    await expectTitleBar()
+    for (const [name, role] of [
+      ['Actions', 'menu'],
+      ['More open options', 'menu'],
+      ['Import photos', 'dialog'],
+    ] as const) {
+      await activateButton(header.getByRole('button', { name, exact: true }), 'pointer')
+      const popup = page.getByRole(role)
+      await expectInsideWindow(popup, 1100, 700)
+      expect((await popup.boundingBox())!.y).toBeGreaterThanOrEqual(48)
+      await page.keyboard.press('Escape')
+      await expect(popup).toBeHidden()
+    }
+    await activateButton(navigation.getByRole('button', { name: 'Editor' }))
+    await expect(page.getByTestId('workspace')).toBeVisible()
+  },
+)
 
 test(
   'compact metadata handles missing fields, long names and merged photos while panels scroll independently',

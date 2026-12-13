@@ -157,6 +157,11 @@ dialog {
   background: var(--surface);
   color: var(--text);
 }
+/* Native window buttons sit above the document, including its top layer. */
+dialog:modal {
+  top: var(--app-header-height);
+  max-height: calc(100dvh - var(--app-header-height) - 16px);
+}
 dialog::backdrop {
   background: #0008;
 }

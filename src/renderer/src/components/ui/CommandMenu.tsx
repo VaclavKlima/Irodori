@@ -67,7 +67,8 @@ export function CommandMenu<Id extends string>({
     const element = menu.current!
     const box = element.getBoundingClientRect()
     element.style.left = `${Math.max(8, Math.min(x, innerWidth - box.width - 8))}px`
-    element.style.top = `${Math.max(8, Math.min(y, innerHeight - box.height - 8))}px`
+    const top = Math.min(y, innerHeight - box.height - 8)
+    element.style.top = `max(var(--app-header-height) + 8px, ${top}px)`
     // Existing action nodes retain DOM focus across availability updates.
     if (!initialized.current) {
       initialized.current = true

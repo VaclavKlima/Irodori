@@ -4,7 +4,7 @@
   padding: 5px;
   width: 285px;
   max-width: calc(100vw - 16px);
-  max-height: calc(100dvh - 16px);
+  max-height: calc(100dvh - var(--app-header-height) - 16px);
   overflow-y: auto;
   overscroll-behavior: contain;
   border: 1px solid var(--line);
