@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.11 — Work through a folder with Codex
+
+- Choose a specific **Photo folder** before sending a Console prompt. Codex can now list its photos, move forward or back, and edit requested photos without preselection. Try “Go back three photos” or “Brighten the next five photos individually.” **All Photos** still limits access to the active photo and selection.
+- **Follow edits** shows each photo in the Editor as Codex saves changes. Turn it off to browse independently. The original folder and selection stay fixed for the request. [How folder access works](docs/features/agent-console.md#working-through-a-folder).
+- No storage format change since 0.3.9. If upgrading from an earlier version, read the [shared-folder warning](docs/install.md#linux-download) first.
+
 ## 0.3.10 — More room for photos
 
 - The window controls now share one row with the toolbar. Drag the empty space in the middle to move the window. Choose **Editor** or **Library** beside Irodori; the yellow underline marks the active workspace.

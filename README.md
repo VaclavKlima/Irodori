@@ -10,7 +10,7 @@ Irodori (彩り, Japanese for “an arrangement of colors”) is a desktop photo
 ## Install Irodori
 
 - **[Download for Mac (Apple Silicon)](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/Irodori-0.3.6-macos-arm64.zip)** — [0.3.6](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.6) for macOS 26 or later, M-series chip. [Verify, install and open](docs/install.md#macos-download). This build is not Apple-notarized.
-- **[Download for Linux x86-64](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.10/Irodori-0.3.10-linux-x64.tar.zst)** — [0.3.10](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.10), an unsigned portable app tested on Bazzite. [Verify, unpack and launch](docs/install.md#linux-download).
+- **[Download for Linux x86-64](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.11/Irodori-0.3.11-linux-x64.tar.zst)** — [0.3.11](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.11), an unsigned portable app tested on Bazzite. [Verify, unpack and launch](docs/install.md#linux-download).
 
 **Sharing edits between devices?** Linux 0.3.9 and later use upgraded folder settings for [color controls inside masks](docs/features/local-adjustments.md#masked-creative-color--issue-213). Older builds, including Mac 0.3.6, cannot read upgraded edits. Keep a separate copy of shared folders or wait to upgrade.
 
@@ -70,6 +70,8 @@ Generate a [depth map](docs/features/depth-blur.md), then use **Click to focus**
 </picture>
 
 The brief for the optional [online Codex Console](docs/features/agent-console.md#using-the-console) was to reveal the woodwork without turning night into day. Codex painted **Storefront woodwork**; Václav lowered its **Local Exposure** from +0.36 to +0.25 EV by hand. Both passes belong to the same photo’s Undo history.
+
+Choose a [specific photo folder](docs/features/agent-console.md#working-through-a-folder) to let Codex work through it without preselecting every photo. **Follow edits** shows each change as it’s saved. In **All Photos**, Codex can still work only on the active photo and your selection.
 
 ### Color range masks
 
