@@ -161,6 +161,7 @@ test('starts the built desktop application with its isolated preload bridge', as
       'onAgentState',
       'onAgentOutput',
       'onAgentContextQuery',
+      'onAgentNavigation',
       'getResourceSettings',
       'setResourceSettings',
       'getResourcePolicy',

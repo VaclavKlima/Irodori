@@ -1,6 +1,7 @@
 import { useDepthBlur } from './hooks/useDepthBlur'
 import { useObjectSelection } from './hooks/useObjectSelection'
 import { configureCollections } from './collections/controller'
+import type { AgentNavigation } from '../../shared/agent'
 import { APP_NAME } from '../../shared/app-identity'
 import { useWorkspaceCheckpoint } from './hooks/useWorkspaceCheckpoint'
 import {
@@ -34,7 +35,7 @@ import { useEditorDiagnostics, type DiagnosticScope } from './hooks/useEditorDia
 import { useWhiteBalancePicker } from './hooks/useWhiteBalancePicker'
 import { useToneCurves } from './hooks/useToneCurves'
 import { useCrop } from './hooks/useCrop'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import {
   MoreHorizontal,
   ArrowDownToLine,
@@ -184,6 +185,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [error, setError] = useState('')
   const [consoleOpen, setConsoleOpen] = useState(false)
+  const [followAgentEdits, setFollowAgentEdits] = useState(true)
   const [consoleHeight, setConsoleHeight] = useState<number | null>(null)
   const [editorConsoleHost, setEditorConsoleHost] = useState<HTMLDivElement | null>(null)
   const [libraryConsoleHost, setLibraryConsoleHost] = useState<HTMLDivElement | null>(null)
@@ -572,6 +574,7 @@ export function App() {
   ])
   const agentContextRef = useRef({
     workspace,
+    folderId: library.folderId,
     photoId: photo?.id ?? null,
     browserId: browserPhoto?.id ?? null,
     crop: crop.active || crop.pending,
@@ -583,6 +586,7 @@ export function App() {
   useLayoutEffect(() => {
     agentContextRef.current = {
       workspace,
+      folderId: library.folderId,
       photoId: photo?.id ?? null,
       browserId: browserPhoto?.id ?? null,
       crop: crop.active || crop.pending,
@@ -614,6 +618,7 @@ export function App() {
         const current = agentContextRef.current
         if (
           captured.workspace !== current.workspace ||
+          captured.folderId !== current.folderId ||
           captured.photoId !== current.photoId ||
           captured.browserId !== current.browserId ||
           captured.selected !== current.selected ||
@@ -624,6 +629,7 @@ export function App() {
           throw new Error('The editor changed during submission. Submit the request again.')
         return {
           workspace: captured.workspace,
+          folderId: captured.folderId,
           activePhotoId: captured.workspace === 'editor' ? captured.photoId : captured.browserId,
           selectedIds: selection.map((item) => item.id),
           transient: {
@@ -985,13 +991,82 @@ export function App() {
       live = false
     }
   }, [checkpoint, hydrate, focusBrowserPhoto, refresh, refreshTasks])
+  const photoBrowserCovered =
+    importOpen || settingsOpen || !!deleteTargets || !!mergeTargets || !!contextMenu || tasksOpen
+  const canShowAgentPhoto = useEffectEvent((id: string, move?: AgentNavigation) => {
+    if (move) {
+      if (move.folderId !== library.folderId) return false
+      if (workspaceRef.current === 'library' && move.workspace !== 'library') return false
+    } else if (
+      !followAgentEdits ||
+      workspaceRef.current !== 'editor' ||
+      library.getActivePhoto()?.id === id
+    )
+      return false
+    const focus = document.activeElement
+    return (
+      !photoBrowserCovered &&
+      !actionPending &&
+      !document.querySelector('dialog[open]') &&
+      (!focus?.closest('input, textarea, select, [contenteditable]') ||
+        !!focus.closest('#agent-console')) &&
+      !checkpoints.active &&
+      !crop.active &&
+      !crop.pending &&
+      !retouch.session &&
+      !depth.draft &&
+      !depth.busy &&
+      !whiteBalancePicker.active &&
+      !toneCurves.active &&
+      !edits.gesturing &&
+      !masks.busy &&
+      !masks.gesturing &&
+      !masks.creatingGradient &&
+      !masks.rangePicking &&
+      !objectSelection.active &&
+      !inspection.active
+    )
+  })
+  const confirmAgentMove = useEffectEvent((target: AgentNavigation) => {
+    if (library.getActivePhoto()?.id !== target.photoId)
+      throw new Error('The requested photograph is no longer available.')
+    if (workspaceRef.current === 'library') switchWorkspace('editor')
+  })
   useEffect(() => {
     if (!hydrated) return
-    return window.irodori.onLibraryEvent((event) => {
+    let latest = 0
+    const show = async (photoId: string, move?: AgentNavigation) => {
+      // Even an edit to the current photo supersedes an older, still locating destination.
+      const ticket = ++latest
+      const isCurrent = () => ticket === latest && canShowAgentPhoto(photoId, move)
+      if (isCurrent()) {
+        await flushEdits()
+        if (isCurrent()) await openPhoto(photoId, true, isCurrent)
+      }
+      if (move) {
+        if (!isCurrent())
+          throw new Error(
+            'Navigation interrupted. Check the original folder and finish active edits or dialogs.',
+          )
+        confirmAgentMove(move)
+      }
+    }
+    const stopNavigation = window.irodori.onAgentNavigation(async (target) => {
+      if (target) await show(target.photoId, target)
+      else latest++
+    })
+    const unsubscribe = window.irodori.onLibraryEvent((event) => {
       onEvent(event)
       if (event.tasksChanged) void refreshTasks()
+      if (event.editsChanged?.followAgent)
+        void show(event.editsChanged.photoId).catch((error) => setError(String(error)))
     })
-  }, [hydrated, onEvent, refreshTasks])
+    return () => {
+      latest++
+      stopNavigation()
+      unsubscribe()
+    }
+  }, [hydrated, onEvent, refreshTasks, flushEdits, openPhoto])
   useEffect(() => {
     if (!hydrated) return
     saveWorkspace({
@@ -1346,8 +1421,6 @@ export function App() {
         {error || 'Restoring workspace…'}
       </div>
     )
-  const photoBrowserCovered =
-    importOpen || settingsOpen || !!deleteTargets || !!mergeTargets || !!contextMenu || tasksOpen
   const openSettings = () => {
     closeContextMenu()
     setSettingsOpen(true)
@@ -1839,6 +1912,8 @@ export function App() {
         inspection={workspace === 'editor' ? inspection.pending : undefined}
         host={workspace === 'editor' ? editorConsoleHost : libraryConsoleHost}
         open={consoleOpen}
+        followEdits={followAgentEdits}
+        onFollowEditsChange={setFollowAgentEdits}
         height={consoleHeight}
         onHeightChange={setConsoleHeight}
         onClose={() => {

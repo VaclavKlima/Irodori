@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { AgentRequestGate } from '../src/main/agent/request-gate'
+import { AgentRequestGate, isLiveAgentCall } from '../src/main/agent/request-gate'
 import type { EditorContextSnapshot } from '../src/shared/agent'
 import { COLLECTION_CHUNK_SIZE } from '../src/shared/contracts'
 import { agentSignInUrl, latestAgentSignInUrl } from '../src/main/agent/sign-in-links'
@@ -131,6 +131,11 @@ test('managed assistant keeps ownership, conflict, deletion and restricted-tool 
   const instructions = agentInstructions(false)
   expect(instructions).toContain('fresh requestId and frozen editor context')
   expect(instructions).toContain('Pass that exact requestId to EVERY tool')
+  expect(instructions).toContain('irodori_list_folder_photos')
+  expect(instructions).toContain('irodori_navigate_folder')
+  expect(instructions).toContain(
+    'Edit requested photos by frozen ID without asking the user to switch',
+  )
   expect(instructions).toContain("review and trust Irodori's hooks in /hooks")
   expect(instructions).toContain('refresh and retry at most once')
   expect(instructions).toContain('A second conflict requires pausing for the user')
@@ -195,6 +200,67 @@ test('request targets and paged selection remain frozen after navigation, and un
   expect(executed).toBe(false)
 })
 
+test('frozen folder pages, moves and edits do not follow later imports or manual navigation', async () => {
+  const current = snapshot()
+  current.folderId = 'c'.repeat(64)
+  const photos = Array.from({ length: COLLECTION_CHUNK_SIZE + 1 }, (_, index) => ({
+    photoId: index.toString(16).padStart(64, '0'),
+    filename: `photo-${index}.jpg`,
+    revision: 3,
+  }))
+  current.activePhotoId = photos[0].photoId
+  current.selectedIds = [photos[0].photoId]
+  let revision = 3
+  const moves: string[] = []
+  const gate = new AgentRequestGate(
+    async () => current,
+    async () => revision,
+    false,
+    undefined,
+    {
+      snapshot: () => ({ name: 'Walk', photos: [...photos] }),
+      navigate: async ({ photoId }) => {
+        moves.push(photoId)
+      },
+    },
+  )
+  const { requestId } = await gate.begin(session, 'folder')
+  current.folderId = 'd'.repeat(64)
+  current.activePhotoId = b
+  photos.push({ photoId: b, filename: 'new.jpg', revision })
+  expect(gate.listFolderPhotos()).toMatchObject({
+    total: COLLECTION_CHUNK_SIZE + 1,
+    nextOffset: COLLECTION_CHUNK_SIZE,
+    cursor: 0,
+  })
+  expect(gate.listFolderPhotos(COLLECTION_CHUNK_SIZE).photos).toEqual([
+    { ...photos[COLLECTION_CHUNK_SIZE], index: COLLECTION_CHUNK_SIZE },
+  ])
+  for (const invalid of [-1, 0.5, 200]) expect(() => gate.listFolderPhotos(invalid)).toThrow()
+  for (const steps of [0, -1, 1.5, '2', 200])
+    await expect(gate.navigateFolder(steps)).rejects.toThrow()
+  expect(moves).toEqual([])
+  await gate.navigateFolder(COLLECTION_CHUNK_SIZE)
+  await gate.navigateFolder(-2)
+  expect(moves).toEqual([
+    photos[COLLECTION_CHUNK_SIZE].photoId,
+    photos[COLLECTION_CHUNK_SIZE - 2].photoId,
+  ])
+  expect(gate.context().active?.photoId).toBe(photos[0].photoId)
+  const edit = (photoId: string) =>
+    gate.run('irodori_update_edits', { requestId, photoId, expectedRevision: 3 }, async () => ({
+      photoId,
+      revision: 4,
+    }))
+  await expect(edit(b)).rejects.toThrow('frozen targets')
+  await edit(photos[1].photoId)
+  expect(gate.listFolderPhotos().photos[1].revision).toBe(4)
+  revision++
+  await expect(edit(photos[2].photoId)).rejects.toThrow('Revision conflict')
+  gate.end()
+  expect(() => gate.listFolderPhotos()).toThrow()
+})
+
 test('one revision refresh is allowed and a second manual conflict pauses without overwriting', async () => {
   let revision = 0
   const gate = new AgentRequestGate(
@@ -239,11 +305,14 @@ test('conversation stop fences queued calls and drains accepted calls without ca
     settle = resolve
   })
   const accepted = gate.run('irodori_get_edits', { requestId, photoId: a }, async () => {
+    expect(isLiveAgentCall()).toBe(true)
     await entered
+    expect(isLiveAgentCall()).toBe(false)
     return {}
   })
   await Promise.resolve()
   await Promise.resolve()
+  expect(isLiveAgentCall()).toBe(false)
   gate.stop()
   let drained = false
   const draining = gate.drain().then(() => {

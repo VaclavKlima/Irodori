@@ -264,6 +264,16 @@ export async function startEditorEndpoint(
               await contextGate.begin('00000000-0000-0000-0000-000000000000', 'external-context')
             result = (gate ?? contextGate).context(offset)
             break
+          case 'irodori_list_folder_photos':
+          case 'irodori_navigate_folder': {
+            if (!gate) throw new Error('Folder tools require the managed Irodori Console.')
+            const list = operation === 'irodori_list_folder_photos'
+            const allowed = ['operation', 'requestId', list ? 'offset' : 'steps']
+            if (Object.keys(args).some((key) => !allowed.includes(key)))
+              throw new Error('Folder tools use only the folder frozen at submission.')
+            result = list ? gate.listFolderPhotos(offset) : await gate.navigateFolder(args.steps)
+            break
+          }
           case 'irodori_get_photo_preview':
           case 'irodori_get_preview_context': {
             const lifetime = new AbortController()

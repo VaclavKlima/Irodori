@@ -1734,6 +1734,20 @@ tools.push(
 )
 const managed = process.env.IRODORI_AGENT_CONNECTION !== undefined
 if (managed) {
+  tools.push(
+    {
+      name: 'irodori_list_folder_photos',
+      description:
+        'Read the folder frozen at submission: name, total, zero-based navigation cursor and up to 60 filenames, IDs and edit revisions in Editor order including stack members. Use nextOffset to continue. Only work on the requested photos. All Photos grants no folder access.',
+      inputSchema: schema({ offset: { type: 'integer', minimum: 0 } }, []),
+    },
+    {
+      name: 'irodori_navigate_folder',
+      description:
+        'Show a photo in the Editor when the user asks to move. Signed steps from the last successful move or original active photo: 1 next, -1 previous, 5 forward five. With no starting photo, 1 opens the first and -1 the last. No wrapping. Returns index, filename, photoId and revision. Does not change the frozen active ID or selection. No need to navigate before editing.',
+      inputSchema: schema({ steps: { type: 'integer', not: { const: 0 } } }),
+    },
+  )
   const allowed = new Set(agentTools)
   tools = tools
     .filter((tool) => allowed.has(tool.name))

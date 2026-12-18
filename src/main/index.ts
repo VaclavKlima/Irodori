@@ -37,7 +37,7 @@ import { connectDevelopmentSupervisor } from './development-lifecycle'
 import { startEditorEndpoint } from './editor-endpoint'
 import { AgentSessions } from './agent/sessions'
 import { AgentRequestGate } from './agent/request-gate'
-import type { EditorContextSnapshot } from '../shared/agent'
+import type { AgentNavigation, EditorContextSnapshot } from '../shared/agent'
 import { queryImageResources } from './image-resource-query'
 import { ImportDevices } from './import-devices'
 import type { ResolveFolderConflict } from './folder-sources'
@@ -199,6 +199,40 @@ async function flushEditorEdits(scope: import('../shared/edits').EditFlushScope)
   if (result.status !== 'saved') throw new Error(result.reason)
 }
 
+async function navigateAgentPhoto(target: AgentNavigation, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const contents = mainWindow?.webContents
+  if (quitPending || !editorAvailable(contents)) throw new Error('The Editor is unavailable.')
+  const frame = contents.mainFrame
+  const token = randomUUID()
+  await new Promise<void>((resolve, reject) => {
+    const finish = (error?: string) => {
+      clearTimeout(timer)
+      ipcMain.removeListener('agent:navigated', reply)
+      signal.removeEventListener('abort', cancel)
+      if (error) reject(new Error(error))
+      else resolve()
+    }
+    const reply = (event: Electron.IpcMainEvent, returned: string, error?: string) => {
+      if (event.sender === contents && event.senderFrame === frame && returned === token)
+        finish(error)
+    }
+    const cancel = () => {
+      finish('Photo navigation stopped or timed out.')
+      if (editorAvailable(contents) && contents.mainFrame === frame)
+        contents.send('agent:navigate', token, null)
+    }
+    const timer = setTimeout(cancel, 10000)
+    signal.addEventListener('abort', cancel)
+    ipcMain.on('agent:navigated', reply)
+    try {
+      contents.send('agent:navigate', token, target)
+    } catch {
+      finish('The Editor could not receive the navigation request.')
+    }
+  })
+}
+
 async function captureAgentContext(): Promise<EditorContextSnapshot> {
   if (quitPending)
     throw new Error('Finish closing the application before submitting another request.')
@@ -227,6 +261,8 @@ async function captureAgentContext(): Promise<EditorContextSnapshot> {
       else if (
         !value ||
         !['editor', 'library'].includes(value.workspace) ||
+        (value.folderId !== undefined &&
+          (typeof value.folderId !== 'string' || !/^[a-f0-9]{64}$/.test(value.folderId))) ||
         (value.activePhotoId !== null && !/^[a-f0-9]{64}$/.test(value.activePhotoId)) ||
         !Array.isArray(value.selectedIds) ||
         value.selectedIds.length > 100000 ||
@@ -880,6 +916,10 @@ app
           async (id) => (await library!.getEdits(id)).revision,
           development,
           onConversation,
+          {
+            snapshot: (id) => library!.agentFolderSnapshot(id),
+            navigate: navigateAgentPhoto,
+          },
         ),
       onState: (state) => {
         if (mainWindow && !mainWindow.isDestroyed())

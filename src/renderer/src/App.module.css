@@ -419,6 +419,18 @@
 .consoleSpacer {
   flex: 1;
 }
+.consoleFollow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.consoleFollow input {
+  margin: 0;
+  cursor: inherit;
+}
 .consoleInspection {
   flex: none;
   padding: 3px 12px;

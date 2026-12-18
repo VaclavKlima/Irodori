@@ -22,7 +22,9 @@ After the relocated package passes on the target Mac, add the ZIP and its `.zip.
 These are maintainer steps for **Bazzite x86-64**; none publishes a release or changes the user's desktop.
 Normal local packaging still uses `npm run package:desktop`.
 
-1. Start with a clean checkout, `npm ci --include=optional` and `npm run setup:electron`.
+1. Start with a clean checkout, `ONNXRUNTIME_NODE_INSTALL=skip npm ci --include=optional` and `npm run setup:electron`.
+   Keep the bundled Linux ONNX runtime. The install flag skips the separate CUDA and TensorRT
+   provider download, which is not part of this desktop distribution.
    Prepare the two codec archives from the [native prerequisites](../../docs/install.md#native-prerequisites).
 2. With the documented compilers and `patch` on `PATH`, run
    `sh scripts/release/build-linux-helpers.sh /absolute/path/to/codec-archives`.

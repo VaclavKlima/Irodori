@@ -1,4 +1,4 @@
-# Irodori 0.3.10 for Linux x86-64
+# Irodori 0.3.11 for Linux x86-64
 
 This is the unsigned portable photo editor, tested on Bazzite. Extract the whole
 directory, keep it somewhere you own, then run `./irodori` from that directory.
@@ -10,6 +10,12 @@ format as 0.3.9. Upgrading from an earlier version migrates the catalog and
 writable folder settings, saving a backup of the folder database. Builds older
 than 0.3.9, including Mac 0.3.6, cannot read the upgraded edits. Keep a separate
 copy of shared folders or wait until all your devices are up to date.
+
+Choose a specific **Photo folder** before submitting a Console request to let
+Codex list, navigate and edit photos in that folder, including unselected ones.
+Try “Go forward three photos” or “Adjust the next five photos individually.”
+**All Photos** limits access to your active photo and selection. Turn off
+**Follow edits** in Console to browse without following each saved change.
 
 The window controls now share the toolbar. Drag its empty center to move the
 window. The yellow underline shows whether **Editor** or **Library** is active.

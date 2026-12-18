@@ -16,6 +16,7 @@ export interface AgentInspectionRegion {
 }
 export interface EditorContextSnapshot {
   workspace: WorkspaceMode
+  folderId?: string
   activePhotoId: string | null
   selectedIds: string[]
   transient: { crop: boolean; saving: boolean; retouch?: true }
@@ -25,9 +26,15 @@ export interface AgentPhotoTarget {
   photoId: string
   revision: number
 }
+export interface AgentNavigation {
+  folderId: string
+  photoId: string
+  workspace: WorkspaceMode
+}
 export interface EditorContext {
   requestId: string
   workspace: WorkspaceMode
+  folder?: { name: string; total: number; cursor: number | null }
   active: AgentPhotoTarget | null
   selection: AgentPhotoTarget[]
   selectionTotal: number
@@ -79,6 +86,7 @@ export interface AgentApi {
   onAgentState(listener: (state: AgentSessionState) => void): () => void
   onAgentOutput(listener: (output: AgentOutput) => void): () => void
   onAgentContextQuery(listener: () => Promise<EditorContextSnapshot>): () => void
+  onAgentNavigation(listener: (target: AgentNavigation | null) => Promise<void>): () => void
 }
 
 export const AGENT_OUTPUT_LIMIT = 256 * 1024

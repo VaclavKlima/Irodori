@@ -1,9 +1,10 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { readFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { test, expect } from './electron.fixture'
 import { activateButton } from './button.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { importPhotos } from './import.helpers'
 import { agentCliFixture, runAgentHook } from './agent-cli.helpers'
 import { agentTools } from '../src/main/agent/policy'
@@ -37,6 +38,18 @@ async function configure(irodori: { app: ElectronApplication; page: Page; userDa
     IRODORI_AGENT_TOOLS: JSON.stringify(agentTools),
   }
   return { fixture, env }
+}
+
+function managedTransport(env: Record<string, string>) {
+  return new StdioClientTransport({
+    command: process.execPath,
+    args: [resolve('out/main/editor-mcp.js')],
+    env: {
+      ...(process.env as Record<string, string>),
+      ...env,
+      IRODORI_PROFILE: '/nonexistent/wrong-instance',
+    },
+  })
 }
 
 test('one terminal survives close and workspace changes; restart waits for Resume or New conversation', async ({
@@ -88,6 +101,7 @@ test('managed MCP attaches to this instance, freezes targets, shares Undo/Redo a
   await importPhotos(irodori.app, page, undefined, true, 'keyboard')
   const photos = (await page.evaluate(() => window.irodori.listPhotos())).photos
   const [a, b] = photos
+  await page.getByRole('combobox', { name: 'Photo folder' }).selectOption('')
   await activateButton(page.getByRole('button', { name: `Select ${a.filename}`, exact: true }))
   const { fixture, env } = await configure(irodori)
   const hook = JSON.parse(
@@ -100,15 +114,7 @@ test('managed MCP attaches to this instance, freezes targets, shares Undo/Redo a
   )
   const context = JSON.parse(hook.hookSpecificOutput.additionalContext.split('\n')[1])
   expect(context).toMatchObject({ active: { photoId: a.id, revision: 0 }, development: false })
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [resolve('out/main/editor-mcp.js')],
-    env: {
-      ...(process.env as Record<string, string>),
-      ...env,
-      IRODORI_PROFILE: '/nonexistent/wrong-instance',
-    },
-  })
+  const transport = managedTransport(env)
   const client = new Client({ name: 'managed-console-test', version: '1' })
   try {
     await client.connect(transport)
@@ -117,6 +123,9 @@ test('managed MCP attaches to this instance, freezes targets, shares Undo/Redo a
     expect(listed.every((tool) => tool.inputSchema.required?.includes('requestId'))).toBe(true)
     const call = (name: string, args: Record<string, unknown> = {}) =>
       client.callTool({ name, arguments: { ...args, requestId: context.requestId } })
+    expect(context.folder).toBeUndefined()
+    expect((await call('irodori_list_folder_photos')).isError).toBe(true)
+    expect((await call('irodori_navigate_folder', { steps: 1 })).isError).toBe(true)
     await activateButton(page.getByRole('button', { name: `Select ${b.filename}`, exact: true }))
     const frozen = await call('irodori_get_editor_context')
     expect(frozen.isError, JSON.stringify(frozen.content)).not.toBe(true)
@@ -145,7 +154,9 @@ test('managed MCP attaches to this instance, freezes targets, shares Undo/Redo a
     expect(await page.evaluate((id) => window.irodori.getEdits(id), b.id)).toMatchObject({
       revision: 0,
     })
-    await activateButton(page.getByRole('button', { name: `Select ${a.filename}`, exact: true }))
+    await expect(page.getByTestId('preview-filename')).toHaveText(a.filename)
+    await expect(page.getByTestId(`photo-card-${a.id}`)).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByTestId(`photo-card-${b.id}`)).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByRole('spinbutton', { name: 'Exposure value', exact: true })).toHaveValue(
       '0.50',
     )
@@ -298,6 +309,182 @@ test('managed MCP attaches to this instance, freezes targets, shares Undo/Redo a
   }
 })
 
+test('Console lists and navigates the original folder, including unselected photos, without retargeting', async ({
+  irodori,
+}, info) => {
+  const { app, page } = irodori
+  await importPhotos(
+    app,
+    page,
+    ['alpine-lake', 'mountain-ridge', 'forest-light'].map(
+      (name) => `tests/fixtures/photos/${name}.jpg`,
+    ),
+    true,
+    'keyboard',
+  )
+  const photos = (await page.evaluate(() => window.irodori.listPhotos())).photos
+  const [a, b, c] = photos
+  const picker = page.getByRole('combobox', { name: 'Photo folder' })
+  await expect(picker).toHaveValue(a.folderId!)
+  await activateButton(page.getByTestId(`photo-card-${a.id}`))
+  const { fixture, env } = await configure(irodori)
+  const hook = JSON.parse(
+    await runAgentHook(env, {
+      hook_event_name: 'UserPromptSubmit',
+      session_id: fixture.session,
+      turn_id: 'folder',
+      prompt: 'Go forward two, back one, and brighten the last photo in this folder.',
+    }),
+  )
+  const context = JSON.parse(hook.hookSpecificOutput.additionalContext.split('\n')[1])
+  expect(context.folder).toEqual({ name: 'import-destination', total: 3, cursor: 0 })
+  expect(context.selectionTotal).toBe(1)
+  const transport = managedTransport(env)
+  const client = new Client({ name: 'folder-navigation-test', version: '1' })
+  const call = (name: string, args: Record<string, unknown> = {}) =>
+    client.callTool({ name, arguments: { ...args, requestId: context.requestId } })
+  const move = (steps: number) => call('irodori_navigate_folder', { steps })
+  const edit = (photoId: string) =>
+    call('irodori_update_edits', { photoId, expectedRevision: 0, patch: { exposureEv: 0.5 } })
+  const filename = page.getByTestId('preview-filename')
+  try {
+    await client.connect(transport)
+    const listed = await call('irodori_list_folder_photos')
+    expect(listed.structuredContent).toEqual({
+      ...context.folder,
+      offset: 0,
+      nextOffset: null,
+      photos: photos.map(({ id, filename }, index) => ({
+        index,
+        photoId: id,
+        filename,
+        revision: 0,
+      })),
+    })
+    expect((await call('irodori_list_folder_photos', { folderId: 'other' })).isError).toBe(true)
+    expect((await move(2)).structuredContent).toMatchObject({ photoId: c.id, index: 2 })
+    await expect(filename).toHaveText(c.filename)
+    expect((await move(1)).isError).toBe(true)
+    expect((await move(-1)).structuredContent).toMatchObject({ photoId: b.id, index: 1 })
+    await expect(filename).toHaveText(b.filename)
+    expect((await edit(c.id)).isError).not.toBe(true)
+    await expect(filename).toHaveText(c.filename)
+    await expect(page.getByTestId(`photo-card-${a.id}`)).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('selection-count')).toHaveText('1 selected')
+    expect((await call('irodori_get_editor_context')).structuredContent).toMatchObject({
+      active: { photoId: a.id },
+      folder: { cursor: 1 },
+    })
+
+    const other = info.outputPath('other-folder')
+    await mkdir(other)
+    await copyFile('tests/fixtures/photos/coastal-dunes.jpg', join(other, 'other.jpg'))
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+    }, other)
+    await activateButton(page.getByRole('button', { name: 'Open Folder', exact: true }))
+    await expect(filename).toHaveText('other.jpg')
+    const outside = (await page.evaluate(() => window.irodori.listPhotos())).photos[0]
+    expect(outside.filename).toBe('other.jpg')
+    expect((await edit(outside.id)).isError).toBe(true)
+    expect((await move(1)).isError).toBe(true)
+    expect((await call('irodori_list_folder_photos')).structuredContent).toMatchObject({
+      name: 'import-destination',
+      total: 3,
+      cursor: 1,
+    })
+    expect((await edit(b.id)).isError).not.toBe(true)
+    await expect(filename).toHaveText('other.jpg')
+    expect(await page.evaluate((id) => window.irodori.getEdits(id), outside.id)).toMatchObject({
+      revision: 0,
+    })
+  } finally {
+    await client.close()
+    await transport.close()
+  }
+})
+
+test('Follow edits tracks managed changes across the frozen selection without taking focus or changing targets', async ({
+  irodori,
+}) => {
+  const { page } = irodori
+  await importPhotos(irodori.app, page, undefined, true, 'keyboard')
+  const [a, b] = (await page.evaluate(() => window.irodori.listPhotos())).photos
+  await activateButton(page.getByTestId(`photo-card-${a.id}`))
+  await page.getByTestId(`photo-card-${b.id}`).click({ modifiers: ['Shift'] })
+  await expect(page.getByTestId('selection-count')).toHaveText('2 selected')
+  const { fixture, env } = await configure(irodori)
+  const follow = page.getByRole('checkbox', { name: 'Follow edits' })
+  await expect(follow).toBeChecked()
+  const hook = JSON.parse(
+    await runAgentHook(env, {
+      hook_event_name: 'UserPromptSubmit',
+      session_id: fixture.session,
+      turn_id: 'follow',
+      prompt: 'Adjust both selected photographs.',
+    }),
+  )
+  const { requestId } = JSON.parse(hook.hookSpecificOutput.additionalContext.split('\n')[1])
+  const transport = managedTransport(env)
+  const client = new Client({ name: 'follow-edits-test', version: '1' })
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const result = await client.callTool({ name, arguments: { ...args, requestId } })
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true)
+    return result.structuredContent as Record<string, unknown>
+  }
+  const edit = (photoId: string, exposureEv: number) =>
+    call('irodori_update_edits', { photoId, expectedRevision: 0, patch: { exposureEv } })
+  const filename = page.getByTestId('preview-filename')
+  const terminal = page.getByRole('textbox', { name: 'Codex terminal' })
+  try {
+    await client.connect(transport)
+    await terminal.focus()
+    await call('irodori_get_edits', { photoId: a.id })
+    await expect(filename).toHaveText(b.filename)
+    await edit(a.id, 0.5)
+    await expect(filename).toHaveText(a.filename)
+    await expect(page.getByTestId('main-preview')).toHaveAttribute('aria-label', a.filename)
+    await expect(page.getByTestId(`photo-card-${a.id}`)).toHaveAttribute('aria-current', 'true')
+    await expect(terminal).toBeFocused()
+    expect(await call('irodori_get_editor_context')).toMatchObject({
+      active: { photoId: b.id },
+      selectionTotal: 2,
+      requestId,
+    })
+
+    await follow.press('Space')
+    await expect(follow).not.toBeChecked()
+    await edit(b.id, -0.5)
+    const copied = await call('irodori_copy_edits', { photoId: a.id })
+    const prepared = await call('irodori_prepare_paste_edits', {
+      pasteRequest: { clipboardId: copied.id, photoIds: [b.id], groups: ['light'] },
+    })
+    await expect(filename).toHaveText(a.filename)
+    await follow.press('Space')
+    await activateButton(page.getByRole('button', { name: 'Close agent console' }))
+    await call('irodori_start_paste_edits', { preparationId: prepared.id })
+    await expect(filename).toHaveText(b.filename)
+    await expect(page.getByRole('spinbutton', { name: 'Exposure value' })).toHaveValue('0.50')
+    await expect(page.getByTestId('selection-count')).toHaveText('2 selected')
+
+    await expect(page.getByTestId('main-preview')).toHaveAttribute('data-editing', 'ready')
+    await openInspectorTool(page, 'Crop')
+    await activateButton(page.getByRole('button', { name: 'Crop and straighten', exact: true }))
+    const cancel = page.getByRole('button', { name: 'Cancel crop', exact: true })
+    await expect(cancel).toBeVisible()
+    await call('irodori_undo_edit', { photoId: a.id, expectedRevision: 1 })
+    await expect(filename).toHaveText(b.filename)
+    await activateButton(cancel)
+    await expect(cancel).toBeHidden()
+    await call('irodori_redo_edit', { photoId: a.id, expectedRevision: 2 })
+    await expect(filename).toHaveText(a.filename)
+    await expect(page.getByTestId('selection-count')).toHaveText('2 selected')
+  } finally {
+    await client.close()
+    await transport.close()
+  }
+})
+
 test(
   'native terminal focus, paste, resize and minimum Console-open layout',
   foregroundTest('Native terminal focus and compositor presentation require a foreground window.'),
@@ -308,12 +495,10 @@ test(
     try {
       const native = await irodori.app.browserWindow(page)
       await native.evaluate((window) => {
-        window.unmaximize()
-        window.setContentSize(1100, 700)
         window.show()
         window.focus()
       })
-      await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1100, 700])
+      await setEditorContentSize(irodori.app, page, 1100, 700)
       await expect(page.locator('.xterm-rows')).toContainText('SIZE 123x8')
       const terminalLine = page.locator('.xterm-rows').getByText(/^IRODORI TEST CODEX /)
       await expect(terminalLine).toBeVisible()
@@ -396,6 +581,9 @@ test(
       expect(consoleBox!.x).toBeGreaterThan(224)
       expect(consoleBox!.width).toBeGreaterThan(700)
       expect(consoleBox!.height).toBe(180)
+      const header = page.getByTestId('console-panel').locator('header')
+      await expect(header).toHaveCSS('height', '36px')
+      expect(await header.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
       await page.screenshot({ path: info.outputPath('console-1100x700.png') })
       await page.keyboard.press('Shift+Tab')
       await expect(input).not.toBeFocused()
