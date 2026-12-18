@@ -1,6 +1,6 @@
 import { fixtureFolder } from './folder-storage.helpers'
 import { processingMetadata } from '../src/main/processing/metadata'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
@@ -20,6 +20,7 @@ const processor: PreviewProcessor = {
 }
 export async function stackFixture(count = 5, rawCount = 0) {
   const root = await mkdtemp(join(tmpdir(), 'irodori-stacks-'))
+  await mkdir(join(root, 'trash'))
   const make = () =>
     new PhotoLibrary(join(root, 'library'), processor, () => {}, undefined, undefined)
   let library = make()

@@ -19,17 +19,14 @@ for (const expanded of [false, true]) {
         )
         if (expanded) await t.library.setStackExpanded(stack.id, true, stack.revision)
       }
+      const wholeFolder = [9, 8, 5, 6, 7, 4, 3, 1, 2, 0].map((index) => ids[index])
       const cases: [string, string, string[]][] = [
         [ids[8], ids[8], [ids[8], ids[5], ids[6], ids[7]]],
         [ids[9], ids[8], [ids[9], ids[8], ids[5], ids[6], ids[7]]],
         [ids[8], ids[4], [ids[8], ids[5], ids[6], ids[7], ids[4]]],
         [ids[8], ids[3], [ids[8], ids[5], ids[6], ids[7], ids[4], ids[3], ids[1], ids[2]]],
         [ids[4], ids[0], [ids[4], ids[3], ids[1], ids[2], ids[0]]],
-        [
-          ids[9],
-          ids[0],
-          [ids[9], ids[8], ids[5], ids[6], ids[7], ids[4], ids[3], ids[1], ids[2], ids[0]],
-        ],
+        [ids[9], ids[0], wholeFolder],
       ]
       for (const [from, to, expected] of cases) {
         const range = t.library.getGalleryRange(from, to)
@@ -40,7 +37,7 @@ for (const expanded of [false, true]) {
         expect(new Set(range.map((p) => p.id)).size).toBe(range.length)
       }
       const folder = t.library.agentFolderSnapshot(t.library.listFolders()[0].id)
-      expect(folder.photos.map((p) => p.photoId)).toEqual(cases[3][2])
+      expect(folder.photos.map((p) => p.photoId)).toEqual(wholeFolder)
       expect(folder.photos.every((p) => p.revision === 0)).toBe(true)
     } finally {
       await t.close()
