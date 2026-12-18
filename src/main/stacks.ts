@@ -306,6 +306,12 @@ export class StackStore {
     const summary = this.gallerySummary(selectedIds)
     return { ...this.galleryChunk(offset, summary), ...summary }
   }
+  /** Same order as selecting the entire Editor range, including collapsed members once. */
+  folderRange(folderId: string): PhotoReference[] {
+    const { entries } = this.galleryView(undefined, folderId)
+    if (!entries.length) return []
+    return this.range(entries[0].id, entries[entries.length - 1].id, folderId)
+  }
   locate(
     photoId: string,
     direction: -1 | 0 | 1 = 0,

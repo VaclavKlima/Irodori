@@ -666,7 +666,7 @@ export interface LibraryEvent {
   depthDraft?: { photoId: string; draft: import('./depth-blur').DepthDraft | null }
   editCheckpointsChanged?: { photoId: string }
   presetsChanged?: boolean
-  editsChanged?: { photoId: string; revision: number }
+  editsChanged?: { photoId: string; revision: number; followAgent?: boolean }
   lensChanged?: { photoId: string; revision: number }
   geometryChanged?: { photoId: string; revision: number }
   sourceChanged?: { photoId: string; revision: number }

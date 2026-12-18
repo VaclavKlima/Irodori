@@ -39,6 +39,9 @@ for (const expanded of [false, true]) {
         expect(t.library.getGalleryRange(to, from)).toEqual(range)
         expect(new Set(range.map((p) => p.id)).size).toBe(range.length)
       }
+      const folder = t.library.agentFolderSnapshot(t.library.listFolders()[0].id)
+      expect(folder.photos.map((p) => p.photoId)).toEqual(cases[3][2])
+      expect(folder.photos.every((p) => p.revision === 0)).toBe(true)
     } finally {
       await t.close()
     }

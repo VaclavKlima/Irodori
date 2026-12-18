@@ -1,6 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { COLLECTION_CHUNK_SIZE } from '../../shared/contracts'
-import type { EditorContext, EditorContextSnapshot } from '../../shared/agent'
+import type {
+  AgentNavigation,
+  AgentPhotoTarget,
+  EditorContext,
+  EditorContextSnapshot,
+} from '../../shared/agent'
 import { retouchUuid } from '../../shared/retouch'
 import { agentRetouchTools, agentTools } from './policy'
 
@@ -32,10 +38,19 @@ interface Revision {
   conflicted: boolean
   refreshed: boolean
 }
+interface FolderSnapshot {
+  name: string
+  photos: (AgentPhotoTarget & { filename: string })[]
+}
+interface FolderAccess {
+  snapshot: (id: string) => FolderSnapshot
+  navigate: (target: AgentNavigation, signal: AbortSignal) => Promise<void>
+}
 interface FrozenRequest {
   context: EditorContextSnapshot
   requestId: string
   targets: Map<string, Revision>
+  folder?: FolderSnapshot & { id: string; cursor: number | null; navigating: boolean }
   paused: boolean
   preparations: Map<string, 'export' | 'paste' | 'preset'>
   selectionProposals: Set<string>
@@ -44,6 +59,11 @@ interface FrozenRequest {
   retouchWorking: boolean
   retouchAttempted: boolean
 }
+
+// Carry provenance through asynchronous commits (including paste and preset jobs), not
+// through a global "agent busy" flag that would also capture concurrent manual edits.
+const executingTurn = new AsyncLocalStorage<AbortSignal>()
+export const isLiveAgentCall = () => executingTurn.getStore()?.aborted === false
 
 /** Transport-side ownership is independent of model instructions and hook tool denial. */
 export class AgentRequestGate {
@@ -62,6 +82,7 @@ export class AgentRequestGate {
     private revision: (id: string) => Promise<number>,
     readonly development: boolean,
     private conversation: (id: string) => Promise<void> = async () => {},
+    private folderAccess?: FolderAccess,
   ) {}
 
   begin(sessionId: unknown, turnId: unknown): Promise<EditorContext> {
@@ -90,8 +111,23 @@ export class AgentRequestGate {
       ...(context.activePhotoId ? [context.activePhotoId] : []),
     ])
     const targets = new Map<string, Revision>()
+    let folder: FrozenRequest['folder']
+    if (context.folderId !== undefined && this.folderAccess) {
+      if (!/^[a-f0-9]{64}$/.test(context.folderId)) throw new Error('Invalid editor folder.')
+      const snapshot = this.folderAccess.snapshot(context.folderId)
+      const index = snapshot.photos.findIndex((photo) => photo.photoId === context.activePhotoId)
+      folder = {
+        ...snapshot,
+        id: context.folderId,
+        cursor: index < 0 ? null : index,
+        navigating: false,
+      }
+      for (const { photoId, revision } of snapshot.photos)
+        targets.set(photoId, { revision, conflicted: false, refreshed: false })
+    }
     for (const id of ids) {
       if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid editor context photograph.')
+      if (targets.has(id)) continue
       targets.set(id, { revision: await this.revision(id), conflicted: false, refreshed: false })
     }
     if (!this.accepting) throw new Error('The conversation stopped.')
@@ -101,6 +137,7 @@ export class AgentRequestGate {
       context: structuredClone(context),
       requestId: randomUUID(),
       targets,
+      folder,
       paused: false,
       preparations: new Map(),
       selectionProposals: new Set(),
@@ -125,6 +162,13 @@ export class AgentRequestGate {
     return {
       requestId: value.requestId,
       workspace: value.context.workspace,
+      ...(value.folder && {
+        folder: {
+          name: value.folder.name,
+          total: value.folder.photos.length,
+          cursor: value.folder.cursor,
+        },
+      }),
       active: value.context.activePhotoId ? target(value.context.activePhotoId) : null,
       selection: value.context.selectedIds.slice(offset, next).map(target),
       selectionTotal: value.context.selectedIds.length,
@@ -138,12 +182,67 @@ export class AgentRequestGate {
     }
   }
 
+  private currentFolder() {
+    const request = this.current
+    const folder = request?.folder
+    if (!request || !folder || !this.folderAccess)
+      throw new Error('Choose a specific photo folder instead of All Photos and submit again.')
+    const photoAt = (index: number) => {
+      const { photoId, filename } = folder.photos[index]
+      return { index, photoId, filename, revision: request.targets.get(photoId)!.revision }
+    }
+    return { request, folder, photoAt, access: this.folderAccess }
+  }
+
+  listFolderPhotos(offset = 0) {
+    const { folder, photoAt } = this.currentFolder()
+    const total = folder.photos.length
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > total)
+      throw new Error('Invalid folder offset.')
+    const end = Math.min(total, offset + COLLECTION_CHUNK_SIZE)
+    return {
+      name: folder.name,
+      total,
+      cursor: folder.cursor,
+      offset,
+      nextOffset: end < total ? end : null,
+      photos: Array.from({ length: end - offset }, (_, i) => photoAt(offset + i)),
+    }
+  }
+
+  async navigateFolder(steps: unknown) {
+    const { request, folder, photoAt, access } = this.currentFolder()
+    if (typeof steps !== 'number' || !Number.isSafeInteger(steps) || steps === 0)
+      throw new Error('Use a nonzero signed number of photos, e.g. 1 or -3.')
+    if (folder.navigating) throw new Error('Wait for the current photo navigation to finish.')
+    const start = folder.cursor ?? (steps > 0 ? -1 : folder.photos.length)
+    const index = start + steps
+    if (index < 0 || index >= folder.photos.length)
+      throw new Error('That move goes beyond the frozen folder. The position has not changed.')
+    folder.navigating = true
+    try {
+      await access.navigate(
+        {
+          folderId: folder.id,
+          photoId: folder.photos[index].photoId,
+          workspace: request.context.workspace,
+        },
+        this.signal,
+      )
+      if (this.current !== request) throw new Error('The request ended during navigation.')
+      folder.cursor = index
+      return photoAt(index)
+    } finally {
+      folder.navigating = false
+    }
+  }
+
   async run<T>(
     operation: string,
     args: Record<string, unknown>,
     execute: () => Promise<T>,
   ): Promise<T> {
-    const work = this.perform(operation, args, execute)
+    const work = executingTurn.run(this.signal, () => this.perform(operation, args, execute))
     this.pending.add(work)
     try {
       return await work

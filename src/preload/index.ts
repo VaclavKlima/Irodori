@@ -71,6 +71,22 @@ const api: IrodoriApi = {
     ipcRenderer.on('agent:context-query', handler)
     return () => ipcRenderer.removeListener('agent:context-query', handler)
   },
+  onAgentNavigation: (listener) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      token: string,
+      target: import('../shared/agent').AgentNavigation | null,
+    ) => {
+      void Promise.resolve()
+        .then(() => listener(target))
+        .then(
+          () => ipcRenderer.send('agent:navigated', token),
+          (error) => ipcRenderer.send('agent:navigated', token, String(error)),
+        )
+    }
+    ipcRenderer.on('agent:navigate', handler)
+    return () => ipcRenderer.removeListener('agent:navigate', handler)
+  },
   getResourceSettings: () => ipcRenderer.invoke('resources:get-settings'),
   setResourceSettings: (value) => ipcRenderer.invoke('resources:set-settings', value),
   getResourcePolicy: (adapter) => ipcRenderer.invoke('resources:get-policy', adapter),

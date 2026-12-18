@@ -44,6 +44,38 @@ conversation** and **New conversation** wait for an explicit choice; no agent
 starts automatically. Reconnect continues the recorded conversation when one
 exists. A new conversation does not erase the dedicated profile's old transcripts.
 
+### Working through a folder
+
+Choose a specific **Photo folder** in Editor or Library before sending a prompt.
+This lets the online Console read the folder name and filenames, inspect photos
+and apply requested edits to unselected photos in that folder. It can still use
+the active photo and your existing selection, including selections outside the
+folder. **All Photos** grants access only to the active photo and selection,
+not the entire library. No folder path or arbitrary filesystem access is needed.
+
+Try “Which folder is open and how many photos does it have?”, “Go back three
+photos” or “Review and edit the next five photos individually.” The order is
+the Editor photo list, counting each stack member once even if collapsed.
+The folder and order are fixed at submission. Switching folders or importing
+more photos does not change the job. Submit again to include new arrivals.
+
+**Follow edits** starts checked when you launch Irodori. As each edit is confirmed, the Editor shows
+the changed photo without moving keyboard focus or changing the selection or
+range anchor. This works even with Console collapsed. Uncheck **Follow edits**
+to browse independently without stopping the job. Rechecking follows the next
+change; it does not replay earlier edits.
+
+Following stays in the current Editor folder. It does not switch workspaces,
+interrupt a crop or comparison, or navigate behind a dialog. Use **All Photos**
+to watch a selection spanning folders. The request keeps its original active
+photo and targets, including the active-photo limits for Retouch and Depth Blur.
+
+An explicit move works independently of **Follow edits**. It opens the Editor
+if requested from Library, does not wrap at either end, and refuses to switch
+if you've moved to a different folder or started a manual draft.
+
+### Editing and terminal input
+
 Supported requested edits apply directly and share ordinary photo-wide
 Undo/Redo. The console is a photo assistant, with no general command runner.
 Selecting terminal text copies it to the clipboard when the mouse is released.
@@ -66,12 +98,30 @@ Codex MCP registration nor the development debugging endpoint. See the
 [official MCP configuration documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
 
 The `UserPromptSubmit` hook freezes the active photograph, complete selection,
-workspace and confirmed revisions. Selection uses the existing bounded paging
+workspace, specific folder membership and confirmed revisions. Selection uses the existing bounded paging
 size in `irodori_get_editor_context`. The renderer's edit owner flushes valid
 pending drafts before revision capture. An unfinished crop requires Apply or
 Cancel and resubmission. Navigation after capture cannot retarget the request.
 Every managed tool call must include the newly issued `requestId`; the endpoint
 checks its targets independently of model instructions.
+
+For [#231](https://github.com/VaclavKlima/Irodori/issues/231), main resolves the
+folder ID from the trusted Editor context against the catalog without reading
+originals. `irodori_get_editor_context` includes the folder name, total and
+zero-based cursor when a folder is selected. `irodori_list_folder_photos`
+returns up to 60 entries per offset, with `nextOffset`, filenames, IDs and
+known revisions. `irodori_navigate_folder` takes signed integer `steps` and
+advances the cursor only after the renderer acknowledges the destination. It
+starts at the original active photo, or just outside the corresponding end if
+there is no active photo. Edits and manual browsing do not move this cursor.
+Neither Console-only tool accepts a path or a caller-supplied folder.
+
+The request gate carries the turn's abort signal through asynchronous edits.
+Only confirmed `editsChanged` events from a live managed turn trigger automatic following,
+including individual commits from paste and preset jobs. Reads, rejected writes,
+manual edits and external MCP calls do not. Stopping a turn ends following for
+its remaining work without cancelling accepted jobs. The latest edit supersedes
+pending lookups through the ordinary selection-preserving Editor navigation path.
 
 An explicit [Retouch request](retouch.md#console-retouch) lets the Console
 prepare a repair on the active Editor photograph, inspect the approved crop
@@ -181,6 +231,17 @@ checks the existing composition; `workspace-recovery` checks height persistence
 and older workspace documents. Native terminal focus/paste and compositor
 captures explicitly require foreground mode. Test profiles and photographic
 imports are isolated from user libraries.
+
+**Follow edits — Bazzite 45, GNOME Wayland, Linux x64, Electron 44.12.1.**
+The two-photo managed MCP case verified the active preview and row, terminal
+focus, frozen targets, independent selection, opt-out, background paste with
+Console collapsed, and crop protection during Undo followed by Redo. Foreground
+`agent-policy`, `agent-console`, `editor-mcp` and `sunflower-fidelity` plus
+automatic checks passed 1,173 cases in 100.07 s with one window-sizing failure.
+The compositor restored 1440 × 900 after the test requested 1100 × 700. Using
+the shared native size helper, the exact case passed in 2.45 s, including the
+original 123 × 8 terminal check and the connected header with sign-in actions.
+This used a fixture CLI, not a signed-in model. macOS and Windows are unverified.
 
 The [raster preview recovery record](console-preview-recovery.md) documents #101:
 auxiliary editing demand is bound to its primary source so an older retained

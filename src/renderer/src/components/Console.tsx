@@ -22,6 +22,8 @@ const initial: AgentSessionState = {
 export function Console({
   host,
   open,
+  followEdits,
+  onFollowEditsChange,
   onClose,
   height: preferredHeight,
   onHeightChange,
@@ -29,6 +31,8 @@ export function Console({
 }: {
   host: HTMLElement | null
   open: boolean
+  followEdits: boolean
+  onFollowEditsChange: (enabled: boolean) => void
   onClose: () => void
   height: number | null
   onHeightChange: (height: number | null) => void
@@ -333,6 +337,19 @@ export function Console({
                   : 'Disconnected'}
         </span>
         <span className={styles.consoleSpacer} />
+        {state.status === 'connected' && (
+          <label
+            className={styles.consoleFollow}
+            title="Show each photo in the Editor as Codex edits it, without changing your selection."
+          >
+            <input
+              type="checkbox"
+              checked={followEdits}
+              onChange={(event) => onFollowEditsChange(event.currentTarget.checked)}
+            />
+            Follow edits
+          </label>
+        )}
         {state.status === 'connected' && state.signInAvailable && (
           <>
             <Button

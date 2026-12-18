@@ -186,6 +186,7 @@ import { verifyExportEncoder } from './export/encoder'
 import { identity, sameFile } from './export/files'
 import { ExportJobs } from './export/jobs'
 import { AgentPhotoPreviews } from './agent/photo-previews'
+import { isLiveAgentCall } from './agent/request-gate'
 import { MaskPreviews, type MaskPreviewOwner } from './agent/mask-previews'
 import { MaskDiagnosticCoverage } from './agent/mask-diagnostic-coverage'
 import { PhotoDiagnostics } from './agent/photo-diagnostics'
@@ -1212,6 +1213,31 @@ export class PhotoLibrary {
 
   listFolders(): FolderLocation[] {
     return this.folderSources.folders().map((folder) => this.folderSources.location(folder))
+  }
+  agentFolderSnapshot(folderId: string) {
+    const folder = this.folderSources.folder(folderId)
+    if (!folder) throw new Error('The selected photo folder is no longer available.')
+    // Read only the catalog. Opening every original here would stall prompt submission
+    // and make one offline file prevent working on the rest of the folder.
+    const photos = this.stacks.folderRange(folderId)
+    const revisions = new Map(
+      (
+        this.db
+          .prepare(
+            `SELECT photo_id, json_extract(edits.data, '$.revision') AS revision
+             FROM folder_sources LEFT JOIN edits ON edits.id = photo_id WHERE folder_id = ?`,
+          )
+          .all(folderId) as { photo_id: string; revision: number | null }[]
+      ).map(({ photo_id, revision }) => [photo_id, revision ?? 0]),
+    )
+    return {
+      name: basename(folder.directory) || 'Root',
+      photos: photos.map(({ id, filename }) => {
+        const revision = revisions.get(id)
+        if (revision === undefined) throw new Error('The folder changed. Submit the request again.')
+        return { photoId: id, filename, revision }
+      }),
+    }
   }
   getFolderStatistics() {
     return this.folderSources.statistics()
@@ -2393,7 +2419,11 @@ export class PhotoLibrary {
     if (!this.closed) this.fullPreviews.settingsChanged(confirmed.history.photoId)
     if (!this.closed)
       this.emit({
-        editsChanged: { photoId: confirmed.history.photoId, revision: confirmed.history.revision },
+        editsChanged: {
+          photoId: confirmed.history.photoId,
+          revision: confirmed.history.revision,
+          ...(isLiveAgentCall() && { followAgent: true }),
+        },
         lensChanged: confirmed.lensChanged
           ? { photoId: confirmed.history.photoId, revision: confirmed.history.revision }
           : undefined,

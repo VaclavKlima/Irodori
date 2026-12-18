@@ -40,6 +40,10 @@ To deepen a blue sky without changing its reflection, select the sky in **Masks*
 
 Manual editing works locally without sign-in. If you want help, install a compatible Codex CLI, open **Console → Connect Codex**, sign in and review the hooks. Try “Lift the shadows a little, but leave the exposure alone.” The online assistant can receive prompts, photo previews and tool results. Its supported edits appear in the same controls and Undo history as yours. See [Console setup and limits](features/agent-console.md#using-the-console).
 
+For a longer job, choose a specific **Photo folder** before sending your request. Codex can read its name, list filenames, and inspect and edit photos in it **even if they aren’t selected**. Try “List the next ten photos,” “Go back three photos,” or “Brighten the next five photos individually.” The [folder and its contents](features/agent-console.md#working-through-a-folder) are fixed for the request. To limit access to just the active photo and selection, choose **All Photos** before submitting.
+
+With **Follow edits** on (the default), the Editor shows each photo as Codex saves a change. Uncheck it in the Console to browse independently. Neither browsing nor following changes the targets of a request already in progress.
+
 ## Compare light and detail
 
 - Above the photo, click **Before** to see it without your adjustments and **After** to see your current edit. Before keeps your framing and lens corrections. Choose **Split** and drag the line left or right to compare the same detail. With the line focused, use the arrow keys to move it in 1% steps, or Home/End to reach either edge.
