@@ -9,10 +9,10 @@ Irodori (彩り, Japanese for “an arrangement of colors”) is a desktop photo
 
 ## Install Irodori
 
-- **[Download for Mac (Apple Silicon)](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/Irodori-0.3.6-macos-arm64.zip)** — [0.3.6](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.6) for macOS 26 or later, M-series chip. [Verify, install and open](docs/install.md#macos-download). This build is not Apple-notarized.
+- **[Download for Mac (Apple Silicon)](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.11/Irodori-0.3.11-macos-arm64.zip)** — [0.3.11](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.11) for macOS 26 or later, M-series chip. [Verify, install and open](docs/install.md#macos-download). This build is ad-hoc signed, not notarized by Apple.
 - **[Download for Linux x86-64](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.11/Irodori-0.3.11-linux-x64.tar.zst)** — [0.3.11](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.11), an unsigned portable app tested on Bazzite. [Verify, unpack and launch](docs/install.md#linux-download).
 
-**Sharing edits between devices?** Linux 0.3.9 and later use upgraded folder settings for [color controls inside masks](docs/features/local-adjustments.md#masked-creative-color--issue-213). Older builds, including Mac 0.3.6, cannot read upgraded edits. Keep a separate copy of shared folders or wait to upgrade.
+**Sharing edits between devices?** Mac and Linux use the same folder settings. Versions before 0.3.9 cannot read upgraded edits. [Check folder compatibility](docs/install.md#before-upgrading) before opening shared folders in a newer version.
 
 No developer tools or account are needed for manual editing. There is no Intel Mac or Windows download.
 
