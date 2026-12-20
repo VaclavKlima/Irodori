@@ -2,30 +2,30 @@
 
 ## Before upgrading
 
-Quit Irodori on all devices that share a photo folder. On both Mac and Linux, 0.3.11 uses the same storage format as 0.3.9. Upgrading from 0.3.8 or earlier migrates the device catalog and writable folder settings for [color controls inside masks](features/local-adjustments.md#masked-creative-color--issue-213). Irodori saves a backup of `Irodori.settings.sqlite` beside the folder database before migrating it. Original photos stay unchanged.
+Quit Irodori on all devices that share a photo folder. Mac 0.3.13 and Linux 0.3.11 use the same storage format as 0.3.9. Upgrading from 0.3.8 or earlier migrates the device catalog and writable folder settings for [color controls inside masks](features/local-adjustments.md#masked-creative-color--issue-213). Irodori saves a backup of `Irodori.settings.sqlite` beside the folder database before migrating it. Original photos stay unchanged.
 
 **Versions before 0.3.9 cannot read upgraded edits.** Update all devices before reopening a shared folder, or keep a separate copy of the whole folder for older versions.
 
 Back up the whole photo folder first, including `Irodori.settings.sqlite` and any `.irodori` directories. Keep the working app until the new copy opens normally. Restoring an older app does not undo a database migration.
 
-The published Mac and Linux 0.3.11 downloads predate [optional update checks](using-irodori.md#check-for-updates-and-read-release-notes). The first upgrade is manual. Use the download for your platform, not the newest tag on GitHub.
+Upgrade manually using the download for your platform. Mac 0.3.13 includes [offline release notes](using-irodori.md#check-for-updates-and-read-release-notes) but does not check for updates online. Linux 0.3.11 does not open HEIC photos.
 
 ## macOS download
 
-Use the [Irodori 0.3.11 Apple Silicon app](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.11/Irodori-0.3.11-macos-arm64.zip) on a Mac with an **Apple M-series chip and macOS 26 or later**. Check **Apple menu → About This Mac** if you’re unsure. The bundled GPU runtime sets the OS minimum. There is no Intel Mac download.
+Use the [Irodori 0.3.13 Apple Silicon app](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.13/Irodori-0.3.13-macos-arm64.zip) on a Mac with an **Apple M-series chip and macOS 26 or later**. Check **Apple menu → About This Mac** if you’re unsure. HEIC uses built-in macOS codecs. There is no Intel Mac download.
 
-1. Download the ZIP and its [SHA-256 checksum](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.11/Irodori-0.3.11-macos-arm64.zip.sha256) to the same folder. In Terminal, open that folder (for example `cd ~/Downloads`) and run:
+1. Download the ZIP and its [SHA-256 checksum](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.13/Irodori-0.3.13-macos-arm64.zip.sha256) to the same folder. In Terminal, open that folder (for example `cd ~/Downloads`) and run:
 
    ```sh
-   shasum -a 256 -c Irodori-0.3.11-macos-arm64.zip.sha256
+   shasum -a 256 -c Irodori-0.3.13-macos-arm64.zip.sha256
    ```
 
-   Continue only if it prints `Irodori-0.3.11-macos-arm64.zip: OK`. If Safari already expanded the ZIP, turn off **Open “safe” files after downloading** in Safari settings and download it again to verify the archive.
+   Continue only if it prints `Irodori-0.3.13-macos-arm64.zip: OK`. If Safari already expanded the ZIP, turn off **Open “safe” files after downloading** in Safari settings and download it again to verify the archive.
 
 2. Quit any running copy of Irodori and [check folder compatibility](#before-upgrading) if you’re upgrading. Double-click the verified ZIP in Finder, then move the entire **Irodori.app** to **Applications** in your home folder (`~/Applications`). Open it from there. No installer, administrator privileges, developer tools or account are needed for manual editing.
 3. This build is **ad-hoc signed**, not Developer ID signed or notarized by Apple. If macOS says it cannot verify the developer, and you trust this verified download, try opening it once, then use **System Settings → Privacy & Security → Open Anyway** for **Irodori**. Do not disable Gatekeeper. If the checksum differs or macOS reports damage or malware, stop rather than overriding the warning. [Apple’s first-launch guidance](https://support.apple.com/en-us/102445).
 
-When you’re ready, [try your first edit](../README.md#try-your-first-edit). The [release notes](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.11) and `Contents/Resources/READ-ME-FIRST.md` inside the app identify its corresponding sources and third-party notices.
+When you’re ready, [try your first edit](../README.md#try-your-first-edit). The [release notes](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.13) and `Contents/Resources/READ-ME-FIRST.md` inside the app identify its corresponding sources and third-party notices.
 
 ## Linux download
 
@@ -63,7 +63,7 @@ If you’re upgrading, quit Irodori and [check folder compatibility](#before-upg
 
 If you prefer to build locally, use **Apple Silicon macOS** or **Linux x86-64**. Windows packaging is not supported.
 
-Download and extract the [v0.3.11 application source](https://github.com/VaclavKlima/Irodori/archive/refs/tags/v0.3.11.tar.gz), or use a Git clone if contributing. The source archive includes the build inputs but omits test photographs; a clone includes them. Run the following in the extracted `Irodori-0.3.11` directory or the root of your clone.
+Download and extract the [v0.3.13 application source](https://github.com/VaclavKlima/Irodori/archive/refs/tags/v0.3.13.tar.gz), or use a Git clone if contributing. The source archive includes the build inputs but omits test photographs; a clone includes them. Run the following in the extracted `Irodori-0.3.13` directory or the root of your clone.
 
 Install Node.js **24 or newer** (24 LTS recommended), npm, Rust with Cargo, Python 3, a C/C++ toolchain and an archiver. Linux also needs GNU Make, CMake, NASM, `patch`, `curl` and `tar`. Keep npm optional dependencies and install scripts enabled.
 
