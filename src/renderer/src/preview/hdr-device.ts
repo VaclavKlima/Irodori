@@ -1,5 +1,27 @@
 /// <reference types="@webgpu/types" />
 import { HDR_CACHE_MAX_TILES } from './hdr-render-cache'
+import type { DisplayTarget } from '../../../shared/hdr'
+
+export function configureHdrCanvas(
+  context: GPUCanvasContext,
+  device: GPUDevice,
+  target: DisplayTarget,
+) {
+  context.configure({
+    device,
+    format: 'rgba16float',
+    colorSpace: target.colorSpace,
+    alphaMode: 'opaque',
+    toneMapping: { mode: target.mode === 'hdr' ? 'extended' : 'standard' },
+  })
+  const config = context.getConfiguration()
+  if (
+    config?.format !== 'rgba16float' ||
+    config.colorSpace !== target.colorSpace ||
+    config.toneMapping?.mode !== (target.mode === 'hdr' ? 'extended' : 'standard')
+  )
+    throw new Error('HDR canvas configuration unavailable.')
+}
 let pending: Promise<GPUDevice> | undefined
 export function hdrDevice(): Promise<GPUDevice> {
   return (pending ??= (async () => {

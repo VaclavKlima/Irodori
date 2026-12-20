@@ -2,7 +2,7 @@
 
 ## Ordinary editor preview policy
 
-The unset Linux build selects one frozen policy from main's `AppInfo.platform`: Float32 gesture feedback, exact completed-presentation reuse, 512-tile dispatch chunks, and the final presentation fence. Unconfirmed platforms and macOS/Windows retain canonical gesture rendering, cache disabled, 32-tile chunks and separate completion until their own verification is complete. App passes that policy to each preview owner; browser platform guesses and build environment variables do not choose it.
+The unset Linux build selects one frozen policy from main's `AppInfo.platform`: Float32 gesture feedback, exact completed-presentation reuse, 512-tile dispatch chunks, and the final presentation fence. macOS also enables [completed-view reuse for edited photos and mask comparison](features/edited-preview-reuse.md), retaining canonical gesture arithmetic, 32-tile chunks and separate completion. Windows and unconfirmed platforms retain the reference policy without completed-presentation reuse. App passes that policy to each preview owner; browser platform guesses and build environment variables do not choose it.
 
 The former precision, presentation-cache, tile-batch, interactive-fence and kernel `VITE_IRODORI_HDR_*` selectors are retired. Production uses the linear64 kernel; the exact grid8 program remains a research/test reference. The dated commands and comparisons below preserve their original builds and results; they no longer configure an ordinary build. `VITE_IRODORI_HDR_GPU_TIMINGS` remains optional diagnostics.
 

@@ -1811,6 +1811,11 @@ export function App() {
               displayTarget={displayTarget}
               key={photo?.id ?? 'empty'}
               photo={photo}
+              adjacent={
+                library.galleryWindow.controller
+                  .getSnapshot()
+                  .records.get(position + (library.direction ?? 1))?.photo
+              }
               initialView={restoringPreview?.photoId === photo?.id ? restoringPreview : null}
               onViewChange={savePreviewView}
               adjustments={maskEdgeCoverage.parameters}

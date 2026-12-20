@@ -485,7 +485,7 @@ export function Masks({
                 icon={mask.enabled ? Eye : EyeOff}
                 label={`${mask.enabled ? 'Disable' : 'Enable'} ${mask.name}`}
                 aria-pressed={mask.enabled}
-                disabled={!masks.available}
+                disabled={selecting || !masks.canToggle}
                 onClick={() =>
                   masks.update({ kind: 'update', id: mask.id, enabled: !mask.enabled })
                 }

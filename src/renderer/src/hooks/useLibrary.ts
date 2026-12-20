@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
+import { presentationCache } from '../preview/hdr-preview-resources'
 import type { GallerySummary } from '../../../shared/stacks'
 import type { WorkspaceSnapshot } from '../../../shared/workspace'
 import { isCollectionChanged } from '../../../shared/collections'
@@ -19,6 +20,7 @@ interface LibraryState {
   hiddenActiveCover: PhotoReference | null
   total: number
   position: number
+  direction?: -1 | 1
   photo: Photo | null
   selected: Map<string, PhotoReference>
   anchor: string | null
@@ -182,10 +184,27 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
     (next: Partial<LibraryState>, since: number) => {
       const removed = (id: string) => (deletedAt.current.get(id) ?? 0) > since
       const activeRemoved = next.activeId != null && removed(next.activeId)
+      // Row clicks already have the record but, unlike keyboard navigation,
+      // don't issue a locate request. Use only a loaded row in the same order.
+      let position = next.position
+      if (position === undefined && next.photo && !activeRemoved) {
+        for (const [index, entry] of current.current.galleryWindow.controller.getSnapshot().records)
+          if (entry.photo.id === next.photo.id) {
+            position = index
+            break
+          }
+      }
       selectionRevision.current++
       selectionError.current = null
       update({
         ...next,
+        position: position ?? current.current.position,
+        direction:
+          position === undefined || activeRemoved || position === current.current.position
+            ? current.current.direction
+            : position > current.current.position
+              ? 1
+              : -1,
         ...(next.selected
           ? { selected: new Map([...next.selected].filter(([id]) => !removed(id))) }
           : {}),
@@ -240,7 +259,10 @@ export function useLibrary(onError: (error: string) => void, onActivePhotoChange
         request.current++
         selectionRevision.current++
         const revision = ++deletionRevision.current
-        for (const id of event.deletedIds) deletedAt.current.set(id, revision)
+        for (const id of event.deletedIds) {
+          deletedAt.current.set(id, revision)
+          presentationCache.forgetPhoto(id)
+        }
         const removed = new Set(event.deletedIds)
         const selected = new Map([...previous.selected].filter(([id]) => !removed.has(id)))
         const activeRemoved = previous.activeId !== null && removed.has(previous.activeId)

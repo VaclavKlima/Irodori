@@ -15,6 +15,8 @@ import {
   type FileHandle,
 } from 'node:fs/promises'
 import { join } from 'node:path'
+import { EditedViewCache } from './edited-view-cache'
+import { editedViewBytes, type EditedViewRef } from '../shared/edited-view'
 import { hdrCacheTileSize } from '../renderer/src/preview/hdr-render-cache'
 import {
   hdrCacheKernel,
@@ -34,6 +36,7 @@ import type { DisplayPreview, FullPreview, HdrPreview } from '../shared/contract
 import { creativeColorActive, prepareCreativeColor } from '../shared/creative-color'
 import { preparedToneCurves } from '../shared/tone-curves'
 import { hasMaskedTexture, pointOnlyMaskAdjustments } from '../shared/masked-texture'
+import { validatePreparedMaskStack } from './processing/prepared-mask-stack'
 import {
   maskStackPresentationFiles,
   validateMaskStackPresentationFiles,
@@ -308,6 +311,7 @@ export class FullPreviews {
   private analyses = new Map<AbortController, string>()
   private whiteBalancePicking = false
   private active?: Request
+  private idle?: { token: string; abort: AbortController }
   private editingParent?: { id: string; token: string }
   private cpu?: NativeMaskController
   private firstConfiguration?: FirstSurfaceConfiguration
@@ -560,6 +564,7 @@ export class FullPreviews {
   private closed = false
   private retainedPhoto?: string
   private directory: string
+  private readonly editedViews: EditedViewCache
   private prepareRanges?: (
     id: string,
     options: ProcessingOptions,
@@ -595,6 +600,7 @@ export class FullPreviews {
     private scheduler?: WorkScheduler,
   ) {
     this.directory = join(root, PREVIEW_VERSION)
+    this.editedViews = new EditedViewCache(join(root, 'edited-views'), Math.floor(budget / 4))
   }
 
   private enqueue<T>(work: () => Promise<T>): Promise<T> {
@@ -608,6 +614,7 @@ export class FullPreviews {
 
   async open(): Promise<void> {
     await mkdir(this.directory, { recursive: true })
+    await this.editedViews.open((id) => !!this.original(id))
     for (const entry of await readdir(this.root, { withFileTypes: true })) {
       if (entry.isDirectory() && /^v\d+$/.test(entry.name) && entry.name !== PREVIEW_VERSION)
         await rm(join(this.root, entry.name), { recursive: true, force: true })
@@ -634,7 +641,8 @@ export class FullPreviews {
           )
         } else validatePreparedPreviewLineage(metadata, metadata.sourceKey, metadata)
         const workingOnly = metadata.format === 'hdr-working'
-        if (workingOnly && !metadata.linear?.hdr) throw new Error('Missing HDR source descriptor.')
+        if (workingOnly && !metadata.linear?.hdr && !metadata.maskStackFiles)
+          throw new Error('Missing HDR source descriptor.')
         const file = workingOnly
           ? { size: 0, isFile: () => true, mtimeMs: Date.now() }
           : await stat(join(path, 'full.rgba'))
@@ -741,11 +749,7 @@ export class FullPreviews {
           sha256: metadata.sha256,
           renderId: metadata.renderId,
           placeholderBytes: metadata.placeholderBytes,
-          bytes:
-            file.size +
-            placeholder.size +
-            (metadata.linear?.byteLength ?? 0) +
-            (metadata.firstSurface?.byteLength ?? 0),
+          bytes: metadata.bytes,
           usedAt: file.mtimeMs,
           pins: 0,
           invalid: false,
@@ -755,6 +759,26 @@ export class FullPreviews {
       }
     }
     await this.prune()
+  }
+
+  async getEditedView(ref: EditedViewRef) {
+    editedViewBytes(ref)
+    return this.diskOperation(async () => {
+      if (this.closed || this.blocked.has(ref.photoId) || !this.original(ref.photoId)) return null
+      return this.editedViews.get(ref)
+    })
+  }
+
+  async saveEditedView(ref: EditedViewRef, pixels: Uint8Array) {
+    editedViewBytes(ref)
+    return this.diskOperation(async () => {
+      if (this.closed || this.blocked.has(ref.photoId) || !this.original(ref.photoId)) return
+      await this.editedViews.put(
+        ref,
+        pixels,
+        this.budget - this.retainedPreviewBytes() - this.externalDiskBytes,
+      )
+    })
   }
 
   request(id: string, token: string, regenerate = false): Promise<FullPreview> {
@@ -797,6 +821,78 @@ export class FullPreviews {
         throw new Error('A floating-point preview is unavailable.')
       return preview
     })
+  }
+
+  /** One speculative snapshot, under an already completed editor request. Never
+   * mutate history, start a second worker, or let a stale request displace the editor. */
+  async prepareIdleView(
+    parent: string,
+    id: string,
+    revision: number,
+    token: string,
+    reservation: ManagedImageBytes,
+    toggle?: string,
+  ): Promise<HdrPreview | null> {
+    validateManagedImageBytes(reservation)
+    if (
+      typeof id !== 'string' ||
+      !hashPattern.test(id) ||
+      !Number.isSafeInteger(revision) ||
+      typeof token !== 'string' ||
+      !tokenPattern.test(token) ||
+      token === parent ||
+      this.frozenPreviews.has(token) ||
+      this.comparisons.has(token) ||
+      this.idle ||
+      this.running ||
+      !this.active?.entry ||
+      this.active.token !== parent ||
+      this.closed ||
+      this.blocked.has(id) ||
+      (toggle !== undefined && this.active.id !== id)
+    )
+      return null
+    const idle = { token, abort: new AbortController() }
+    this.idle = idle
+    try {
+      const options = await this.options?.(id, idle.abort.signal)
+      if (
+        !options ||
+        options.processing !== 'hdr-v1' ||
+        options.metadata.hdrJpeg ||
+        options.revision !== revision ||
+        this.active?.token !== parent ||
+        idle.abort.signal.aborted ||
+        this.running
+      )
+        return null
+      const frozen = structuredClone(options)
+      if (toggle !== undefined) {
+        const mask = frozen.adjustments?.localMasks?.find((m) => m.id === toggle)
+        if (!mask) return null
+        mask.enabled = !mask.enabled
+      }
+      const frame = await this.requestFrozen(
+        id,
+        token,
+        frozen,
+        'hdr',
+        reservation,
+        idle.abort.signal,
+      )
+      if (
+        frame.format !== 'hdr-working' ||
+        idle.abort.signal.aborted ||
+        this.active?.token !== parent
+      ) {
+        await this.release(token)
+        return null
+      }
+      return frame
+    } finally {
+      // The speculative slot remains occupied through renderer upload.
+      if (this.idle === idle && !this.frozenPreviews.has(token)) this.idle = undefined
+    }
   }
 
   /** A main-owned immutable edit snapshot with its own independently releasable source lease. */
@@ -1158,8 +1254,36 @@ export class FullPreviews {
     signal?: AbortSignal,
   ) {
     signal?.throwIfAborted()
-    const before = await this.confirmedCropOptions(id, expectedRevision),
-      token = randomUUID(),
+    const before = await this.confirmedCropOptions(id, expectedRevision)
+    signal?.throwIfAborted()
+    // Admission needs the oriented, corrected grid, not a second preview request.
+    // Never use provisional catalog dimensions or an edited/derived grid here.
+    if (before.processing === 'hdr-v1' && !sourceLens) {
+      const key = workingSourceIdentity(id, before, true)
+      for (const entry of this.entries.values()) {
+        const hdr = entry.linear?.hdr
+        if (
+          entry.id !== id ||
+          !hdr ||
+          entry.invalid ||
+          entry.crop ||
+          entry.workingGrid ||
+          entry.detailSource ||
+          entry.sourceKey !== key
+        )
+          continue
+        return {
+          source: { width: hdr.width, height: hdr.height },
+          maskGeometry:
+            hdr.maskGeometry ??
+            entry.linear?.maskGeometry ??
+            identityMaskGeometry(hdr.width, hdr.height),
+          options: before,
+          renderingIdentity: `${hdrSourceVersion(hdr.source)}-${hdr.sha256}`,
+        }
+      }
+    }
+    const token = randomUUID(),
       frame = await this.prepare(
         id,
         token,
@@ -1425,6 +1549,7 @@ export class FullPreviews {
       return Promise.reject(new Error('Invalid preview request.'))
     if (this.blocked.has(id) || !this.original(id))
       return Promise.reject(new Error('This photo is unavailable.'))
+    if (!background) this.idle?.abort.abort()
     if (!background && editingParentRequestId === undefined) this.editingParent = { id, token }
     if (!background) {
       if (this.retainedPhoto && this.retainedPhoto !== id) this.processor.releaseFrame?.()
@@ -2365,7 +2490,7 @@ export class FullPreviews {
             },
           }
           if (textureActive) {
-            if (!this.processor.prepareMaskStack || !this.processor.renderPreparedFull)
+            if (!this.processor.prepareMaskStack)
               throw new Error('The Texture processing worker is unavailable.')
             const admission = await this.spatialAdmission('detail', flags, signal)
             const geometry = textureGeometry
@@ -2376,31 +2501,70 @@ export class FullPreviews {
               maskGeometry: geometry,
             }
             const reservation = await this.reservePreviewDiskBytes(
-              sourceEntry.width * sourceEntry.height * 24 + 128 * 1024,
+              sourceEntry.width * sourceEntry.height * (flags.workingOnly ? 20 : 24) + 128 * 1024,
               'Texture preview',
               request,
             )
             request.textureDisk = reservation
             {
-              const result = await this.processor.prepareMaskStack(
-                directory,
-                {
-                  parent: { identity: sourceEntry.sourceKey!, asset: preparedOptions.workingAsset },
-                  adjustments: point,
-                  domain: linear.hdr
-                    ? linear.hdr.source.display
-                      ? 'authored-hdr'
-                      : 'scene-linear'
-                    : 'raster',
-                  transform: linear.transform,
-                  whiteBalance: linear.hdr
-                    ? (hdrAdjustmentMatrix(point, linear.hdr.whiteBalance) ?? undefined)
-                    : undefined,
-                  admission,
-                },
-                signal,
-              )
+              const job: import('./processing/mask-stack-preparation').MaskStackPreparationJob = {
+                parent: { identity: sourceEntry.sourceKey!, asset: preparedOptions.workingAsset },
+                adjustments: point,
+                domain: linear.hdr
+                  ? linear.hdr.source.display
+                    ? 'authored-hdr'
+                    : 'scene-linear'
+                  : 'raster',
+                transform: linear.transform,
+                whiteBalance: linear.hdr
+                  ? (hdrAdjustmentMatrix(point, linear.hdr.whiteBalance) ?? undefined)
+                  : undefined,
+                admission,
+              }
+              const result = await this.processor.prepareMaskStack(directory, job, signal)
               check()
+              if (result.request) {
+                const { stack } = result.request
+                validatePreparedMaskStack(stack, job)
+                if (
+                  stack.candidate.path !== join(directory, 'mask-stack.f32') ||
+                  stack.union.path !== join(directory, 'mask-union.f32')
+                )
+                  throw new Error('Texture preview files belong to a different request.')
+              } else if (!result.skipped) throw new Error('Missing completed Texture stack.')
+              const files = result.request
+                ? await maskStackPresentationFiles(
+                    result.request,
+                    adjustmentPixelKey(point),
+                    signal,
+                  )
+                : undefined
+              // The HDR presenter consumes the leased parent and two verified Float32
+              // planes. An SDR proof is a different rendition, never an HDR prerequisite.
+              if (flags.workingOnly) {
+                if (!files) return null // All Texture roots had empty coverage.
+                return {
+                  width: sourceEntry.width,
+                  height: sourceEntry.height,
+                  format: 'hdr-working',
+                  byteLength: 0,
+                  placeholderBytes: 0,
+                  sha256: files.candidate.sha256,
+                  renderId: `hdr-masked-${files.key}`,
+                  settingsRevision: options.revision,
+                  maskStackFiles: files,
+                  preparedMaskStack: {
+                    key: files.key,
+                    consumed: files.consumed,
+                    parentSha256: files.parentSha256,
+                  },
+                  detail: sourceEntry.detail,
+                  crop: sourceEntry.crop,
+                  adjustments: parameters,
+                }
+              }
+              if (!this.processor.renderPreparedFull)
+                throw new Error('The prepared preview worker is unavailable.')
               const frame = await this.processor.renderPreparedFull(
                 directory,
                 preparedOptions,
@@ -2409,13 +2573,6 @@ export class FullPreviews {
                 result.request,
               )
               check()
-              const files = result.request
-                ? await maskStackPresentationFiles(
-                    result.request,
-                    adjustmentPixelKey(point),
-                    signal,
-                  )
-                : undefined
               return {
                 ...frame,
                 maskStackFiles: files,
@@ -2604,7 +2761,7 @@ export class FullPreviews {
     request: Request,
     sourceKey: string,
     variant: string,
-    produce: (directory: string) => Promise<FullPreviewResult>,
+    produce: (directory: string) => Promise<FullPreviewResult | null>,
     lineage?: PreparedPreviewLineage,
   ): Promise<Entry> {
     const revision = randomUUID(),
@@ -2615,6 +2772,10 @@ export class FullPreviews {
       await mkdir(temporary)
       const frame = await produce(temporary)
       request.abort.signal.throwIfAborted()
+      if (!frame) {
+        if (!request.linearEntry?.linear?.hdr) throw new Error('Missing Texture bypass source.')
+        return request.linearEntry
+      }
       const workingOnly = frame.format === 'hdr-working',
         expected = workingOnly ? 0 : frameByteLength(frame.width, frame.height),
         file = workingOnly ? { size: 0 } : await stat(join(temporary, 'full.rgba')),
@@ -2628,7 +2789,8 @@ export class FullPreviews {
         placeholder.size > 128 * 1024
       )
         throw new Error('The worker produced an invalid prepared preview.')
-      if (workingOnly && !frame.linear?.hdr) throw new Error('Missing prepared HDR working source.')
+      if (workingOnly && !frame.linear?.hdr && !frame.maskStackFiles)
+        throw new Error('Missing prepared HDR working source.')
       if (frame.linear) {
         if (
           frame.linear.byteLength !== frameByteLength(frame.width, frame.height) * 4 ||
@@ -2820,6 +2982,7 @@ export class FullPreviews {
   }
 
   settingsChanged(id: string): void {
+    this.idle?.abort.abort()
     if (this.editingParent?.id === id) this.editingParent = undefined
     for (const [token, owner] of this.comparisons)
       if (owner.id === id) this.retireComparison(token, 'Comparison settings revision changed.')
@@ -3467,6 +3630,9 @@ export class FullPreviews {
   }
 
   async release(token?: string): Promise<void> {
+    if (!token || this.idle?.token === token || this.active?.token === token)
+      this.idle?.abort.abort()
+    if (!token || this.idle?.token === token) this.idle = undefined
     const frozen = (token === undefined ? [...this.frozenPreviews.keys()] : [token]).flatMap(
       (key) => {
         const owner = this.frozenPreviews.get(key)
@@ -3642,7 +3808,7 @@ export class FullPreviews {
       entry.invalid ||
       (kind === 'linear' && !entry.linear) ||
       ((kind === 'mask-stack' || kind === 'mask-union') && !entry.maskStackFiles) ||
-      (entry.format === 'hdr-working' && kind !== 'linear')
+      (entry.format === 'hdr-working' && (kind === 'full' || kind === 'placeholder'))
     )
       return
     entry.pins++
@@ -3682,6 +3848,7 @@ export class FullPreviews {
 
   async beginRemoval(id: string): Promise<void> {
     this.blocked.add(id)
+    await this.diskOperation(() => this.editedViews.forget(id)).catch(() => undefined)
     await Promise.all(
       [...this.frozenPreviews]
         .filter(([, owner]) => owner.id === id)
@@ -3801,7 +3968,11 @@ export class FullPreviews {
     return this.diskOperation(() => this.pruneNow(reservedBytes))
   }
   private async pruneNow(reservedBytes = 0, protectRunning = false): Promise<void> {
-    let bytes = reservedBytes + this.externalDiskBytes + this.retainedPreviewBytes()
+    // Keep small completed views in preference to idle native intermediates.
+    // They never prevent a foreground or pinned native allocation.
+    const total = () =>
+      reservedBytes + this.externalDiskBytes + this.retainedPreviewBytes() + this.editedViews.bytes
+    let bytes = total()
     const entries = [...this.entries.entries()].sort(
       ([, a], [, b]) => Number(b.invalid) - Number(a.invalid) || a.usedAt - b.usedAt,
     )
@@ -3822,8 +3993,10 @@ export class FullPreviews {
         entry.invalid = true
         this.entries.set(key, entry)
       }
-      bytes = reservedBytes + this.externalDiskBytes + this.retainedPreviewBytes()
+      bytes = total()
     }
+    if (bytes > this.budget)
+      await this.editedViews.trim(this.budget - bytes + this.editedViews.bytes)
   }
 
   async close(): Promise<void> {

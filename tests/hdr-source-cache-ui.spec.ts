@@ -328,6 +328,16 @@ async function holdSourceMip(page: Page) {
 
 /** Full native canvas bytes; no reduced thumbnail, pixel tolerance or cached browser image oracle. */
 async function capture(app: ElectronApplication, page: Page, info: TestInfo, name: string) {
+  // Match hdr-presentation-cache-ui: the floating toolbar overlaps the top
+  // rows of these bounds, and its status/focus can differ across visits.
+  const hover = page.getByRole('button', { name: 'Toggle hover', exact: true })
+  if ((await hover.getAttribute('aria-pressed')) !== 'true') await hover.click()
+  await page.mouse.move(0, 0)
+  await page
+    .getByRole('navigation', { name: 'Workspaces' })
+    .getByRole('button', { name: 'Editor', exact: true })
+    .focus()
+  await expect(page.getByTestId('preview-footer')).toHaveCSS('opacity', '0')
   await page.evaluate(
     () =>
       new Promise<void>((resolve) =>

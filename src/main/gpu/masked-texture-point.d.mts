@@ -1,5 +1,10 @@
 import type { AdjustmentParameters, DisplayTransform } from '../../shared/adjustments'
 import type { DetailAdmission } from '../../shared/detail-resources'
+import type { PreparedMaskCoverage } from '../../shared/masks'
+export interface OrderedPrefix {
+  data: Float32Array<ArrayBuffer>
+  union: Float32Array<ArrayBuffer>
+}
 export interface TexturePointJob {
   width: number
   height: number
@@ -10,6 +15,7 @@ export interface TexturePointJob {
   transform?: DisplayTransform
   whiteBalance?: readonly number[]
   admission: DetailAdmission
+  edgeCache?: Map<string, PreparedMaskCoverage>
 }
 export interface TexturePointResult {
   data: Float32Array<ArrayBuffer>
@@ -20,6 +26,17 @@ export interface TexturePointResult {
 }
 export function createOrderedPointGpu(): Promise<{
   adapter: string
+  compose(
+    job: TexturePointJob,
+    signal: AbortSignal,
+    checkpoint?: { index: number; saved?: OrderedPrefix },
+  ): Promise<{
+    data?: Float32Array<ArrayBuffer>
+    union?: Float32Array<ArrayBuffer>
+    saved?: OrderedPrefix
+    memory: TexturePointResult['memory']
+    textureJobs: number
+  }>
   global(job: TexturePointJob, signal: AbortSignal): Promise<TexturePointResult>
   legacy(job: TexturePointJob, signal: AbortSignal): Promise<TexturePointResult>
   root(

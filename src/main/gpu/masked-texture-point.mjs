@@ -12,6 +12,7 @@ import { maskBaseAtlasPlan, packLocalMasks } from '../../shared/masks-gpu.ts'
 import { validateExportAdmission } from '../../shared/export-resources.ts'
 import { prepareNativeMaskEdges } from '../mask-edges/native.ts'
 import { createMaskBaseAtlas } from './mask-bases.ts'
+import { createTextureGpu } from './masked-texture.mjs'
 
 const check = (condition, message) => {
   if (!condition) throw new Error(`Ordered Texture point: ${message}`)
@@ -120,7 +121,7 @@ fn proofStore(index:u32,rgb:vec3f,alpha:f32) {
 const numericDeclaration = '@group(0) @binding(8) var<storage,read> numericCoverage:array<f32>;'
 
 // The full shader's helper/parameter declarations remain the actual producer's.
-function shaderFor(kind, domain, prefix, numeric) {
+function shaderFor(kind, domain, prefix, numeric, resident = false, textured = false) {
   const scene = domain !== 'raster',
     white = scene ? '1.' : 'u.values[8].x'
   const globalExpression =
@@ -129,6 +130,17 @@ function shaderFor(kind, domain, prefix, numeric) {
       : domain === 'authored-hdr'
         ? 'hdr_adjusted(pixel.rgb)'
         : 'rasterAdjusted(pixel.rgb,u.values[2],u.values[3].xy,u.values[11].xy,u.values[8].x)'
+  if (kind === 'probe')
+    return `${prefix.source}
+${controlsDeclaration}
+@group(0) @binding(5) var<storage,read> roots:array<u32>;
+@group(0) @binding(6) var<storage,read_write> nonempty:array<atomic<u32>>;
+@compute @workgroup_size(64) fn probeCoverage(@builtin(global_invocation_id) gid:vec3u){
+ let i=gid.x+gid.y*16384u;if(i>=proof.size.x){return;}
+ let index=roots[gid.z];
+ let amount=maskCoverage(index,maskCanonical(vec2f(f32(i%proof.size.y)+.5,f32(i/proof.size.y)+.5)));
+ if(amount>0.){atomicStore(&nonempty[gid.z],1u);}
+}`
   if (kind === 'global')
     return `${prefix.source}
 ${controlsDeclaration}
@@ -140,6 +152,12 @@ ${controlsDeclaration}
     return `${prefix.source}
 ${controlsDeclaration}
 ${numeric ? numericDeclaration : ''}
+${
+  resident
+    ? `@group(0) @binding(5) var<storage,read> ordered:array<vec4f>;
+@group(0) @binding(6) var<storage,read> combined:array<f32>;`
+    : ''
+}
 @compute @workgroup_size(64) fn proofLegacy(@builtin(global_invocation_id) gid:vec3u){
  let i=gid.x+gid.y*16384u;if(i>=proof.size.x){return;}
  let pixel=input[i];var rgb=${globalExpression};
@@ -159,6 +177,12 @@ ${numeric ? numericDeclaration : ''}
  }`
      : `rgb=applyLocalMasks(rgb,vec2f(f32(i%proof.size.y)+.5,f32(i/proof.size.y)+.5),${white},${scene});`
  }
+ ${
+   resident
+     ? `if(!proofFinite(rgb)){atomicAdd(&result.peak,1u);}
+ if(combined[i]>0. && pixel.a>0.){rgb=ordered[i].rgb;}`
+     : ''
+ }
  proofStore(i,rgb,pixel.a);
 }`
   return `${prefix.source}
@@ -171,7 +195,7 @@ ${numeric ? numericDeclaration : ''}
  let previous=input[i];let index=proof.size.w;let offset=6u+index*12u;
  let descriptor=maskData[offset];
  var amount=0.;if(descriptor.z!=0.){amount=${numeric ? 'numericCoverage[i]' : 'maskCoverage(index,maskCanonical(vec2f(f32(i%proof.size.y)+.5,f32(i/proof.size.y)+.5)))'};}
- coverageResult[i]=amount;
+ ${!resident ? 'coverageResult[i]=amount;' : textured ? 'coverageResult[i]=max(coverageResult[i],amount);' : ''}
  if(amount==0.){proofStore(i,previous.rgb,previous.a);return;}
  var changed=bitcast<vec4f>(candidate[i]).rgb;
  // Texture alone bypasses hidden RGB; legacy local point edits still execute.
@@ -214,7 +238,7 @@ export async function createOrderedPointGpu() {
         2 * 1024 ** 3,
         job.admission.policy.vram.effectiveBytes - job.admission.reservation.vramBytes,
       ),
-      { signal, edgeAdmission: job.admission },
+      { signal, edgeAdmission: job.admission, cache: job.edgeCache },
     )
     const parameters = prepared.adjustments
     const plan = maskBaseAtlasPlan(parameters, true)
@@ -245,7 +269,7 @@ export async function createOrderedPointGpu() {
         return value
       }
     const storage = usage.STORAGE | usage.COPY_DST | usage.COPY_SRC
-    const partsOf = (input) => input.parts ?? [input.data]
+    const partsOf = (input) => (input.buffer ? [] : (input.parts ?? [input.data]))
     const inputBytes = spec.inputs.reduce(
       (n, input) =>
         n +
@@ -257,13 +281,13 @@ export async function createOrderedPointGpu() {
     )
     const gpuBytes =
       inputBytes +
-      spec.outputs.reduce((n, x) => n + Math.max(4, x.bytes) * 2, 0) +
-      (spec.maskAtlas?.plan.bytes ?? 0)
+      spec.outputs.reduce((n, x) => n + (x.buffer ? 0 : x.bytes + (x.copyTo ? 4 : x.bytes)), 0) +
+      (spec.maskAtlas?.texture ? 0 : (spec.maskAtlas?.plan.bytes ?? 0))
     const backings = [...new Set(spec.inputs.flatMap(partsOf).map((part) => part.buffer))]
     const ramBytes =
       backings.reduce((n, b) => n + b.byteLength, 0) +
       inputBytes +
-      spec.outputs.reduce((n, x) => n + x.bytes * 3, 0) +
+      spec.outputs.reduce((n, x) => n + (x.buffer ? 0 : (x.copyTo ? 4 : x.bytes) * 3), 0) +
       1024 ** 2 +
       (spec.maskAtlas
         ? spec.maskAtlas.plan.decodeBytes +
@@ -344,10 +368,12 @@ export async function createOrderedPointGpu() {
           reads = []
         for (const input of spec.inputs) {
           const parts = partsOf(input)
-          const buffer = make(
-            parts.reduce((n, part) => n + part.byteLength, 0),
-            input.uniform ? usage.UNIFORM | usage.COPY_DST : storage,
-          )
+          const buffer =
+            input.buffer ??
+            make(
+              parts.reduce((n, part) => n + part.byteLength, 0),
+              input.uniform ? usage.UNIFORM | usage.COPY_DST : storage,
+            )
           let offset = 0
           for (const part of parts) {
             device.queue.writeBuffer(buffer, offset, part.buffer, part.byteOffset, part.byteLength)
@@ -356,14 +382,20 @@ export async function createOrderedPointGpu() {
           entries.push({ binding: input.binding, resource: { buffer } })
         }
         for (const output of spec.outputs) {
-          const buffer = make(output.bytes, storage),
-            read = make(output.bytes, usage.MAP_READ | usage.COPY_DST)
+          const buffer = output.buffer ?? make(output.bytes, storage)
           entries.push({ binding: output.binding, resource: { buffer } })
-          reads.push({ buffer, read })
+          if (!output.buffer) {
+            const read = make(output.copyTo ? 4 : output.bytes, usage.MAP_READ | usage.COPY_DST)
+            reads.push({ buffer, read, copyTo: output.copyTo })
+          }
         }
         if (spec.maskAtlas) {
-          atlas = await createMaskBaseAtlas(device, spec.maskAtlas.parameters, true)
-          entries.push({ binding: 18, resource: atlas.createView({ dimension: '2d-array' }) })
+          if (!spec.maskAtlas.texture)
+            atlas = await createMaskBaseAtlas(device, spec.maskAtlas.parameters, true)
+          entries.push({
+            binding: 18,
+            resource: (spec.maskAtlas.texture ?? atlas).createView({ dimension: '2d-array' }),
+          })
         }
         const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }),
           encoder = device.createCommandEncoder(),
@@ -373,10 +405,14 @@ export async function createOrderedPointGpu() {
         pass.dispatchWorkgroups(
           Math.min(256, Math.ceil(spec.pixels / 64)),
           Math.ceil(spec.pixels / 16384),
+          spec.layers ?? 1,
         )
         pass.end()
-        for (const { buffer, read } of reads)
+        for (const { buffer, read, copyTo } of reads) {
           encoder.copyBufferToBuffer(buffer, 0, read, 0, read.size)
+          // Keep the ordered plane on device. Only the leading numerical-status word returns.
+          if (copyTo) encoder.copyBufferToBuffer(buffer, 4, copyTo, 0, copyTo.size)
+        }
         device.queue.submit([encoder.finish()])
         await device.queue.onSubmittedWorkDone()
         const errors = await popScopes()
@@ -416,11 +452,12 @@ export async function createOrderedPointGpu() {
     }
   }
 
-  async function point(kind, job, signal) {
+  async function point(kind, job, signal, resident) {
     const pixels = shape(job),
-      input = kind === 'root' ? job.previous : job.data
-    rgba(input, pixels)
-    if (kind === 'root') rgba(job.candidate, pixels)
+      root = kind === 'root',
+      input = root ? job.previous : job.data
+    if (!resident || !root) rgba(input, pixels)
+    if (root && !resident) rgba(job.candidate, pixels)
     const domain = job.domain,
       adjustments = kind === 'root' ? neutralAdjustments : (job.adjustments ?? neutralAdjustments)
     const packed = kind !== 'global' ? await masks(job, signal) : undefined
@@ -435,7 +472,7 @@ export async function createOrderedPointGpu() {
     const values = parameters({ ...job, adjustments }, pixels),
       control = new Uint32Array([pixels, job.width, job.height, job.maskIndex ?? 0])
     const inputs = [
-      { binding: 1, data: input },
+      resident && root ? { binding: 1, buffer: resident.previous } : { binding: 1, data: input },
       { binding: 7, data: control, uniform: true },
     ]
     if (kind !== 'root' || domain === 'raster')
@@ -479,13 +516,25 @@ export async function createOrderedPointGpu() {
         if (data) inputs.push({ binding: 8, data })
       }
     }
-    const outputs = [{ binding: 2, bytes: 4 + pixels * 16 }]
-    if (kind === 'root') {
-      inputs.push({ binding: 5, data: job.candidate })
-      outputs.push({ binding: 6, bytes: pixels * 4 })
+    const outputs = [
+      {
+        binding: 2,
+        bytes: 4 + pixels * 16,
+        copyTo: kind === 'legacy' ? undefined : resident?.previous,
+      },
+    ]
+    if (root) {
+      inputs.push(
+        resident
+          ? { binding: 5, buffer: resident.candidate ?? resident.previous }
+          : { binding: 5, data: job.candidate },
+      )
+      outputs.push({ binding: 6, bytes: pixels * 4, buffer: resident?.union })
+    } else if (resident && kind === 'legacy') {
+      inputs.push({ binding: 5, buffer: resident.previous }, { binding: 6, buffer: resident.union })
     }
     const result = await execute(job, signal, {
-      shader: shaderFor(kind, domain, prefix, numeric),
+      shader: shaderFor(kind, domain, prefix, numeric, !!resident, !!resident?.candidate),
       entry: kind === 'global' ? 'proofGlobal' : kind === 'legacy' ? 'proofLegacy' : 'proofRoot',
       inputs,
       outputs,
@@ -497,15 +546,186 @@ export async function createOrderedPointGpu() {
     return {
       ...result,
       data: new Float32Array(words.slice(1).buffer),
-      ...(kind === 'root'
+      ...(root && !resident
         ? { coverage: new Float32Array(copyWords(result.results[1]).buffer) }
         : {}),
       results: undefined,
     }
   }
 
+  // The resident stack shares the same production WGSL as the individual operator
+  // tests. It owns one rolling prefix and one union, not one RGBA plane per mask.
+  async function compose(job, signal, checkpoint) {
+    const pixels = shape(job)
+    rgba(job.data, pixels)
+    const packed = await masks(job, signal)
+    const roots = packed.parameters.localMasks
+    const indices = roots.flatMap((m, i) => (m.texture ? [i] : []))
+    check(indices.length, 'missing Texture root')
+    const admission = job.admission
+    const plane = pixels * 16
+    const residentBytes = plane + pixels * 4 + packed.plan.bytes
+    const peak = { gpuBytes: 0, ramBytes: 0 }
+    const charge = (gpuBytes, ramBytes = 0) => {
+      const reservation = {
+        ramBytes: admission.reservation.ramBytes + ramBytes,
+        vramBytes: admission.reservation.vramBytes + gpuBytes,
+      }
+      check(
+        reservation.vramBytes <= admission.policy.vram.effectiveBytes &&
+          reservation.ramBytes <= admission.policy.ram.effectiveBytes,
+        'Texture stack exceeds resource policy',
+      )
+      peak.gpuBytes = Math.max(peak.gpuBytes, gpuBytes)
+      peak.ramBytes = Math.max(peak.ramBytes, ramBytes)
+      return { policy: admission.policy, reservation }
+    }
+    const remember = ({ memory }) => charge(residentBytes + memory.gpuBytes, memory.ramBytes)
+    charge(residentBytes, packed.plan.decodeBytes + packed.plan.uploadBytes)
+    const pass = { ...job, admission: charge(residentBytes) }
+    const storage = usage.STORAGE | usage.COPY_DST | usage.COPY_SRC
+    check(
+      plane + 4 <= device.limits.maxStorageBufferBindingSize &&
+        plane + 4 <= device.limits.maxBufferSize,
+      'actual device buffer limit exceeded',
+    )
+    const resident = {}
+    let texture,
+      textureJobs = 0
+    async function readPlane(buffer) {
+      charge(residentBytes + buffer.size, 2 * buffer.size)
+      const read = device.createBuffer({
+        size: buffer.size,
+        usage: usage.COPY_DST | usage.MAP_READ,
+      })
+      try {
+        const encoder = device.createCommandEncoder()
+        encoder.copyBufferToBuffer(buffer, 0, read, 0, buffer.size)
+        device.queue.submit([encoder.finish()])
+        await read.mapAsync(mapMode.READ)
+        signal.throwIfAborted()
+        return new Float32Array(read.getMappedRange().slice(0))
+      } finally {
+        read.destroy()
+      }
+    }
+    let scopes = 0
+    async function checkScopes() {
+      while (scopes > 0) {
+        scopes--
+        const error = await device.popErrorScope()
+        if (error) throw new Error(error.message)
+      }
+      if (renderer.failure) throw new Error(renderer.failure)
+      signal.throwIfAborted()
+    }
+    try {
+      for (const filter of ['internal', 'out-of-memory', 'validation']) {
+        device.pushErrorScope(filter)
+        scopes++
+      }
+      if (packed.plan.bases.length)
+        packed.texture = await createMaskBaseAtlas(device, packed.parameters, true)
+      // Independent masks share a single dispatch (one Z layer per Texture
+      // root). A few flags replace a full coverage readback just to test emptiness.
+      const probe = await execute(pass, signal, {
+        shader: shaderFor(
+          'probe',
+          job.domain,
+          productionPrefix(job.domain, neutralAdjustments, true, !!packed.texture),
+        ),
+        entry: 'probeCoverage',
+        inputs: [
+          { binding: 7, data: new Uint32Array([pixels, job.width, job.height, 0]), uniform: true },
+          { binding: 5, data: new Uint32Array(indices) },
+          { binding: 16, data: packed.packed },
+        ],
+        outputs: [{ binding: 6, bytes: indices.length * 4 }],
+        pixels,
+        layers: indices.length,
+        maskAtlas: packed.texture ? packed : undefined,
+      })
+      remember(probe)
+      const flags = copyWords(probe.results[0])
+      const activeTexture = new Set(indices.filter((_, n) => flags[n]))
+      if (!activeTexture.size) {
+        await checkScopes()
+        return { textureJobs, memory: peak }
+      }
+      resident.previous = device.createBuffer({ size: plane, usage: storage })
+      resident.union = device.createBuffer({ size: pixels * 4, usage: storage })
+      let start = roots.length - 1
+      if (checkpoint?.saved) {
+        device.queue.writeBuffer(resident.previous, 0, checkpoint.saved.data)
+        device.queue.writeBuffer(resident.union, 0, checkpoint.saved.union)
+        start = checkpoint.index - 1
+      } else {
+        remember(await point('global', pass, signal, resident))
+      }
+      let saved = checkpoint?.saved
+      for (let index = start; index >= 0; index--) {
+        signal.throwIfAborted()
+        if (roots[index].texture && !activeTexture.has(index)) continue
+        if (activeTexture.has(index)) {
+          const textureAdmission = charge(residentBytes + plane)
+          texture ??= await createTextureGpu({ device, adapter })
+          resident.candidate = device.createBuffer({ size: plane, usage: storage })
+          const prep = await texture.prepare(
+            {
+              width: job.width,
+              height: job.height,
+              admission: textureAdmission,
+              primaries: job.domain === 'raster' ? 'srgb' : 'rec2020',
+              resident: { source: resident.previous, output: resident.candidate },
+            },
+            signal,
+          )
+          charge(residentBytes + plane + prep.estimatedGpuBytes, prep.estimatedRamBytes)
+          await texture.apply({ amount: roots[index].texture }, signal)
+          await texture.discard()
+          textureJobs++
+        }
+        const extra = resident.candidate ? plane : 0
+        const result = await point(
+          'root',
+          { ...pass, maskIndex: index, admission: charge(residentBytes + extra) },
+          signal,
+          resident,
+        )
+        charge(residentBytes + extra + result.memory.gpuBytes, result.memory.ramBytes)
+        resident.candidate?.destroy()
+        resident.candidate = undefined
+        if (checkpoint?.index === index) {
+          saved = {
+            data: await readPlane(resident.previous),
+            union: await readPlane(resident.union),
+          }
+        }
+      }
+      // Preserve the exact ordinary point result outside the Texture union,
+      // including hidden RGB. Selection happens before the only final readback.
+      const final = await point('legacy', pass, signal, resident)
+      remember(final)
+      const union = await readPlane(resident.union)
+      await checkScopes()
+      return { data: final.data, union, saved, textureJobs, memory: peak }
+    } finally {
+      await texture?.close()
+      await device.queue.onSubmittedWorkDone().catch(() => undefined)
+      while (scopes > 0) {
+        scopes--
+        await device.popErrorScope()
+      }
+      resident.previous?.destroy()
+      resident.union?.destroy()
+      resident.candidate?.destroy()
+      packed.texture?.destroy()
+      packed.texture = undefined
+    }
+  }
   return {
     adapter,
+    compose,
     global: (job, signal) => point('global', job, signal),
     root: (job, signal) => point('root', job, signal),
     legacy: (job, signal) => point('legacy', job, signal),

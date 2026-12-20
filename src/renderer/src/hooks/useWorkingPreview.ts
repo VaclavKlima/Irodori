@@ -12,6 +12,30 @@ function previewWorkingIdentity(asset: LinearAsset | undefined): string {
   return `${asset?.url}:${asset?.sha256}${masks ? `-texture-${masks.key}` : ''}`
 }
 
+export function hdrWorkingFrame(result: DisplayPreview, asset: LinearAsset): WorkingFrame {
+  if (!asset.hdr || !asset.url) throw new Error('Missing HDR working asset.')
+  const hdr = { ...asset.hdr, url: asset.url }
+  validateHdrAsset(hdr)
+  if (
+    hdr.width !== result.width ||
+    hdr.height !== result.height ||
+    hdr.byteLength !== asset.byteLength ||
+    hdr.sha256 !== asset.sha256
+  )
+    throw new Error('HDR descriptor does not match its frame.')
+  return {
+    sourceRef: result.sourceRef,
+    sourceSha256: asset.sha256,
+    preparedMasks: asset.preparedMasks ?? asset.hdr.preparedMasks,
+    identity: previewWorkingIdentity(asset),
+    data: new Float32Array(0),
+    width: result.width,
+    height: result.height,
+    transform: asset.transform,
+    hdr,
+  }
+}
+
 export function useWorkingPreview(
   preview: DisplayPreview | null,
   presented: boolean,
@@ -123,15 +147,7 @@ export function useWorkingPreview(
             )
               throw new Error('Invalid working preview dimensions.')
             if (asset.hdr) {
-              const hdr = { ...asset.hdr, url: asset.url }
-              validateHdrAsset(hdr)
-              if (
-                hdr.width !== result.width ||
-                hdr.height !== result.height ||
-                hdr.byteLength !== asset.byteLength ||
-                hdr.sha256 !== asset.sha256
-              )
-                throw new Error('HDR descriptor does not match its frame.')
+              const frame = hdrWorkingFrame(result, asset)
               if (!cancelled) {
                 preparedIdentity.current = previewWorkingIdentity(asset)
                 preparedFormat.current = preview.format
@@ -140,17 +156,7 @@ export function useWorkingPreview(
                 setError('')
                 setLoaded({
                   geometryIdentity,
-                  frame: {
-                    sourceRef: result.sourceRef,
-                    sourceSha256: asset.sha256,
-                    preparedMasks: asset.preparedMasks ?? asset.hdr?.preparedMasks,
-                    identity: previewWorkingIdentity(asset),
-                    data: new Float32Array(0),
-                    width: result.width,
-                    height: result.height,
-                    transform: asset.transform,
-                    hdr,
-                  },
+                  frame,
                 })
               }
               return

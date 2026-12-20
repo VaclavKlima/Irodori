@@ -27,6 +27,7 @@ export interface HdrPresentationIdentityInput {
 }
 
 export interface HdrPresentationIdentity {
+  readonly editedView?: import('./edited-view').EditedView
   readonly key: string
   readonly width: number
   readonly height: number
@@ -202,6 +203,21 @@ export class HdrPresentationCache<Surface extends DisposableSurface> {
   get size() {
     return this.entries.size
   }
+  acquireEdited(device: object, key: string) {
+    for (const entry of this.entries.values())
+      if (entry.identity.editedView?.key === key && entry.device === device)
+        return this.acquire(device, entry.identity)
+    return null
+  }
+  hasEdited(key: string) {
+    for (const entry of this.entries.values())
+      if (entry.identity.editedView?.key === key) return true
+    return false
+  }
+  forgetPhoto(photoId: string) {
+    for (const entry of this.entries.values())
+      if (entry.identity.editedView?.photoId === photoId) this.retire(entry)
+  }
   /** Non-mutating preflight; an oversized or pinned-out candidate remains caller-owned. */
   canRetain(identity: HdrPresentationIdentity) {
     if (
@@ -235,6 +251,9 @@ export class HdrPresentationCache<Surface extends DisposableSurface> {
       return false
     const existing = this.entries.get(identity.key)
     if (existing) this.retire(existing)
+    if (identity.editedView)
+      for (const entry of this.entries.values())
+        if (entry.identity.editedView?.key === identity.editedView.key) this.retire(entry)
     for (const entry of this.entries.values()) {
       if (this.allocated + identity.byteLength <= this.budget) break
       if (!entry.pins) this.retire(entry)

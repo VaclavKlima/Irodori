@@ -110,6 +110,7 @@ export async function prepareMaskEdgeCoverage(
   width: number,
   height: number,
   signal: AbortSignal,
+  sharedValidationScope = false,
 ): Promise<Uint8Array> {
   signal.throwIfAborted()
   const edge = mask.edge ?? { featherPx: 0, shiftPx: 0 }
@@ -145,7 +146,7 @@ export async function prepareMaskEdgeCoverage(
     resources.push(value)
     return value
   }
-  device.pushErrorScope('validation')
+  if (!sharedValidationScope) device.pushErrorScope('validation')
   try {
     const parameters = {
       ...neutralAdjustments,
@@ -257,8 +258,10 @@ export async function prepareMaskEdgeCoverage(
     })
     for (const resource of resources) resource.destroy()
     base?.destroy()
-    const validation = await device.popErrorScope()
-    if (validation) failure ??= new Error(validation.message)
+    if (!sharedValidationScope) {
+      const validation = await device.popErrorScope()
+      if (validation) failure ??= new Error(validation.message)
+    }
   }
   if (failure) throw failure
   if (!result) throw new Error('Mask edge GPU processing returned no coverage.')

@@ -7,6 +7,9 @@ import { join, resolve } from 'node:path'
 import sharp from 'sharp'
 import { RawGpuRenderer } from '../src/main/gpu/raw-renderer'
 import { prepareMaskEdgeCoverage } from '../src/main/mask-edges/gpu'
+import { prepareNativeMaskEdges } from '../src/main/mask-edges/native'
+import { neutralAdjustments } from '../src/shared/adjustments'
+import { detailFrameJob } from './detail-frame.helpers'
 import { MaskEdgeProcess } from '../src/main/mask-edges/process'
 import { neutralMaskColor, neutralMaskLight, type ResolvedMask } from '../src/shared/masks'
 import { generatedMask } from './helpers/generated-mask'
@@ -24,6 +27,63 @@ const mask = (): ResolvedMask => ({
   strokes: [],
 })
 const signal = () => new AbortController().signal
+
+test('one, two and four independent edge submissions and cached coverage give the same pixels', async () => {
+  const owner = new RawGpuRenderer()
+  const width = 1536,
+    height = 1024
+  const localMasks = [12, 11, 13, 22, 11].map((featherPx, index) => ({
+    ...mask(),
+    id: crypto.randomUUID(),
+    edge: { featherPx, shiftPx: 0 },
+    light: { ...neutralMaskLight, contrast: 4 },
+    strokes: [
+      {
+        mode: 'add' as const,
+        radius: 0.14,
+        feather: 0.7,
+        points: [
+          { x: 0.12 + index * 0.1, y: 0.13 },
+          { x: 0.81, y: 0.75 },
+        ],
+      },
+    ],
+  }))
+  const edgeAdmission = detailFrameJob().admission!
+  const times: number[] = []
+  try {
+    const { device } = await owner.mergeDevice()
+    let reference: (string | undefined)[] | undefined
+    for (const concurrency of [1, 2, 4] as const) {
+      const cache = new Map()
+      for (const reuse of [false, true]) {
+        const start = performance.now()
+        const { adjustments } = await prepareNativeMaskEdges(
+          device,
+          { ...neutralAdjustments, localMasks },
+          width,
+          height,
+          edgeAdmission.policy.vram.effectiveBytes,
+          { edgeAdmission, concurrency, cache },
+        )
+        times.push(performance.now() - start)
+        const hashes = adjustments.localMasks!.map((m) => m.preparedCoverage?.hash)
+        expect(new Set(hashes).size).toBe(5)
+        expect(cache.size).toBe(5)
+        if (reuse)
+          expect(adjustments.localMasks![0].preparedCoverage).toBe(cache.values().next().value)
+        reference ??= hashes
+        expect(hashes).toEqual(reference)
+      }
+    }
+    test
+      .info()
+      .annotations.push({ type: 'edge-fresh-reuse-ms', description: JSON.stringify(times) })
+    expect(owner.failure).toBeUndefined()
+  } finally {
+    owner.close()
+  }
+})
 
 function compare(actual: Uint8Array, expected: Uint8Array) {
   expect(actual.byteLength).toBe(expected.byteLength)

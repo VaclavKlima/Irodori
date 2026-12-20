@@ -26,6 +26,8 @@ import { prepareMaskEdgeCoverage } from './gpu'
 export interface NativeMaskEdgeOptions {
   readonly signal?: AbortSignal
   readonly edgeAdmission?: CropAdmission
+  readonly cache?: Map<string, PreparedMaskCoverage>
+  readonly concurrency?: 1 | 2 | 4
 }
 
 /** Enabled local adjustments share prepared coverage in the native photograph point pass. */
@@ -60,7 +62,7 @@ async function encodedCoverage(
   signal: AbortSignal,
 ) {
   for (const node of maskCoverageNodes(mask)) if (node.base) verifiedMaskBaseBytes(node.base)
-  const pixels = await prepareMaskEdgeCoverage(device, mask, width, height, signal)
+  const pixels = await prepareMaskEdgeCoverage(device, mask, width, height, signal, true)
   signal.throwIfAborted()
   if (pixels.byteLength !== width * height)
     throw new Error('Native mask edge coverage is incomplete.')
@@ -92,7 +94,7 @@ async function encodedCoverage(
   return coverage
 }
 
-/** Prepare sequentially on the same selected Dawn device, before point-render buffers exist. */
+/** Only independent leaves overlap. Compound parents consume already published children. */
 export async function prepareNativeMaskEdges(
   device: GPUDevice,
   adjustments: AdjustmentParameters,
@@ -124,22 +126,66 @@ export async function prepareNativeMaskEdges(
     )
   const prepared = new Map<string, PreparedMaskCoverage>()
   let encodedBytes = 0
-  for (const mask of active) {
+  const maxJobs = options.concurrency ?? 2
+  const fits = (n: number) =>
+    options.edgeAdmission &&
+    own.ownGpu * n <= vramLimitBytes &&
+    own.ownRam * n <= EXPORT_ENCODER_LIMIT_BYTES &&
+    own.ownRam * n + options.edgeAdmission.reservation.ramBytes <=
+      options.edgeAdmission.policy.ram.effectiveBytes &&
+    own.ownGpu * n + options.edgeAdmission.reservation.vramBytes <=
+      options.edgeAdmission.policy.vram.effectiveBytes
+  const batchSize = maxJobs >= 4 && fits(4) ? 4 : maxJobs >= 2 && fits(2) ? 2 : 1
+  const prepare = async (mask: ResolvedMask) => {
     signal.throwIfAborted()
+    if (mask.preparedCoverage) return mask.preparedCoverage
+    const key =
+      options.cache &&
+      createHash('sha256')
+        .update(JSON.stringify([width, height, maskEdgePixelIdentity(mask)]))
+        .digest('hex')
+    const cached = key && options.cache?.get(key)
+    if (cached) return cached
     const input = mapMaskCoverage(mask, (node) =>
       node.id !== mask.id && prepared.has(node.id)
         ? { ...node, preparedCoverage: prepared.get(node.id)! }
         : node,
     )
-    const coverage =
-      mask.preparedCoverage ?? (await encodedCoverage(device, input, width, height, signal))
-    validateCoverage(coverage, width, height)
-    encodedBytes += Buffer.byteLength(coverage.pngBase64, 'base64')
-    if (encodedBytes > maskCapabilities.maxLiveBaseEncodedBytes)
-      throw new ExportResourceError(
-        'Prepared mask edges exceed the 32 MiB live transfer limit. Reset Mask edges on an unused mask before retrying GPU.',
-      )
-    prepared.set(mask.id, coverage)
+    return encodedCoverage(device, input, width, height, signal)
+  }
+  for (let offset = 0; offset < active.length;) {
+    const batch = [active[offset++]]
+    if (!batch[0].operands?.length)
+      while (batch.length < batchSize && offset < active.length && !active[offset].operands?.length)
+        batch.push(active[offset++])
+    // Error scopes are a device stack, not task-local. Drain every sibling before
+    // popping the shared scope, including on cancellation or a failed encode.
+    device.pushErrorScope('validation')
+    const results = await Promise.allSettled(batch.map(prepare))
+    const error = await device.popErrorScope()
+    if (error) throw new Error(error.message)
+    for (const [index, result] of results.entries()) {
+      if (result.status === 'rejected') throw result.reason
+      const coverage = result.value
+      validateCoverage(coverage, width, height)
+      encodedBytes += Buffer.byteLength(coverage.pngBase64, 'base64')
+      if (encodedBytes > maskCapabilities.maxLiveBaseEncodedBytes)
+        throw new ExportResourceError(
+          'Prepared mask edges exceed the 32 MiB live transfer limit. Reset Mask edges on an unused mask before retrying GPU.',
+        )
+      prepared.set(batch[index].id, coverage)
+      if (options.cache && !batch[index].preparedCoverage) {
+        const cache = options.cache
+        cache.set(coverage.key, coverage)
+        let bytes = 0
+        for (const item of cache.values()) bytes += Buffer.byteLength(item.pngBase64, 'base64')
+        for (const [key, item] of cache) {
+          if (bytes <= maskCapabilities.maxLiveBaseEncodedBytes) break
+          cache.delete(key)
+          bytes -= Buffer.byteLength(item.pngBase64, 'base64')
+        }
+      }
+    }
   }
   signal.throwIfAborted()
   return {
@@ -151,6 +197,6 @@ export async function prepareNativeMaskEdges(
         ),
       ),
     },
-    peakBytes: own.ownGpu,
+    peakBytes: own.ownGpu * Math.min(batchSize, active.length),
   }
 }

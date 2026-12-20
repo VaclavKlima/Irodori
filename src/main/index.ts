@@ -1665,6 +1665,28 @@ app
         (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
       )
     })
+    handleLibraryRequest(
+      'preview:idle-view',
+      (event, parent, id, revision, token, reservation, toggle) => {
+        trusted(event)
+        return library!.fullPreviews.prepareIdleView(
+          parent,
+          id,
+          revision,
+          token,
+          reservation,
+          toggle,
+        )
+      },
+    )
+    handleLibraryRequest('preview:edited-view', (event, ref) => {
+      trusted(event)
+      return library!.fullPreviews.getEditedView(ref)
+    })
+    handleLibraryRequest('preview:save-edited-view', (event, ref, pixels) => {
+      trusted(event)
+      return library!.fullPreviews.saveEditedView(ref, pixels)
+    })
     handleLibraryRequest('preview:cached', (event, id: string, token: string) => {
       trusted(event)
       return library!.fullPreviews.requestCached(id, token).then(

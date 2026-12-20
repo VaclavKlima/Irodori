@@ -366,6 +366,16 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
   getEditSaveStatus(): Promise<import('./status-bar').EditSaveStatus>
   dismissEditSaveFailure(attempt: number): Promise<void>
   listPhotos(offset?: number): Promise<PhotoPage>
+  getEditedView(ref: import('./edited-view').EditedViewRef): Promise<Uint8Array<ArrayBuffer> | null>
+  saveEditedView(ref: import('./edited-view').EditedViewRef, pixels: Uint8Array): Promise<void>
+  prepareIdleView(
+    parent: string,
+    photoId: string,
+    revision: number,
+    token: string,
+    reservation: import('./resource-policy').ManagedImageBytes,
+    toggle?: string,
+  ): Promise<HdrPreview | null>
   requestHdrPreview(
     photoId: string,
     requestId: string,

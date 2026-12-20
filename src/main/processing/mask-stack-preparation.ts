@@ -4,11 +4,14 @@ import { join, resolve } from 'node:path'
 import type { AdjustmentParameters, DisplayTransform } from '../../shared/adjustments'
 import type { DetailAdmission } from '../../shared/detail-resources'
 import { validateExportAdmission } from '../../shared/export-resources'
-import { hasMaskAdjustments } from '../../shared/masks'
-import { validateMaskCoverageSize } from '../../shared/masks-gpu'
+import { hasMaskAdjustments, type PreparedMaskCoverage } from '../../shared/masks'
+import { maskCoverageNodes, validateMaskCoverageSize } from '../../shared/masks-gpu'
 import { hasMaskedTexture, maskedTextureKey } from '../../shared/masked-texture'
-import { createTextureGpu } from '../gpu/masked-texture.mjs'
-import { createOrderedPointGpu, type TexturePointJob } from '../gpu/masked-texture-point.mjs'
+import {
+  createOrderedPointGpu,
+  type OrderedPrefix,
+  type TexturePointJob,
+} from '../gpu/masked-texture-point.mjs'
 import { validateWorkingAsset } from '../working-assets'
 import {
   PREPARED_MASK_STACK_CONSUMED,
@@ -35,14 +38,19 @@ export interface MaskStackPreparationResult {
   readonly skipped: boolean
   readonly adapter?: string
   readonly textureJobs: number
+  readonly reusedPrefix?: boolean
   readonly memory?: { readonly ramBytes: number; readonly gpuBytes: number }
 }
 const digest = (data: ArrayBufferView) =>
   createHash('sha256')
     .update(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
     .digest('hex')
-const words = (data: Float32Array<ArrayBuffer>) =>
-  new Uint32Array(data.buffer, data.byteOffset, data.length)
+/** Private to a single serialized preview worker. Never shared with export or another source. */
+export interface MaskPreviewScratch {
+  parent?: string
+  prefix?: { key: string; pixels: OrderedPrefix }
+  edges?: Map<string, PreparedMaskCoverage>
+}
 
 /** Complete native crop preparation. Every root sees its complete preceding spatial/point prefix.
  * No output is published until the immutable source and the final receipt validate.
@@ -51,6 +59,7 @@ export async function prepareMaskStack(
   outputDirectory: string,
   input: MaskStackPreparationJob,
   signal: AbortSignal,
+  scratch?: MaskPreviewScratch,
 ): Promise<MaskStackPreparationResult> {
   if (process.versions.electron)
     throw new Error('Texture preparation requires the isolated Node worker.')
@@ -90,6 +99,41 @@ export async function prepareMaskStack(
     backing.byteOffset,
     backing.byteLength / 4,
   )
+  // Spend spare RAM on at most one expensive prefix, not every combination of
+  // enabled masks. A new ordered input or working parent makes it ineligible.
+  let firstTexture = masks.length - 1
+  while (firstTexture >= 0 && !masks[firstTexture].texture) firstTexture--
+  const cacheable =
+    scratch &&
+    !masks.some((root) =>
+      maskCoverageNodes(root).some(
+        (node) => node.base || node.range || node.preparedCoverage || node.preparedRangeBase,
+      ),
+    )
+  const prefixBytes = count * 20
+  const edgeBytes = 128 * 1024 ** 2
+  const spare =
+    job.admission.policy.ram.effectiveBytes -
+    job.admission.reservation.ramBytes -
+    (asset.byteLength * 11 + count * 24 + metadataBytes + 1024 ** 2)
+  const keepEdges = cacheable && spare >= edgeBytes
+  const keepPrefix =
+    keepEdges &&
+    (firstTexture > 0 || !!scratch?.prefix) &&
+    prefixBytes <= 384 * 1024 ** 2 &&
+    spare >= edgeBytes + prefixBytes
+  const prefixKey = keepPrefix
+    ? preparedMaskStackContext({
+        ...job,
+        adjustments: { ...job.adjustments, localMasks: masks.slice(firstTexture) },
+      })
+    : undefined
+  if (scratch) {
+    if (!keepEdges || scratch.parent !== asset.sha256) scratch.edges = undefined
+    if (!prefixKey || scratch.prefix?.key !== prefixKey) scratch.prefix = undefined
+    scratch.parent = asset.sha256
+  }
+  const saved = scratch?.prefix?.pixels
   const reserve = (ramBytes: number): DetailAdmission => ({
     policy: job.admission.policy,
     reservation: {
@@ -98,7 +142,13 @@ export async function prepareMaskStack(
     },
   })
   // Source, rolling prefix/candidate and union are additional live owners during each bounded GPU pass.
-  const admission = reserve(asset.byteLength * 3 + count * 12 + metadataBytes)
+  const admission = reserve(
+    asset.byteLength * 3 +
+      count * 12 +
+      metadataBytes +
+      (keepEdges ? edgeBytes : 0) +
+      (keepPrefix ? prefixBytes : 0),
+  )
   const pointJob: TexturePointJob = {
     width: asset.width,
     height: asset.height,
@@ -109,6 +159,7 @@ export async function prepareMaskStack(
     transform: job.transform ?? asset.transform,
     whiteBalance: job.whiteBalance,
     admission,
+    edgeCache: keepEdges && scratch ? (scratch.edges ??= new Map()) : undefined,
   }
   const point = await createOrderedPointGpu()
   let candidateFile: Awaited<ReturnType<typeof open>> | undefined,
@@ -116,97 +167,28 @@ export async function prepareMaskStack(
     ownedCandidate = false,
     ownedUnion = false,
     complete = false
-  let textureJobs = 0,
-    peakRam = 0,
-    peakGpu = 0
-  const remember = (memory: { ramBytes: number; gpuBytes: number }) => {
-    peakRam = Math.max(peakRam, memory.ramBytes + admission.reservation.ramBytes)
-    peakGpu = Math.max(peakGpu, memory.gpuBytes + admission.reservation.vramBytes)
-  }
   try {
     candidateFile = await open(candidatePath, 'wx')
     ownedCandidate = true
     unionFile = await open(unionPath, 'wx')
     ownedUnion = true
-    const global = await point.global(pointJob, signal)
-    remember(global.memory)
-    let current = global.data
-    let union = new Float32Array(count)
-    const fullCoverage = new Float32Array(count).fill(1)
-    for (let index = masks.length - 1; index >= 0; index--) {
-      signal.throwIfAborted()
-      const amount = masks[index].texture ?? 0
-      const previous = current
-      const probe = await point.root(
-        { ...pointJob, previous, candidate: previous, maskIndex: index },
-        signal,
-      )
-      remember(probe.memory)
-      let result = probe
-      if (amount !== 0 && probe.coverage.some((value) => value > 0)) {
-        const texture = await createTextureGpu()
-        let candidate: Float32Array<ArrayBuffer>
-        try {
-          const preparation = await texture.prepare(
-            {
-              data: previous,
-              width: asset.width,
-              height: asset.height,
-              primaries: job.domain === 'raster' ? 'srgb' : 'rec2020',
-              admission,
-            },
-            signal,
-          )
-          peakRam = Math.max(
-            peakRam,
-            preparation.estimatedRamBytes + admission.reservation.ramBytes,
-          )
-          peakGpu = Math.max(
-            peakGpu,
-            preparation.estimatedGpuBytes + admission.reservation.vramBytes,
-          )
-          candidate = (await texture.apply({ amount, coverage: fullCoverage }, signal)).data
-          textureJobs++
-        } finally {
-          await texture.close()
-        }
-        result = await point.root({ ...pointJob, previous, candidate, maskIndex: index }, signal)
-        remember(result.memory)
-        const combined = await point.union(
-          { ...pointJob, coverages: [union, result.coverage] },
-          signal,
-        )
-        remember(combined.memory)
-        union = combined.coverage
-      }
-      current = result.data
+    const result = await point.compose(
+      pointJob,
+      signal,
+      prefixKey ? { index: firstTexture, saved } : undefined,
+    )
+    const { data: candidate, union, textureJobs } = result
+    const memory = {
+      ramBytes: result.memory.ramBytes + admission.reservation.ramBytes,
+      gpuBytes: result.memory.gpuBytes + admission.reservation.vramBytes,
     }
-    if (!textureJobs)
+    if (!candidate || !union)
       return {
         skipped: true,
         textureJobs: 0,
         adapter: point.adapter,
-        memory: { ramBytes: peakRam, gpuBytes: peakGpu },
+        memory,
       }
-    const legacy = await point.legacy(pointJob, signal)
-    remember(legacy.memory)
-    const selected = await point.select(
-      {
-        ...pointJob,
-        legacy: words(legacy.data),
-        candidate: words(current),
-        coverage: union,
-        alpha: data,
-        wordsPerPixel: 4,
-      },
-      signal,
-    )
-    remember(selected.memory)
-    const candidate = new Float32Array(
-      selected.data.buffer,
-      selected.data.byteOffset,
-      selected.data.length,
-    )
     signal.throwIfAborted()
     const candidateBytes = Buffer.from(
         candidate.buffer,
@@ -243,13 +225,16 @@ export async function prepareMaskStack(
     }
     const stack: PreparedMaskStack = { ...unkeyed, key: preparedMaskStackKey(unkeyed) }
     validatePreparedMaskStack(stack, job)
+    if (scratch && prefixKey && result.saved)
+      scratch.prefix = { key: prefixKey, pixels: result.saved }
     complete = true
     return {
       request: { stack, admission: job.admission },
       skipped: false,
       adapter: point.adapter,
       textureJobs,
-      memory: { ramBytes: peakRam, gpuBytes: peakGpu },
+      reusedPrefix: !!saved,
+      memory,
     }
   } finally {
     try {

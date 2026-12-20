@@ -175,6 +175,32 @@ test('production ordered Texture matches all unchanged independent prefixes and 
   expect(skippedCases).toBeGreaterThan(0)
 })
 
+test('preview reuses only an unchanged lower Texture prefix and matches a fresh stack exactly', async ({}, info) => {
+  const entry = reference.cases.find((c) => c.id === 'scene-signed-partial-alpha')!
+  const f = await fixture(info.outputPath('prefix'), entry)
+  const scratch = {}
+  async function run(name: string, job: MaskStackPreparationJob, reuse: boolean) {
+    const path = info.outputPath(name)
+    await mkdir(path)
+    return prepareMaskStack(path, job, new AbortController().signal, reuse ? scratch : undefined)
+  }
+  const start = await run('both', f.job, true)
+  expect(start.textureJobs).toBe(2)
+  const changed = structuredClone(f.job)
+  changed.adjustments.localMasks![0].enabled = false
+  const warm = await run('one', changed, true)
+  expect(warm.reusedPrefix).toBe(true)
+  expect(warm.textureJobs).toBe(0)
+  expect(warm.request!.stack.key).toBe((await run('fresh', changed, false)).request!.stack.key)
+  const restored = await run('again', f.job, true)
+  expect(restored.request!.stack.key).toBe(start.request!.stack.key)
+  expect(restored.textureJobs).toBe(1)
+  changed.adjustments.localMasks![1].texture = 35
+  const lower = await run('lower', changed, true)
+  expect(lower.reusedPrefix).toBe(false)
+  expect(lower.request!.stack.key).not.toBe(warm.request!.stack.key)
+})
+
 test('production Texture uses native generated, compound and whole-mask edge coverage without dropping Texture-only roots', async ({}, info) => {
   const entry = reference.cases.find((value) => value.id === 'raster-single-active')!,
     f = await fixture(info.outputPath('coverage'), entry),

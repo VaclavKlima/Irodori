@@ -39,6 +39,9 @@ import { useComparisonPreview } from '../hooks/useComparisonPreview'
 import type { CropController } from '../hooks/useCrop'
 import { useForegroundActivity } from '../hooks/useForegroundActivity'
 import { useFullPreview } from '../hooks/useFullPreview'
+import { useEditedView } from '../hooks/useEditedView'
+import { usePreviewLookahead } from '../hooks/usePreviewLookahead'
+import { editedRecipe, editedView } from '../preview/edited-view'
 import { useHdrAnalysis } from '../hooks/useHdrAnalysis'
 import { usePanDrag } from '../hooks/usePanDrag'
 import { usePreviewAnalysis, type ClippingMask } from '../hooks/usePreviewAnalysis'
@@ -131,6 +134,7 @@ interface Props {
   onEditingReady: (photoId: string | null) => void
   onPresentationFailure: () => void
   photo: Photo | null
+  adjacent?: Photo
   group?: { index: number; count: number }
   total: number
   position: number
@@ -240,6 +244,7 @@ function CurrentPhotoPreview({
   onViewChange,
   displayTarget,
   photo,
+  adjacent,
   adjustments: providedAdjustments,
   confirmedEdits = null,
   gestureCommit: localGestureCommit = null,
@@ -345,6 +350,7 @@ function CurrentPhotoPreview({
     targetGeneration?: string
   } | null>(null)
   const [geometryRevision, setGeometryRevision] = useState(0)
+  const invalidatedBy = useRef(0)
   const restoreCanvasFocus = useRef(false)
   const mounted = useRef(false)
   useLayoutEffect(() => {
@@ -364,7 +370,14 @@ function CurrentPhotoPreview({
       restoreCanvasFocus.current ||= document.activeElement === image.current
       const previous = image.current,
         surface = retainedSurface.current
-      if (mounted.current && surface && previous?.dataset.editing === 'ready') {
+      // Geometry/source changes cannot reuse the old recovery canvas. Avoid
+      // synchronously converting a full Retina frame that will be rejected below.
+      if (
+        mounted.current &&
+        surface &&
+        previous?.dataset.editing === 'ready' &&
+        Number(previous.dataset.frameGeometryRevision ?? 0) >= invalidatedBy.current
+      ) {
         const identity = {
           sourceSpace: previous.dataset.frameSourceSpace ?? 'confirmed',
           revision: Number(previous.dataset.frameGeometryRevision ?? -1),
@@ -594,12 +607,31 @@ function CurrentPhotoPreview({
     () => confirmedAdjustments(confirmedEdits, photo?.id, full.preview ?? undefined),
     [confirmedEdits, photo?.id, full.preview],
   )
+  const recipe = useMemo(
+    () =>
+      previewPolicy.presentationCache && !suspended && !cropping && !depthPhoto && !gesturing
+        ? editedRecipe(photo, confirmedEdits)
+        : undefined,
+    [
+      previewPolicy.presentationCache,
+      suspended,
+      cropping,
+      depthPhoto,
+      gesturing,
+      photo,
+      confirmedEdits,
+    ],
+  )
   const gestureConfirmation = useMemo(
     () =>
       confirmedEdits && confirmedParameters
-        ? { revision: confirmedEdits.revision, settings: confirmedParameters }
+        ? {
+            revision: confirmedEdits.revision,
+            settings: confirmedParameters,
+            recipe: full.preview?.settingsRevision === confirmedEdits.revision ? recipe : undefined,
+          }
         : null,
-    [confirmedEdits, confirmedParameters],
+    [confirmedEdits, confirmedParameters, recipe, full.preview?.settingsRevision],
   )
   const presentationState = previewPolicy.presentationCache ? gestureConfirmation : null
   const gestureCommit = useMemo(
@@ -619,6 +651,7 @@ function CurrentPhotoPreview({
   const [rasterFrame, setRasterFrame] = useState<{ key: string; url?: string } | null>(null)
   const [loadedPlaceholder, setLoadedPlaceholder] = useState('')
   const [hdrReady, setHdrReady] = useState(false)
+  const [presentedRevision, setPresentedRevision] = useState<number>()
   const [analysisPresentationSerial, setAnalysisPresentationSerial] = useState(0)
   const [rasterHistogramError, setRasterHistogramError] = useState<string | undefined>()
   const [rasterClippingFailure, setRasterClippingFailure] = useState<{
@@ -630,6 +663,8 @@ function CurrentPhotoPreview({
     const presentedOwner = presenter.current
     if (presentedOwner) publishMaskPresentation(presentedOwner)
     setHdrReady(true)
+    const revision = image.current?.dataset.presentedSettingsRevision
+    setPresentedRevision(revision === undefined ? undefined : Number(revision))
     const target = currentTarget.current,
       caps = target.capabilities
     if (
@@ -823,6 +858,85 @@ function CurrentPhotoPreview({
     retryOwner.current = hdrPresentationOwner
   }, [hdrPresentationOwner])
   const gpuError = hdrFailure?.owner === hdrPresentationOwner ? hdrFailure.reason : ''
+  const requestedView = useMemo(
+    () =>
+      recipe && mode === 'after' && !hdrRanges && (!initialView || initialView.fit || model.loaded)
+        ? editedView(
+            recipe,
+            model.viewport,
+            model.view,
+            displayTarget,
+            window.devicePixelRatio || 1,
+          )
+        : undefined,
+    [recipe, mode, hdrRanges, initialView, model.loaded, model.viewport, model.view, displayTarget],
+  )
+  const editedCanvas = useRef<HTMLCanvasElement>(null)
+  const eyeRequest = masks?.eyeRequest
+  const pendingView = useMemo(() => {
+    if (
+      !eyeRequest ||
+      !photo ||
+      suspended ||
+      cropping ||
+      depthPhoto ||
+      mode !== 'after' ||
+      hdrRanges ||
+      !previewPolicy.presentationCache ||
+      gpuError ||
+      full.error
+    )
+      return
+    const next = editedRecipe(photo, { ...eyeRequest, photoId: photo.id })
+    return (
+      next &&
+      editedView(next, model.viewport, model.view, displayTarget, window.devicePixelRatio || 1)
+    )
+  }, [
+    eyeRequest,
+    photo,
+    suspended,
+    cropping,
+    depthPhoto,
+    mode,
+    hdrRanges,
+    previewPolicy.presentationCache,
+    gpuError,
+    full.error,
+    model.viewport,
+    model.view,
+    displayTarget,
+  ])
+  const earlyRequest =
+    !gpuError &&
+    !full.error &&
+    !maskEdgeCoverage?.error &&
+    !firstSurfaceReady &&
+    !cachedDisplayReady &&
+    // Point-only masks may reuse a healthy working source. Its readiness does
+    // not mean the presenter has drawn this revision's new coverage yet.
+    !(
+      hdrReady &&
+      working?.hdr &&
+      sourceReady &&
+      (!confirmedEdits?.settings.maskStack.length || presentedRevision === confirmedEdits.revision)
+    )
+      ? requestedView
+      : undefined
+  const earlyVisible = useEditedView(
+    editedCanvas,
+    earlyRequest ?? pendingView,
+    displayTarget,
+    earlyRequest ? confirmedEdits?.revision : eyeRequest?.revision,
+    !!earlyRequest,
+  )
+  useEffect(() => {
+    if (!earlyVisible) return
+    const handle = requestAnimationFrame(() => {
+      firstUsefulMs.current ??= performance.now() - selectedAt.current
+    })
+    return () => cancelAnimationFrame(handle)
+  }, [earlyVisible])
   const retained =
     !!retainedFrame &&
     retainedFrame.hdrOwner === (hdrSurface ? hdrPresentationOwner : undefined) &&
@@ -1182,6 +1296,27 @@ function CurrentPhotoPreview({
     !full.error,
   )
   const canShowPhoto = !suspended && !full.error && !gpuError && comparisonReady
+  usePreviewLookahead({
+    parent:
+      ready &&
+      canShowPhoto &&
+      requestedView &&
+      working?.hdr &&
+      !masks?.drawing &&
+      !masks?.rangePicking &&
+      !masks?.rangeCreating &&
+      !objectSelection?.active
+        ? full.preview?.requestId
+        : undefined,
+    current: photo,
+    adjacent,
+    state: confirmedEdits,
+    toggle: masks?.available ? (masks.selectedId ?? undefined) : undefined,
+    policy: previewPolicy,
+    target: displayTarget,
+    viewport: model.viewport,
+    view: model.view,
+  })
   const canvasVisible =
     canShowPhoto && ((sourceReady && ready) || cachedDisplayReady || firstSurfaceReady)
   const bitmapHandoff =
@@ -1190,13 +1325,15 @@ function CurrentPhotoPreview({
     mode === 'after' &&
     rasterFrame?.key === `${hdrPresentationOwner}-raster-preview` &&
     rasterFrame.url === full.preview?.url
-  const retainedVisible = canShowPhoto && retained && !canvasVisible && !bitmapHandoff
+  const retainedVisible =
+    canShowPhoto && retained && !canvasVisible && !bitmapHandoff && !earlyVisible
   const depthGeometryReady =
     draft?.width === model.image.width && draft.height === model.image.height
   const depthAvailable = depthGeometryReady && !gpuError && !full.error
   const depthVisible = depthAvailable && !!displayedDepth && displayedDepth.view !== 'photo'
   const navigationReady = ready || depthVisible
-  const showingFrame = canvasVisible || bitmapHandoff || retainedVisible || depthVisible
+  const showingFrame =
+    canvasVisible || bitmapHandoff || retainedVisible || depthVisible || earlyVisible
   const placeholder = canShowPhoto && !showingFrame && mode === 'after' ? full.placeholder : null
   const hasVisiblePhoto =
     showingFrame ||
@@ -1288,6 +1425,7 @@ function CurrentPhotoPreview({
         const changed = event.lensChanged ?? event.geometryChanged ?? event.sourceChanged
         if (changed && changed.photoId === photo?.id) {
           stopDrag()
+          invalidatedBy.current = changed.revision
           setGeometryRevision(changed.revision)
         }
       }),
@@ -2337,6 +2475,18 @@ function CurrentPhotoPreview({
                 }}
               />
               <canvas
+                ref={editedCanvas}
+                className={styles.canvas}
+                aria-hidden="true"
+                data-testid="edited-view"
+                style={{
+                  width: model.viewport.width || undefined,
+                  height: model.viewport.height || undefined,
+                  visibility: earlyVisible ? 'visible' : 'hidden',
+                  pointerEvents: 'none',
+                }}
+              />
+              <canvas
                 ref={retainedSurface}
                 className={styles.canvas}
                 aria-hidden="true"
@@ -2357,6 +2507,7 @@ function CurrentPhotoPreview({
                   visibility:
                     !gpuError &&
                     (masks?.overlayVisible || objectSelection?.proposal) &&
+                    !earlyVisible &&
                     ready &&
                     maskPresentation?.maskGeometry
                       ? 'visible'

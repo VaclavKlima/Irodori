@@ -54,6 +54,54 @@ const ids = ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)]
 const original = (id: string) =>
   ids.includes(id) ? resolve('tests/fixtures/sony-zv1.ARW') : undefined
 
+test('finished views share the preview budget, reject corrupt bytes and leave on photo removal', async () => {
+  const root = test.info().outputPath('views')
+  const ref = (index: number) => ({ photoId: ids[0], key: ids[index], width: 8, height: 8 })
+  const create = () =>
+    new FullPreviews(
+      root,
+      original,
+      {
+        renderFull: (_, directory) => writeFrame(directory),
+        close: async () => {},
+      },
+      4096,
+    )
+  let previews = create()
+  await previews.open()
+  try {
+    const bytes = Buffer.alloc(512, 12)
+    await expect(previews.saveEditedView({ ...ref(0), key: '../unsafe' }, bytes)).rejects.toThrow()
+    await expect(previews.saveEditedView(ref(0), bytes.subarray(1))).rejects.toThrow()
+    await previews.saveEditedView(ref(0), bytes)
+    await previews.saveEditedView(ref(1), bytes)
+    expect(await previews.getEditedView(ref(0))).toEqual(bytes)
+    await previews.saveEditedView(ref(2), bytes)
+    expect(await previews.getEditedView(ref(1))).toBeNull()
+    expect(await previews.getEditedView({ ...ref(0), photoId: ids[1] })).toBeNull()
+    await previews.close()
+    previews = create()
+    await previews.open()
+    expect(await previews.getEditedView(ref(2))).toEqual(bytes)
+    const directory = join(root, 'edited-views')
+    const filename = (await readdir(directory)).find((name) =>
+      name.startsWith(`${ids[0]}-${ids[0]}-`),
+    )!
+    await writeFile(join(directory, filename), Buffer.alloc(512, 13))
+    expect(await previews.getEditedView(ref(0))).toBeNull()
+    const release = await previews.reserveRangeCoverageBytes(4096)
+    expect(await previews.getEditedView(ref(2))).toBeNull()
+    release()
+    await previews.saveEditedView(ref(2), bytes)
+    await previews.beginRemoval(ids[0])
+    await previews.saveEditedView(ref(1), bytes)
+    previews.endRemoval(ids[0], true)
+    expect(await readdir(directory)).toEqual([])
+  } finally {
+    await previews.close()
+  }
+})
+
 async function writeWorkingFrame(output: string): Promise<FullPreviewResult> {
   const data = new Float32Array(12 * 8 * 4).fill(0.25)
   for (let i = 3; i < data.length; i += 4) data[i] = 1
@@ -90,6 +138,63 @@ function cpuLeaseOptions(): ProcessingOptions {
     revision: 0,
   }
 }
+
+test('one adjacent lookahead yields to a real selection without replacing its editor lease', async () => {
+  const entered = cpuLeaseGate()
+  const root = test.info().outputPath('adjacent')
+  let count = 0
+  const cache = new FullPreviews(
+    root,
+    original,
+    {
+      async renderFull(_path, output, signal) {
+        if (++count === 2) {
+          entered.resolve()
+          await new Promise<void>((_, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('Cancelled idle preview')), {
+              once: true,
+            })
+          })
+        }
+        return writeWorkingFrame(output)
+      },
+      close: async () => {},
+    },
+    undefined,
+    async () => cpuLeaseOptions(),
+  )
+  const reservation = { ramBytes: 0, vramBytes: 0 }
+  await cache.open()
+  try {
+    const active = (await cache.requestHdr(ids[0], randomUUID()))!
+    const token = randomUUID()
+    const idle = cache.prepareIdleView(active.requestId, ids[1], 0, token, reservation)
+    const interrupted = expect(idle).rejects.toThrow(/cancel/i)
+    await entered.promise
+    expect(
+      await cache.prepareIdleView(active.requestId, ids[2], 0, randomUUID(), reservation),
+    ).toBeNull()
+    expect(cache.getDiagnostics().photoId).toBe(ids[0])
+    const current = (await cache.requestHdr(ids[2], randomUUID()))!
+    await interrupted
+    const next = (await cache.prepareIdleView(
+      current.requestId,
+      ids[1],
+      0,
+      randomUUID(),
+      reservation,
+    ))!
+    expect(next.photoId).toBe(ids[1])
+    expect(cache.getDiagnostics().photoId).toBe(ids[2])
+    await cache.release(next.requestId)
+    const switched = (await cache.requestHdr(ids[1], randomUUID()))!
+    expect(switched.linear.url).toBe(next.linear.url)
+    expect(count).toBe(4)
+  } finally {
+    await cache.close()
+  }
+})
+
 function cpuLeaseRequest(
   frame: HdrPreview,
   patch: Partial<PreparedHdrSourceRequest> = {},

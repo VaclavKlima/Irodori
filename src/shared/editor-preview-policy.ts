@@ -20,7 +20,9 @@ const linux: EditorPreviewPolicy = Object.freeze({
   interactiveFence: 'final',
 })
 
+const mac: EditorPreviewPolicy = Object.freeze({ ...reference, presentationCache: true })
+
 /** AppInfo.platform is authoritative; null never infers a platform from browser hints. */
 export function selectEditorPreviewPolicy(platform: string | null): Readonly<EditorPreviewPolicy> {
-  return platform === 'linux' ? linux : reference
+  return platform === 'linux' ? linux : platform === 'darwin' ? mac : reference
 }

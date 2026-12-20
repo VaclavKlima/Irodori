@@ -272,7 +272,7 @@ export interface HdrPreparationTimings {
 
 export interface FullPreviewResult {
   maskStackFiles?: import('./processing/mask-stack-presentation').PreparedMaskFiles
-  /** Completed SDR rendition only; these pixels must never reenter an unconsumed source cache. */
+  /** Completed rendition only; these pixels must never reenter an unconsumed source cache. */
   preparedMaskStack?: {
     key: string
     consumed: typeof import('./processing/prepared-mask-stack').PREPARED_MASK_STACK_CONSUMED

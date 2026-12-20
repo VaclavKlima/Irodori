@@ -16,6 +16,7 @@ import { NativeRawSourceClient } from './native-raw-source'
 import { decodeOutputProof } from './export/proof-decode'
 import {
   prepareMaskStack,
+  type MaskPreviewScratch,
   type MaskStackPreparationResult,
 } from './processing/mask-stack-preparation'
 
@@ -24,6 +25,7 @@ function send(message: PreviewWorkerResponse) {
 }
 
 const engine = new PreviewEngine()
+let maskScratch: MaskPreviewScratch | undefined
 const nativeRaw = new NativeRawSourceClient((message) => {
   if (!process.connected || !process.send) throw new Error('Preview parent disconnected.')
   process.send(message, (error) => {
@@ -56,6 +58,7 @@ process.on('SIGTERM', () => {
   void close()
 })
 process.on('message', async (data: PreviewWorkerRequest, handle) => {
+  if (data.type !== 'mask-stack-working') maskScratch = undefined
   if (
     data.type === 'raw-source-stream' ||
     data.type === 'raw-source-exit' ||
@@ -132,7 +135,12 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
       if (!data.frame?.maskStack) throw new Error('Missing Texture preparation request.')
       engine.releaseFrame()
       const controller = new AbortController(),
-        pending = prepareMaskStack(data.output, data.frame.maskStack, controller.signal),
+        pending = prepareMaskStack(
+          data.output,
+          data.frame.maskStack,
+          controller.signal,
+          (maskScratch ??= {}),
+        ),
         owned = { controller, pending }
       detailWork = owned
       try {

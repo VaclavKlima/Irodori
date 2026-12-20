@@ -55,7 +55,7 @@ import type { EditGestureCommit } from './edit-gesture'
 import { reservePresentationBitmaps } from './frame-cache'
 import type { PresentedPreviewGeometry, Size, View } from './geometry'
 import { checkedHdrComparison } from './hdr-comparison-source'
-import { hdrDevice } from './hdr-device'
+import { configureHdrCanvas, hdrDevice } from './hdr-device'
 import { HdrEditQueue, type HdrEditRequest } from './hdr-edit-queue'
 import {
   checkedFirstSurfaceOffer,
@@ -78,8 +78,10 @@ import {
 } from './hdr-memory'
 import { prepareHdrPipelines, presentationBlit, type HdrPipelines } from './hdr-pipelines'
 import { hdrPresentationIdentity, type HdrPresentationIdentity } from './hdr-presentation-cache'
+import { editedView, persistEditedView, type EditedRecipe } from './edited-view'
 import {
   captureHdrPreviewRetirement,
+  editedViewOwners,
   hdrFirstSurfaceExistingOwners,
   presentationCache,
   retiredPreviewOwners,
@@ -128,6 +130,7 @@ const sourceDevices = new WeakSet<GPUDevice>()
 export interface HdrPresentationState {
   revision: number
   settings: AdjustmentParameters
+  recipe?: EditedRecipe
 }
 
 export interface HdrFirstSurfaceLineage {
@@ -426,6 +429,7 @@ export class HdrPresenter {
   }
   private releaseActivity?: () => void
   private presentationState: HdrPresentationState | null = null
+  private cancelViewSave?: () => void
   private presentationHeadroom?: HdrPresentationHeadroom
   private resourcePolicyRequest?: Promise<ResourcePolicySnapshot>
   private resourcePolicy?: ResourcePolicySnapshot
@@ -507,6 +511,12 @@ export class HdrPresenter {
   }
   get whenDisposed(): Promise<void> {
     return this.retirement ?? Promise.resolve()
+  }
+  /** A read-only lookahead has exactly one view and no input or analysis queue. */
+  async finishLookahead() {
+    if (!this.comparisonReadOnly) throw new Error('Expected a read-only preview.')
+    await this.loadWork
+    await this.activeRender
   }
   reserveMask(
     frame: WorkingFrame,
@@ -864,6 +874,7 @@ export class HdrPresenter {
     if (!this.previewPolicy.presentationCache) return
     if (
       state?.revision === this.presentationState?.revision &&
+      state?.recipe?.key === this.presentationState?.recipe?.key &&
       (!state || sameAdjustments(this.presentationState?.settings, state.settings))
     )
       return
@@ -895,7 +906,7 @@ export class HdrPresenter {
         rendered.sourceIdentity !== (frame.identity ?? frame.hdr.sha256))
     )
       return null
-    return hdrPresentationIdentity({
+    const identity = hdrPresentationIdentity({
       confirmed: !this.gesturing && sameAdjustments(state.settings, snapshot.parameters),
       sourceIdentity: frame.identity ?? frame.hdr.sha256,
       sourceSha256: frame.hdr.sha256,
@@ -913,6 +924,32 @@ export class HdrPresenter {
       viewport: snapshot.viewport,
       view: snapshot.view,
       dpr: window.devicePixelRatio || 1,
+    })
+    if (!identity || !state.recipe || mode !== 'after' || (rendered?.ranges ?? this.hdrRanges))
+      return identity
+    return {
+      ...identity,
+      // Speculation and the actual editor can share a parent and revision,
+      // but never use a speculative entry for the ordinary native handoff.
+      key: this.comparisonReadOnly ? `lookahead:${state.recipe.key}:${identity.key}` : identity.key,
+      editedView: editedView(
+        state.recipe,
+        snapshot.viewport,
+        snapshot.view,
+        target,
+        window.devicePixelRatio || 1,
+      ),
+    }
+  }
+  private retainCompleted(completed: NonNullable<HdrPresenter['completedSurface']>) {
+    return presentationCache.retain(this.device!, completed.identity, {
+      surface: completed.surface,
+      width: completed.identity.width,
+      height: completed.identity.height,
+      completed: true,
+      quality: 'normal',
+      transient: false,
+      serial: completed.serial,
     })
   }
   /** A readiness update does not replace pixels; every actual canvas write retires this receipt. */
@@ -978,7 +1015,9 @@ export class HdrPresenter {
     restoredUpload?: HdrManagedBytes,
   ): HdrMemoryRequest {
     const readbackBytes = width && height ? Math.ceil((width * 8) / 256) * 256 * height : 0,
-      shared = this.sharedSourceReservation()
+      shared = this.sharedSourceReservation(),
+      other = this.sourceAndMaskReservation(shared),
+      views = editedViewOwners.snapshot()
     return {
       width: frame.width,
       height: frame.height,
@@ -998,8 +1037,14 @@ export class HdrPresenter {
         : { ramBytes: 0, vramBytes: 0 },
       restoredUpload,
       recovery: this.recovery.reservation(width, height),
-      otherReservations: this.sourceAndMaskReservation(shared),
-      sharedOtherReservations: shared,
+      otherReservations: {
+        ramBytes: other.ramBytes + views.ramBytes,
+        vramBytes: other.vramBytes + views.vramBytes,
+      },
+      sharedOtherReservations: {
+        ramBytes: shared.ramBytes + views.ramBytes,
+        vramBytes: shared.vramBytes + views.vramBytes,
+      },
     }
   }
   private sourceAndMaskReservation(shared?: HdrManagedBytes): HdrManagedBytes {
@@ -1117,6 +1162,16 @@ export class HdrPresenter {
   ): ReturnType<typeof hdrPresentationMemory> | Promise<ReturnType<typeof hdrPresentationMemory>> {
     const headroom = this.presentationHeadroom
     if (!headroom) throw new Error('HDR resource policy has not resolved.')
+    // A speculative second presenter must fit the remaining budget as-is.
+    // It may not evict the editor's hot source or drain its completed views.
+    if (this.comparisonReadOnly && this.previewPolicy.presentationCache)
+      return hdrPresentationMemory(
+        {
+          ...this.memoryRequest(frame, width, height, maximumLayers, restoredUpload),
+          retainedPresentationBytes: headroom.reservationBytes,
+        },
+        headroom.limits,
+      )
     if (this.maskReservation.active) {
       const request = this.memoryRequest(frame, width, height, maximumLayers, restoredUpload),
         mask = this.maskReservation.bytes,
@@ -1600,20 +1655,7 @@ export class HdrPresenter {
       const { width } = this.canvas
       this.canvas.width = width
     }
-    this.context!.configure({
-      device: this.device!,
-      format: 'rgba16float',
-      colorSpace: target.colorSpace,
-      alphaMode: 'opaque',
-      toneMapping: { mode: target.mode === 'hdr' ? 'extended' : 'standard' },
-    })
-    const config = this.context!.getConfiguration()
-    if (
-      config?.format !== 'rgba16float' ||
-      config.colorSpace !== target.colorSpace ||
-      config.toneMapping?.mode !== (target.mode === 'hdr' ? 'extended' : 'standard')
-    )
-      throw new Error('HDR canvas configuration unavailable.')
+    configureHdrCanvas(this.context!, this.device!, target)
   }
   private async releaseSource() {
     const texture = this.texture,
@@ -2457,7 +2499,11 @@ export class HdrPresenter {
     } catch (error) {
       this.queue.finish(request)
       if (this.interactivePrecision) this.invalidate()
-      if (!this.abort.signal.aborted && String(error).includes('resource budget')) {
+      if (
+        !this.comparisonReadOnly &&
+        !this.abort.signal.aborted &&
+        String(error).includes('resource budget')
+      ) {
         // A larger viewport may fail admission even after its source fitted at upload time.
         // Stop new work, release our pin after the final source read, then drain optional sources.
         this.ready = false
@@ -3340,12 +3386,35 @@ export class HdrPresenter {
       this.canvas.dataset.gestureHandoff = this.gestureHandoff.phase
     }
     if (!reuseCanvas) this.hideCachedPresentation()
-    const completedIdentity = this.presentationIdentity(request.value)
+    const completedIdentity = this.presentationIdentity(request.value, request.value)
     if (rendered.quality === 'normal' && completedIdentity) {
       this.completedSurface = {
         surface: this.surface!,
         identity: completedIdentity,
         serial: Number(this.canvas.dataset.presentationSerial),
+      }
+      // An eye edit invalidates the old source before disposal. Hand off a
+      // finished Fit surface at its fence, not during teardown. The next draw
+      // acquires a different writable destination; no second GPU copy is needed.
+      const view = completedIdentity.editedView
+      if (
+        view &&
+        (view.fit || this.frame?.hdr?.preparedMasks) &&
+        !presentationCache.hasEdited(view.key) &&
+        this.retainCompleted(this.completedSurface)
+      ) {
+        this.surface = undefined
+        this.surfaceSize = ''
+        this.blitGroup = undefined
+      }
+      this.cancelViewSave?.()
+      if (completedIdentity.editedView?.fit && raw && !this.comparisonReadOnly) {
+        const serial = this.completedSurface.serial
+        this.cancelViewSave = persistEditedView(
+          completedIdentity.editedView,
+          this.presentationHeadroom!.limits.ramBytes,
+          () => this.recovery.pixelsFor(serial),
+        )
       }
     }
     this.canvas.dataset.presentationCacheEligible = String(!!this.completedSurface)
@@ -3757,6 +3826,7 @@ export class HdrPresenter {
   }
   dispose() {
     if (this.abort.signal.aborted) return
+    this.cancelViewSave?.()
     const completed = this.completedSurface,
       currentIdentity = this.presentationIdentity(),
       confirmed =
@@ -3860,15 +3930,7 @@ export class HdrPresenter {
       !restoring &&
       completed.surface === this.surface &&
       identityMatches &&
-      presentationCache.retain(this.device, completed.identity, {
-        surface: completed.surface,
-        width: completed.identity.width,
-        height: completed.identity.height,
-        completed: true,
-        quality: 'normal',
-        transient: false,
-        serial: completed.serial,
-      })
+      this.retainCompleted(completed)
     ) {
       this.surface = undefined
       departureReason = 'retained'

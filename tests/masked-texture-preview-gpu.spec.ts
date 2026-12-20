@@ -316,7 +316,7 @@ test('Texture preview reclaims idle versions of the same photo after hiding a ma
       (total, entry) => total + entry.metadata.bytes,
       0,
     )
-    const requestedBytes = displayed.width * displayed.height * 24 + 128 * 1024
+    const requestedBytes = displayed.width * displayed.height * 20 + 128 * 1024
     releaseStorage = await f.previews.reserveRangeCoverageBytes(
       budget - retainedBytes - requestedBytes + idleCandidate.byteLength,
     )
@@ -348,6 +348,57 @@ test('Texture preview reclaims idle versions of the same photo after hiding a ma
     idleLease?.release()
     displayedLease?.release()
     releaseStorage?.()
+    await f.close()
+  }
+})
+
+test('HDR Texture persists only its verified planes, reuses both eye states and builds SDR on demand', async () => {
+  const f = await fixture(true)
+  try {
+    const request = async () => (await f.previews.requestHdr(f.id, randomUUID()))!
+    const on = await request()
+    const original = f.options.adjustments!.localMasks!
+    const entry = (await f.entries()).find((e) => e.metadata.maskStackFiles)!
+    expect((await readdir(entry.path)).sort()).toEqual([
+      'entry.json',
+      'mask-stack.f32',
+      'mask-union.f32',
+    ])
+    expect(entry.metadata.bytes).toBe(on.width * on.height * 20)
+    const warmToken = randomUUID()
+    const warm = (parent: string, token: string) =>
+      f.previews.prepareIdleView(
+        parent,
+        f.id,
+        f.options.revision,
+        token,
+        { ramBytes: 0, vramBytes: 0 },
+        f.second,
+      )
+    expect(await warm(randomUUID(), warmToken)).toBeNull()
+    const alternate = await warm(on.requestId, warmToken)
+    expect(alternate?.preparedMaskStack?.key).not.toBe(on.preparedMaskStack?.key)
+    expect(await warm(on.requestId, randomUUID())).toBeNull()
+    expect(f.options.adjustments!.localMasks).toEqual(original)
+    expect(f.previews.getDiagnostics().renderingIdentity).toBe(on.renderId)
+    await f.previews.release(warmToken)
+    f.changePoint({
+      localMasks: original.map((m) => (m.id === f.second ? { ...m, enabled: false } : m)),
+    })
+    const off = await request()
+    expect(off.preparedMaskStack?.key).not.toBe(on.preparedMaskStack?.key)
+    expect(off.preparedMaskStack?.key).toBe(alternate!.preparedMaskStack!.key)
+    f.changePoint({ localMasks: original })
+    await f.restart()
+    const again = await request()
+    expect(again.settingsRevision).toBe(f.options.revision)
+    expect(again.linear.hdr.preparedMasks).toEqual(on.linear.hdr.preparedMasks)
+    expect(f.counters).toMatchObject({ sources: 1, texture: 2, proofs: 0 })
+    await hdrFiles(f.previews, again.linear.hdr.preparedMasks!, again.width)
+    const proof = await f.previews.requestEditing(f.id, randomUUID())
+    expect(proof.format).toBe('rgba8-srgb')
+    expect(f.counters.proofs).toBe(1)
+  } finally {
     await f.close()
   }
 })

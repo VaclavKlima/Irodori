@@ -21,6 +21,9 @@ import {
 } from '../src/shared/aces-preview-wgsl'
 import { neutralAdjustments } from '../src/shared/adjustments'
 import { SDR_TARGET } from '../src/shared/hdr'
+import { editedRecipe, editedView, diskViewRef } from '../src/renderer/src/preview/edited-view'
+import { initialSettings, type EditState } from '../src/shared/edits'
+import type { Photo } from '../src/shared/contracts'
 import {
   hdrPresentationMemory,
   hdrRestoredUploadMemory,
@@ -92,6 +95,67 @@ function resources() {
   })
   return { frame, destroyed }
 }
+
+test('early Fit uses exact confirmed recipe and display, but not history sequence or session-local disk generation', async () => {
+  const { viewport, view, target, dpr } = input()
+  const photo: Photo = {
+    id: 'a'.repeat(64),
+    sourceSha256: 'c'.repeat(64),
+    filename: 'test.ARW',
+    width: 5496,
+    height: 3672,
+    format: 'ARW',
+    bytes: 1,
+    importedAt: '2026-12-01',
+    thumbnailUrl: '',
+    previewUrl: '',
+    previewSource: 'decoded',
+  }
+  const state: EditState = {
+    photoId: photo.id,
+    revision: 6,
+    settings: { ...initialSettings(), processing: 'hdr-v1' },
+    canUndo: true,
+    canRedo: false,
+  }
+  const recipe = editedRecipe(photo, state)!
+  const reenabled = { ...state, revision: 8 }
+  expect(editedRecipe(photo, reenabled)).toEqual(recipe)
+  expect(editedRecipe({ ...photo, sourceSha256: 'd'.repeat(64) }, state)).not.toEqual(recipe)
+  expect(editedRecipe({ ...photo, sourceStatus: 'changed' }, state)).toBeUndefined()
+  expect(
+    editedRecipe(photo, { ...state, settings: { ...state.settings, exposureEv: 0.1 } }),
+  ).not.toEqual(recipe)
+  const original = editedView(recipe, viewport, view, target, dpr)!
+  const restarted = editedView(
+    recipe,
+    viewport,
+    view,
+    { ...target, generation: target.generation + 1 },
+    dpr,
+  )!
+  expect(restarted.key).not.toBe(original.key)
+  expect(await diskViewRef(restarted)).toEqual(await diskViewRef(original))
+  for (const other of [
+    editedView(recipe, viewport, { ...view, fit: false }, target, dpr)!,
+    editedView(recipe, viewport, view, target, 1)!,
+    editedView(recipe, viewport, view, { ...target, mode: 'hdr' }, dpr)!,
+    editedView(recipe, viewport, view, { ...target, headroom: 2 }, dpr)!,
+  ])
+    expect((await diskViewRef(other)).key).not.toBe((await diskViewRef(original)).key)
+  const cache = new HdrPresentationCache<{ destroy: () => void }>()
+  const device = {},
+    { frame, destroyed } = resources()
+  expect(cache.retain(device, { ...identity(), editedView: original }, frame('a'))).toBe(true)
+  expect(cache.acquireEdited(device, restarted.key)).toBeNull()
+  expect(cache.acquireEdited({}, original.key)).toBeNull()
+  const lease = cache.acquireEdited(device, original.key)!
+  cache.forgetPhoto(photo.id)
+  expect(cache.acquireEdited(device, original.key)).toBeNull()
+  expect(destroyed).toEqual([])
+  lease.release()
+  expect(destroyed).toEqual(['a'])
+})
 
 test('exact presentation identity covers source, edits, output, framing and native Retina dimensions', () => {
   const original = input(),

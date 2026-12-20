@@ -202,6 +202,12 @@ export function useMasks(
     setArmedPart(null)
   }, [publish, publishRange])
   const state = edits.state
+  const [eyeRequest, setEyeRequest] = useState<{
+    scope: typeof scope
+    revision: number
+    settings: NonNullable<typeof state>['settings']
+    whiteBalanceProfile: NonNullable<typeof state>['whiteBalanceProfile']
+  }>()
   const activeRangePick =
     rangePick?.scope === scope && rangePick.revision === state?.revision ? rangePick : null
   useEffect(
@@ -333,11 +339,36 @@ export function useMasks(
     if (current.current.photoId !== photoId || !current.current.enabled) return
     if (busy.current) return
     busy.current = true
+    const change = operations[0]
+    // Let the renderer start its display-only lookup in parallel with admission
+    // and the durable commit. Only a matching confirmed response can reveal it.
+    if (
+      state &&
+      !state.hdrJpeg &&
+      state.settings.processing === 'hdr-v1' &&
+      operations.length === 1 &&
+      change.kind === 'update' &&
+      !change.componentId &&
+      change.enabled !== undefined &&
+      Object.keys(change).length === 3
+    ) {
+      const { id, enabled } = change
+      setEyeRequest({
+        scope,
+        revision: state.revision + 1,
+        whiteBalanceProfile: state.whiteBalanceProfile,
+        settings: {
+          ...state.settings,
+          maskStack: state.settings.maskStack.map((m) => (m.id === id ? { ...m, enabled } : m)),
+        },
+      })
+    }
     setPending(true)
     setError('')
     try {
       await current.current.edits.commitMasks(operations, expectedRevision)
     } catch (error) {
+      setEyeRequest(undefined)
       setError(String(error))
       throw error
     } finally {
@@ -997,6 +1028,13 @@ export function useMasks(
   return {
     photoId,
     scope,
+    eyeRequest:
+      eyeRequest?.scope === scope &&
+      state &&
+      (pending || !edits.confirmed) &&
+      (state.revision === eyeRequest.revision - 1 || state.revision === eyeRequest.revision)
+        ? eyeRequest
+        : undefined,
     masks: resolved,
     selectedId,
     selected: resolved.find((m) => m.id === selectedId) ?? null,
@@ -1006,6 +1044,18 @@ export function useMasks(
     edgeValues,
     colorValues,
     available: available && !activeRangeSession,
+    // The eye only mutates an existing descriptor. It needs a confirmed edit,
+    // not a ready brush surface, so it remains reversible during refinement.
+    canToggle:
+      enabled &&
+      edits.confirmed &&
+      !!state &&
+      !pending &&
+      !edits.saving &&
+      !activeRangeSession &&
+      !activeRangePick &&
+      !rangeSamplePending &&
+      !creatingGradient,
     rangeAvailable: available && !rangeSamplePending,
     supported,
     rangeValues,
