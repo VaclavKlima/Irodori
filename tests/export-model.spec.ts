@@ -40,7 +40,11 @@ test('quick JPEG presets keep automatic original-size output and safe metadata d
     outputSharpening: 'off',
   })
   expect(validateExportOptions(defaultExportOptions)).toEqual(defaultExportOptions)
+  expect(exportFilename('Example.jpg', defaultExportOptions.names, 0, 'heic')).toBe('Example.heic')
+  expect(validateExportOptions({ ...defaultExportOptions, format: 'heic' }).format).toBe('heic')
   for (const patch of [
+    { format: 'png' },
+    { format: ['heic'] },
     { quality: 0 },
     { quality: 101 },
     { quality: 90.5 },

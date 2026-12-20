@@ -224,7 +224,8 @@ export interface CaptureMetadataProcessor {
 }
 
 export type ThumbnailResult =
-  { state: 'ready'; source: Photo['previewSource'] } | { state: 'needs-fallback' }
+  | { state: 'ready'; source: Photo['previewSource']; heic?: ProcessingMetadata['heic'] }
+  | { state: 'needs-fallback' }
 
 export interface ThumbnailProcessor {
   thumbnail(

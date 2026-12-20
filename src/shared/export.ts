@@ -28,6 +28,8 @@ interface ResizeChoice {
 
 export interface ExportOptions {
   version: 1
+  /** Omitted by existing saved settings and quick presets. */
+  format?: 'jpeg' | 'heic'
   output: 'auto' | 'sdr' | 'hdr'
   quality: number
   size:
@@ -67,6 +69,8 @@ export interface ExportPreferences {
 }
 export interface ExportCapabilities {
   format: 'jpeg'
+  formats: readonly ['jpeg'] | readonly ['jpeg', 'heic']
+  heic: { codec: string; hdr: 'iso-21496-1'; available: boolean; reason?: string }
   hdr: 'iso-21496-1'
   codec: typeof EXPORT_CODEC_VERSION
   rendering: typeof EXPORT_RENDERING_VERSION
@@ -145,6 +149,7 @@ function namePart(value: unknown, empty: boolean): value is string {
 export function validateExportOptions(value: unknown): ExportOptions {
   keys(value, [
     'version',
+    'format',
     'output',
     'quality',
     'size',
@@ -155,6 +160,7 @@ export function validateExportOptions(value: unknown): ExportOptions {
   ])
   if (
     value.version !== 1 ||
+    ('format' in value && value.format !== 'jpeg' && value.format !== 'heic') ||
     !['auto', 'sdr', 'hdr'].includes(String(value.output)) ||
     !Number.isSafeInteger(value.quality) ||
     Number(value.quality) < 1 ||
@@ -230,7 +236,16 @@ export function exportGeometry(width: number, height: number, size: ExportOption
     throw new Error('Export exceeds the floating-point image limit. Choose smaller dimensions.')
   return geometry
 }
-export function exportFilename(filename: string, names: ExportOptions['names'], index: number) {
+export function exportFormatLabel(format: ExportOptions['format']) {
+  return format === 'heic' ? 'HEIC' : 'JPEG'
+}
+
+export function exportFilename(
+  filename: string,
+  names: ExportOptions['names'],
+  index: number,
+  format: ExportOptions['format'] = 'jpeg',
+) {
   const stem =
     names.mode === 'sequence'
       ? `${names.prefix}${String(index + 1).padStart(4, '0')}`
@@ -247,7 +262,7 @@ export function exportFilename(filename: string, names: ExportOptions['names'], 
   const codepoints = [...safe]
   while (encoder.encode(codepoints.join('')).length > 220) codepoints.pop()
   const stemName = codepoints.join('')
-  return `${/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stemName) ? '_' : ''}${stemName}.jpg`
+  return `${/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stemName) ? '_' : ''}${stemName}.${format === 'heic' ? 'heic' : 'jpg'}`
 }
 export function exportCounts(preparation: ExportPreparation, output: ExportOptions['output']) {
   return output === 'sdr'
@@ -258,7 +273,11 @@ export function exportCounts(preparation: ExportPreparation, output: ExportOptio
 }
 
 export type ExportWorkerPhase =
-  'rendition-rendered' | 'sdr-jpeg-obtained' | 'hdr-encoded' | 'output-validated-written'
+  | 'rendition-rendered'
+  | 'sdr-jpeg-obtained'
+  | 'hdr-encoded'
+  | 'heic-encoded'
+  | 'output-validated-written'
 
 /** Actual completed worker stages; epochs are stamped by the producer after work. */
 export interface ExportWorkerProgress {

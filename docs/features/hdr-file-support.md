@@ -2,7 +2,48 @@
 
 ## Status
 
-**Bounded ISO 21496-1 HDR JPEG import and JPEG export are implemented.** Other JPEG gain-map variants and HDR PNG/TIFF/HEIF/AVIF interpretations remain planned; the candidates below remain a research queue. [Shared requirements](README.md#shared-implementation-requirements) apply.
+**Bounded ISO 21496-1 JPEG and HEIC import/export and Apple HEIC gain-map import are implemented.** Other gain-map variants and standalone HDR PNG/TIFF/HEIF/AVIF interpretations remain planned. [Shared requirements](README.md#shared-implementation-requirements) apply.
+
+## HEIC gain maps
+
+The [HEIC adapter](../../native/heic/src/gain.rs) checks the selected primary,
+item references, dimensions, profile and map data rather than inferring HDR from
+a suffix or bit depth. Supported sources have an opaque SDR primary with sRGB
+transfer and sRGB or Display P3 primaries (NCLX or recognized matrix ICC).
+Apple's `urn:com:apple:photo:2020:aux:hdrgainmap` needs the version XMP and
+MakerNote tags 33 and 48. ISO `tmap` version 0 takes precedence and supports
+one or three channels with gains in the base color space, including reduced
+maps. The auxiliary may not exceed the primary; headroom must be over 1× and
+at most 10×. Files are limited to 128 MiB, working planes to 512 MiB.
+The [system adapter](../../assets/app/heic/README.md) reads oriented RGBA8
+samples for the primary and map; the source bit depth shown in the UI is
+not a claim of lossless high-bit-depth interchange.
+
+Supported maps reconstruct to display-linear Rec.2020 relative to SDR white
+independently of the monitor. They use the same authored-HDR pipeline as
+gain-map JPEG, not RAW processing. SDR mode uses the oriented, color-managed
+primary. Recognized invalid or unsupported maps with a usable primary have an
+explicit SDR reason. A later HDR decoding failure is an error, not a different
+rendition. Standalone PQ/HLG, other color profiles, depth and motion are not
+qualified HDR sources.
+
+Custom HEIC output uses 8-bit HEVC, full-range BT.601 YCbCr and sRGB
+primaries/transfer. The system encoder selects 4:2:0 or 4:4:4 (observed
+at quality 100 on macOS). HDR adds a full-size, three-channel ISO `tmap` over that
+same decoded primary, with per-channel ratios, a common log range, gamma 1
+and equal 1/64 offsets. Gain quality is at least 90. The linear Rec.2020 HDR
+rendition is converted to the primary gamut and clipped to 0–10 before gain
+calculation; this is not lossless wide-gamut interchange. Only allowlisted
+EXIF is serialized. The map and color information survive **Metadata → None**.
+
+On Apple Silicon macOS 27.2.1, ImageIO/Core Image and a separate libheif
+1.23.7 test build read each other's odd-sized ISO HEICs. Both reconstructed
+0.5× and 4× patches from a 4032 × 3024 grid encoded using ImageIO.
+The [charts](../../assets/tests/images/raster/heic/README.md)
+also cover Apple auxiliary metadata and an independently encoded ISO source.
+This does not certify camera models, all iOS versions, physical display
+luminance or packaged/Linux behavior. See [#246](https://github.com/VaclavKlima/Irodori/issues/246)
+and [#245](https://github.com/VaclavKlima/Irodori/issues/245).
 
 ## Enabled export variants
 
@@ -51,15 +92,15 @@ Research the specification's single/per-channel gains, offsets, gamma, headroom 
 
 The matrix below is a research queue. For each enabled row, record exact container/profile/transfer variants, codec version/license, architecture support, decoder/encoder availability, independent reader, metadata policy, and fixture evidence. Pin normative specifications and conformance vectors in the format decision record; extension or bit depth alone is insufficient evidence.
 
-| Candidate                          | Import research                                                    | Export research                                    | Compatibility/fallback gate                                                                |
-| ---------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| JPEG Ultra HDR gain map            | Primary/map discovery, reconstruction, ICC/XMP validation          | SDR base plus regenerated map/metadata             | Independent HDR reconstruction and ordinary SDR reader appearance; invalid-map fallback.   |
-| AVIF with PQ or HLG                | Supported bit depths, color metadata, transfer/reference handling  | HDR encoder and correct color/brightness signaling | Independent reader on each claimed platform; no assumed SDR compatibility.                 |
-| HEIF/HEIC HDR or gain-map variants | Codec/container and vendor-specific auxiliary-image semantics      | Encoder availability, licensing, exact variant     | Test each variant separately; unsupported codec/map is explicit.                           |
-| JPEG XL HDR                        | Float/high-depth interpretation and color metadata                 | HDR encoding and metadata round trip               | Reader availability and packaging verified per platform.                                   |
-| OpenEXR                            | Scene-linear channels, chromaticities, alpha and supported layouts | Float interchange and metadata preservation        | Limit supported channels/layouts explicitly; preview through controlled output transforms. |
-| Floating-point TIFF                | Sample format, profiles, range and brightness convention           | Explicit float interchange variant                 | Reject ambiguous interpretation; distinguish existing integer SDR TIFF support.            |
-| Radiance HDR/RGBE                  | Dynamic range, primaries/exposure conventions and metadata limits  | Optional interchange writer                        | Document precision/color/alpha limitations and verify independently.                       |
+| Candidate                    | Import research                                                    | Export research                                    | Compatibility/fallback gate                                                                |
+| ---------------------------- | ------------------------------------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| JPEG Ultra HDR gain map      | Primary/map discovery, reconstruction, ICC/XMP validation          | SDR base plus regenerated map/metadata             | Independent HDR reconstruction and ordinary SDR reader appearance; invalid-map fallback.   |
+| AVIF with PQ or HLG          | Supported bit depths, color metadata, transfer/reference handling  | HDR encoder and correct color/brightness signaling | Independent reader on each claimed platform; no assumed SDR compatibility.                 |
+| Other HEIF/HEIC HDR variants | Standalone HDR and additional auxiliary-image semantics            | Encoder availability, licensing, exact variant     | Beyond the [supported gain maps](#heic-gain-maps); qualify each variant separately.        |
+| JPEG XL HDR                  | Float/high-depth interpretation and color metadata                 | HDR encoding and metadata round trip               | Reader availability and packaging verified per platform.                                   |
+| OpenEXR                      | Scene-linear channels, chromaticities, alpha and supported layouts | Float interchange and metadata preservation        | Limit supported channels/layouts explicitly; preview through controlled output transforms. |
+| Floating-point TIFF          | Sample format, profiles, range and brightness convention           | Explicit float interchange variant                 | Reject ambiguous interpretation; distinguish existing integer SDR TIFF support.            |
+| Radiance HDR/RGBE            | Dynamic range, primaries/exposure conventions and metadata limits  | Optional interchange writer                        | Document precision/color/alpha limitations and verify independently.                       |
 
 Initial release research must choose at least one interoperable HDR import/export path plus the SDR path. Unsupported candidates remain marked Planned or rejected with reasons; full support does not mean every HDR format is implemented.
 

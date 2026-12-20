@@ -606,6 +606,7 @@ export interface ImportCandidate {
   alreadyImported?: boolean
   thumbnailUrl?: string
   thumbnailState: 'idle' | 'loading' | 'ready' | 'error'
+  heic?: import('./lens').HeicMetadata
   thumbnailMessage?: string
   message?: string
 }

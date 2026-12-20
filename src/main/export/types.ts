@@ -78,6 +78,7 @@ export interface ExportDiagnostics {
     render?: ReturnType<typeof import('../../shared/export-resources').exportRenderMemoryPlan>
     sdr?: ReturnType<typeof import('../../shared/export-resources').exportSdrEncodePlan>
     hdr?: ReturnType<typeof import('../../shared/export-resources').exportHdrEncodePlan>
+    heic?: ReturnType<typeof import('../../shared/export-resources').exportHeicEncodePlan>
   }
   detail?: ExportDetailDiagnostics
   crop?: ExportCropDiagnostics
@@ -113,7 +114,7 @@ export interface ExportDiagnostics {
     peakCachedRows?: number
   }
   renderer: 'gpu' | 'cpu'
-  encoder: 'native' | 'wasm' | 'sdr'
+  encoder: 'native' | 'wasm' | 'sdr' | 'heic-system'
   adapter?: string
   rendererFallback?: string
   gpuMemoryBytes?: number
@@ -137,6 +138,7 @@ export interface ExportRenderResult {
   diagnostics?: ExportDiagnostics
 }
 export interface ExportRenderJob {
+  codecAdmission?: import('../../shared/export-resources').ExportAdmission
   /** Produced from frozen settings by ExportProcess before the rendition worker starts. */
   workingGrid?: {
     diagnostics: NonNullable<ExportDiagnostics['workingGrid']>

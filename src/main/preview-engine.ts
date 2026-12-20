@@ -18,7 +18,8 @@ import { captureMetadata, type CaptureMetadata } from '../shared/capture-sequenc
 import type { PhotoMetadata } from '../shared/contracts'
 import { prepareHdrRenderingTableData } from '../shared/hdr-rendering-tables'
 import type { ProcessingMetadata, ProcessingOptions } from '../shared/lens'
-import { appliedCorrections, automaticLensSettings } from '../shared/lens'
+import { appliedCorrections, authoredGainMap, automaticLensSettings } from '../shared/lens'
+import { isHeicFilename } from '../shared/photo-formats'
 import { frameByteLength, PREPARED_PROOF_VERSION } from '../shared/preview-frame'
 import { imageStatistics } from '../shared/statistics'
 import { identityMaskGeometry } from '../shared/mask-geometry'
@@ -37,10 +38,13 @@ import type {
   ThumbnailResult,
 } from './preview-types'
 import { rawDecoder } from './processing/decoders'
+import { HEIC_RENDER_VERSION } from './processing/formats'
+import { renderHdrHeic } from './processing/authored-hdr'
 import { inspectHdrJpeg, renderHdrJpeg } from './processing/hdr-jpeg'
 import { renderHdr } from './processing/hdr-processing'
 import { LENS_RENDER_VERSION } from './processing/lens-correction'
 import { processingMetadata } from './processing/metadata'
+import { inspectHeic, rasterInput } from './processing/raster'
 import { resolveWhiteBalance } from './processing/white-balance'
 import { renderPreparedMaskPreview } from './processing/prepared-mask-preview'
 import { composeRetouch, validateRetouchOpacity, validateRetouchRaster } from './processing/retouch'
@@ -133,8 +137,9 @@ export class PreviewEngine {
         }
       } else {
         await this.tool.end()
+        metadata.heic = await inspectHeic(path)
         metadata.hdrJpeg = await inspectHdrJpeg(path)
-        metadata.hdrEligible = metadata.hdrJpeg?.state === 'supported'
+        metadata.hdrEligible = authoredGainMap(metadata)?.state === 'supported'
       }
       return metadata
     } finally {
@@ -154,7 +159,10 @@ export class PreviewEngine {
 
   async thumbnail(path: string, output: string, fallback = false): Promise<ThumbnailResult> {
     const decoder = rawDecoder(path)
-    let input = sharp(path)
+    // Never leave a previous RAW thumbnail's ExifTool child alive during synchronous WASM.
+    if (isHeicFilename(path)) await this.tool.end()
+    const raster = await rasterInput(path, 'thumbnail')
+    let input = raster.input
     let source: PreviewResult['source'] = 'image'
     const embedded = join(output, 'embedded.jpg')
     try {
@@ -214,7 +222,7 @@ export class PreviewEngine {
       }
       await writeFile(join(output, 'thumb.jpg'), thumbnail)
       // The lightweight worker deliberately keeps its ExifTool process warm.
-      return { state: 'ready', source }
+      return { state: 'ready', source, heic: raster.heic }
     } finally {
       await rm(embedded, { force: true })
     }
@@ -253,12 +261,18 @@ export class PreviewEngine {
     } else if (!rawDecoder(path) && !seed) {
       await this.tool.end()
       processing.hdrJpeg = await inspectHdrJpeg(path)
-      processing.hdrEligible = processing.hdrJpeg?.state === 'supported'
     }
     timings.sensorMetadata = performance.now() - sensorStarted
-    let input = sharp(path)
+    const raster = await rasterInput(path, 'browse')
+    let input = raster.input
     let source: PreviewResult['source'] = 'image'
-    let rawDimensions: { width: number; height: number } | undefined
+    let nativeDimensions: { width: number; height: number } | undefined
+    if (raster.heic) {
+      processing.heic = raster.heic
+      nativeDimensions = { width: raster.heic.width, height: raster.heic.height }
+    }
+    if (!rawDecoder(path) && !seed)
+      processing.hdrEligible = authoredGainMap(processing)?.state === 'supported'
     const embedded = join(output, 'embedded.jpg')
     try {
       if (rawDecoder(path)) {
@@ -291,7 +305,7 @@ export class PreviewEngine {
           const session = await rawDecoder(path)!.open(path)
           try {
             const { width, height, flip } = session.dimensions
-            rawDimensions = flip & 4 ? { width: height, height: width } : { width, height }
+            nativeDimensions = flip & 4 ? { width: height, height: width } : { width, height }
             const decoded = session.display(true)
             input = sharp(decoded.data, {
               raw: { width: decoded.width, height: decoded.height, channels: 3 },
@@ -305,10 +319,10 @@ export class PreviewEngine {
       timings.source = performance.now() - started - timings.metadata - timings.sensorMetadata
       const details = await input.metadata()
       const rotated = details.orientation !== undefined && details.orientation >= 5
-      const width = rawDimensions?.width ?? Number(tags.ImageWidth ?? details.width)
-      const height = rawDimensions?.height ?? Number(tags.ImageHeight ?? details.height)
+      const width = nativeDimensions?.width ?? Number(tags.ImageWidth ?? details.width)
+      const height = nativeDimensions?.height ?? Number(tags.ImageHeight ?? details.height)
       const metadata: PhotoMetadata = seed
-        ? { ...seed.metadata, ...rawDimensions }
+        ? { ...seed.metadata, ...nativeDimensions }
         : {
             width: source !== 'decoded' && rotated ? height : width,
             height: source !== 'decoded' && rotated ? width : height,
@@ -404,8 +418,10 @@ export class PreviewEngine {
     const repairs = options?.retouch
     if (options && repairs?.length && !options.workingAsset && !retouchSourceKind(path, options))
       throw new Error(retouchSourceRequirement)
-    if (options?.metadata.hdrJpeg?.state === 'supported' && options.workingOnly)
-      return renderHdrJpeg(path, output, options)
+    if (options?.workingOnly && authoredGainMap(options.metadata)?.state === 'supported')
+      return options.metadata.heic
+        ? renderHdrHeic(path, output, options)
+        : renderHdrJpeg(path, output, options)
     if (rawDecoder(path) || options?.metadata.mergeMaster) {
       options ??= {
         metadata: await this.inspect(path),
@@ -495,8 +511,6 @@ export class PreviewEngine {
       }
       workingSha256 = asset.sha256
     }
-    const input = sharp(path).autoOrient()
-    let frame: { data: Buffer; width: number; height: number } | undefined
     const backend = 'gpu' as const
     const renderRaster = async (source: WorkingFrame) => {
       source.maskGeometry ??= identityMaskGeometry(source.width, source.height)
@@ -524,15 +538,9 @@ export class PreviewEngine {
       return data
     }
     if (working) {
-      frame = {
-        data: await renderRaster(working),
-        width: working.width,
-        height: working.height,
-      }
       timings.reusedWorking = 1
-    }
-
-    if (!frame && !rawDecoder(path)) {
+    } else {
+      const input = (await rasterInput(path, 'full')).input.autoOrient()
       const dimensions = await input.metadata()
       if (repairs?.length) validateRetouchRaster(dimensions)
       if (frameByteLength(dimensions.width, dimensions.height) * 4 > 512 * 1024 ** 2)
@@ -561,32 +569,21 @@ export class PreviewEngine {
       }
       await composeDepth(working, options?.depthBlur, options?.depthAdmission)
       original = true
-      frame = {
-        data: await renderRaster(working),
-        width: info.width,
-        height: info.height,
-      }
     }
-    if (working && working.data.byteLength <= 384 * 1024 ** 2)
+    const frame = {
+      data: await renderRaster(working),
+      width: working.width,
+      height: working.height,
+    }
+    if (working.data.byteLength <= 384 * 1024 ** 2)
       this.working = { key: workingKey, frame: working, sha256: workingSha256, original }
-    if (!frame) {
-      const dimensions = await input.metadata()
-      frameByteLength(dimensions.width, dimensions.height)
-      const { data, info } = await input
-        .withIccProfile('srgb')
-        .toColourspace('srgb')
-        .ensureAlpha()
-        .raw()
-        .toBuffer({ resolveWithObject: true })
-      frame = { data, width: info.width, height: info.height }
-    }
     const byteLength = frameByteLength(frame.width, frame.height)
     if (frame.data.byteLength !== byteLength)
       throw new Error('The decoder returned an incomplete pixel buffer.')
     const cacheStarted = performance.now()
     onStage?.('cache')
     let linear: FullPreviewResult['linear']
-    if (options?.prepareLinear && working) {
+    if (options?.prepareLinear) {
       const bytes = Buffer.from(
         working.data.buffer,
         working.data.byteOffset,
@@ -615,7 +612,7 @@ export class PreviewEngine {
     timings.totalMs = performance.now() - started
     return {
       linear,
-      maskGeometry: working?.maskGeometry,
+      maskGeometry: working.maskGeometry,
       adjustments,
       width: frame.width,
       height: frame.height,
@@ -624,6 +621,7 @@ export class PreviewEngine {
       sha256,
       renderId:
         'raster-display-referred-v2' +
+        (options?.metadata.heic || isHeicFilename(path) ? `-${HEIC_RENDER_VERSION}` : '') +
         '-' +
         ADJUSTMENT_VERSION +
         '-' +

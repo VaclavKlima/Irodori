@@ -1,5 +1,6 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'electron-vite'
+import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { cp, mkdir } from 'node:fs/promises'
@@ -58,6 +59,7 @@ export default defineConfig(({ command }) => {
                   recursive: true,
                 },
               )
+              execFileSync(process.execPath, ['scripts/build-heic.mjs'], { stdio: 'inherit' })
             }
             await cp('assets/app/depth-blur', 'out/main/depth-model', { recursive: true })
             await cp('assets/app/object-selection', 'out/main/object-selection-model', {

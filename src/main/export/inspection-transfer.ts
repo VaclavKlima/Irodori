@@ -18,7 +18,7 @@ export interface InspectionTransfer {
   encoding: { format: 'jpeg' | 'png'; quality?: number }
 }
 
-/** Bundled Node only: extract from the decoded complete JPEG, then encode the transfer image. */
+/** Bundled Node only: extract from the complete decoded export, then encode the transfer image. */
 export async function encodeInspectionTransfer(
   primary: Buffer,
   source: { width: number; height: number },
@@ -45,7 +45,7 @@ export async function encodeInspectionTransfer(
     })
   let rgb: Buffer
   if (!resizing) {
-    // No color conversion or filtering at native size: PNG preserves decoded JPEG pixels.
+    // No color conversion or filtering at native size: PNG preserves decoded output pixels.
     rgb = await extract().removeAlpha().raw().toBuffer()
   } else {
     const linearPath = join(directory, 'inspection-transfer.f32')

@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.13 — Open and export HEIC photos
 
-- In builds set up for update checks, **Update** appears beside Settings when a compatible version is available. Review the changes, choose **Later** or skip a version. Open the version in the status bar for **What’s new**, even offline.
-- Checking does not download the app, restart the editor or send your photos. Turn off automatic checks at any time in **About Irodori**. [Installation remains manual](docs/install.md#before-upgrading).
+- Open and edit **HEIC and HEIF** photos, including supported Apple and ISO HDR gain maps. Choose **Export → Custom… → File format → HEIC** to save an SDR or HDR copy. Quick presets still write JPEGs.
+- HEIC uses your Mac’s built-in codecs. On Linux, opening HEIC requires system libheif and an HEVC decoder. Export and output preview also need an HEVC encoder.
+- **Display details** shows the gain map and headroom or explains why only SDR is available. **Preview output** shows the actual encoded result. HEIC export uses sRGB primaries, so very saturated wide-gamut colors can change. [Formats and limits](docs/features/hdr-file-support.md#heic-gain-maps).
+- Open the version in the status bar for **What’s new**, even offline. This build does not check for updates online. [Installation remains manual](docs/install.md#before-upgrading).
+- No catalog or folder format change since 0.3.9. Older versions do not open HEIC files.
 
 ## 0.3.11 — Work through a folder with Codex
 

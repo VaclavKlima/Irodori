@@ -32,7 +32,22 @@ export interface LensProfile {
   chromaticAberration?: { red: RadialTable; blue: RadialTable }
   unavailable: Partial<Record<CorrectionKind, string>>
 }
+export interface HeicMetadata {
+  width: number
+  height: number
+  bitDepth: number
+  gainMap?:
+    | { state: 'supported'; encoding: 'iso-21496-1-heic' | 'apple-heic'; headroom: number }
+    | { state: 'sdr-only'; reason: string }
+}
+
+/** JPEG's existing persisted descriptor and HEIC have the same rendition routing. */
+export function authoredGainMap(source?: Pick<ProcessingMetadata, 'heic' | 'hdrJpeg'>) {
+  return source?.heic?.gainMap ?? source?.hdrJpeg
+}
+
 export interface ProcessingMetadata {
+  heic?: HeicMetadata
   hdrJpeg?:
     | { version: 1; state: 'supported'; headroom: number }
     | { version: 1; state: 'sdr-only'; reason: string }

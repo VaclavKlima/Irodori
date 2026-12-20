@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from download_checks import audit_sky_edition, audit_tree, check_native_checksum, sha256
+from download_checks import audit_sky_edition, audit_tree, check_native_checksum, check_system_heic, sha256
 
 
 TOOLS = Path(__file__).resolve().parent
@@ -137,6 +137,7 @@ def package(dist, cache, destination):
     app = resources / "app"
     for helper in ["native-cpu-render", "ultrahdr/native"]:
         check_native_checksum(app / "out/main" / helper / "darwin-arm64")
+    check_system_heic(app)
     failures = audit_tree(bundle)
     failures += audit_sky_edition(app, resources / "READ-ME-FIRST.md", TOOLS / "MACOS-README.md", "noncommercial-sky")
     for excluded in ("tests", "assets/tests", "assets/readme", "out/main/native-raw", "node_modules/electron"):

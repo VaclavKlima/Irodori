@@ -1,4 +1,4 @@
-# Irodori 0.3.11 for Linux x86-64
+# Irodori 0.3.13 for Linux x86-64
 
 This is the unsigned portable photo editor for Bazzite. Extract the whole
 directory, keep it somewhere you own, then run `./irodori` from that directory.
@@ -10,6 +10,11 @@ format as 0.3.9. Upgrading from an earlier version migrates the catalog and
 writable folder settings, saving a backup of the folder database. Builds older
 than 0.3.9, including Mac 0.3.6, cannot read the upgraded edits. Keep a separate
 copy of shared folders or wait until all your devices are up to date.
+
+To open HEIC and HEIF photos, install your distribution’s libheif and HEVC
+decoder plugin. **Export → Custom… → File format → HEIC** and output preview
+also require an HEVC encoder plugin. Irodori does not install these codecs.
+Quick presets still write JPEGs.
 
 Choose a specific **Photo folder** before submitting a Console request to let
 Codex list, navigate and edit photos in that folder, including unselected ones.

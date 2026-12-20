@@ -3,6 +3,7 @@ import { acesPrecisionData } from './aces-precision-wgsl'
 import { CREATIVE_COLOR_PARAMETER_BYTES } from './creative-color-gpu'
 import { TONE_CURVE_PARAMETER_BYTES } from './tone-curves-gpu'
 import { frameByteLength, MAX_FRAME_BYTES } from './preview-frame'
+import { HEIC_INPUT_LIMIT } from './photo-formats'
 import {
   RESOURCE_POLICY_VERSION,
   validateManagedImageBytes,
@@ -76,8 +77,31 @@ export function exportInputMemoryPlan(
   width: number,
   height: number,
   admission: ExportAdmission,
+  heicBytes?: number,
 ): ExportAllocation {
-  return allocation(admission, pixels(width, height) * 16 + 16 * 1024)
+  const count = pixels(width, height)
+  // HEIC has compressed input and RGBA8 in both Node and the system codec helper.
+  const heic = heicBytes === undefined ? 0 : 2 * bytes(heicBytes) + count * 8
+  return allocation(admission, count * 16 + heic + 16 * 1024)
+}
+
+/** Retained GPU readback, helper input, primary decode, float gain ratios, HEVC tiles and output. */
+export function exportHeicEncodePlan(
+  width: number,
+  height: number,
+  hdr: boolean,
+  admission: ExportAdmission,
+) {
+  const count = pixels(width, height)
+  const outputLimitBytes = Math.min(HEIC_INPUT_LIMIT, count * 12 + 1024 ** 2)
+  const codecBytes = count * (hdr ? 48 : 16) + 64 * 1024 ** 2 + 2 * outputLimitBytes
+  const plan = allocation(admission, codecBytes + count * (hdr ? 11 : 3) + outputLimitBytes)
+  return {
+    ...plan,
+    codecBytes,
+    outputLimitBytes,
+    accepted: plan.accepted && codecBytes <= EXPORT_ENCODER_LIMIT_BYTES,
+  }
 }
 
 /** Decoder heap, decoded primary/HDR planes, strip conversion and compact overview. */
@@ -87,10 +111,14 @@ export function exportProofDecodePlan(
   hdr: boolean,
   jpegBytes: number,
   admission: ExportAdmission,
+  heic = false,
 ): ExportAllocation {
+  if (heic && jpegBytes > HEIC_INPUT_LIMIT)
+    throw new Error('Output preview HEIC exceeds the 128 MiB input limit.')
   if (jpegBytes > EXPORT_JPEG_INPUT_LIMIT_BYTES)
     throw new Error('Output preview JPEG exceeds the 256 MiB input limit.')
-  const own = pixels(width, height) * (hdr ? 80 : 12) + bytes(jpegBytes) * 3 + 64 * 1024 ** 2
+  const own =
+    pixels(width, height) * (hdr ? 80 : heic ? 24 : 12) + bytes(jpegBytes) * 3 + 64 * 1024 ** 2
   const plan = allocation(admission, own)
   return { ...plan, accepted: plan.accepted && own <= EXPORT_ENCODER_LIMIT_BYTES }
 }

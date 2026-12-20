@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 import sys
 
-from download_checks import audit_tree, audit_sky_edition, check_native_checksum
+from download_checks import audit_tree, audit_sky_edition, check_native_checksum, check_system_heic
 
 
 def audit(package, edition):
@@ -31,6 +31,7 @@ def audit(package, edition):
     for directory in ("tests", "assets/tests"):
         if (app / directory).exists():
             failures.append(f"Test data must not be in the application: {directory}")
+    check_system_heic(app)
     for helper in ("native-raw", "native-cpu-render", "ultrahdr/native"):
         directory = app / "out/main" / helper / "linux-x64"
         check_native_checksum(directory)

@@ -1,4 +1,9 @@
-import { EXPORT_CODEC_VERSION, EXPORT_RENDERING_VERSION } from '../../shared/export'
+import {
+  EXPORT_CODEC_VERSION,
+  EXPORT_RENDERING_VERSION,
+  type ExportOptions,
+} from '../../shared/export'
+import { HEIC_CODEC_VERSION } from '../../shared/photo-formats'
 import { DISPLAY_RENDERING_VERSION, HDR_CONTENT_VERSION } from '../../shared/display-rendering'
 import { ADJUSTMENT_VERSION } from '../../shared/adjustments'
 import { LENS_RENDER_VERSION } from '../processing/lens-correction'
@@ -8,6 +13,12 @@ import { exportResizePolicy } from './resize-policy'
 import { exportOutputSharpeningPolicy } from './output-sharpening-policy'
 import type { OutputProofPipeline } from '../../shared/export-proof'
 import { exportTexturePolicy } from './texture-policy'
+
+export function pipelineForFormat(pipeline: OutputProofPipeline, format: ExportOptions['format']) {
+  return format === 'heic'
+    ? { ...pipeline, codec: HEIC_CODEC_VERSION, sdrEncoder: `${HEIC_CODEC_VERSION}-srgb` }
+    : pipeline
+}
 
 export function exportPipeline(): OutputProofPipeline {
   return {

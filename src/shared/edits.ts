@@ -116,6 +116,7 @@ export interface EditPatch extends Partial<
 export interface EditState {
   maskContent?: MaskStrokeChunk[]
   maskBases?: import('./masks').MaskBaseContent[]
+  heic?: import('./lens').ProcessingMetadata['heic']
   hdrJpeg?: import('./lens').ProcessingMetadata['hdrJpeg']
   referenceWhiteBalance?: boolean
   hdrEligible?: boolean
