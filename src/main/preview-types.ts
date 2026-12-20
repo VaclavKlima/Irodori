@@ -117,6 +117,7 @@ export interface HdrFirstSurfaceArtifact {
 }
 export type HdrFirstSurfaceProgress =
   | { readonly status: 'ready'; readonly artifact: HdrFirstSurfaceArtifact }
+  | { readonly status: 'interactive-fit'; readonly sha256: string }
   | { readonly status: 'declined'; readonly reason: string }
 
 export type PreviewStage = 'unpack' | 'gpu' | 'cpu' | 'cache'
@@ -242,6 +243,11 @@ export interface ThumbnailProcessor {
  * map and orientation-copy children. Parent and child durations must not be added together.
  */
 export interface HdrPreparationTimings {
+  workerInteractiveFitMs?: number
+  workerFitSampleMs?: number
+  workerFitDetailMs?: number
+  workerFitMasksMs?: number
+  workerFitDisplayMs?: number
   workerNativeRawSourceMs?: number
   workerNativeRawValidateMs?: number
   workerNativeRawReceiveMs?: number

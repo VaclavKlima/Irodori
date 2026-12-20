@@ -383,7 +383,9 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
     mode?: 'sdr' | 'hdr',
     firstSurface?: import('./hdr-first-surface').HdrFirstSurfaceRequest,
     rendererReservation?: import('./resource-policy').ManagedImageBytes,
+    fit?: import('./edited-view').FitViewport,
   ): Promise<HdrPreview | null>
+  onInteractiveFit(listener: (offer: import('./edited-view').InteractiveFit) => void): () => void
   onHdrFirstSurface(
     listener: (offer: import('./hdr-first-surface').HdrFirstSurfaceOffer) => void,
   ): () => void

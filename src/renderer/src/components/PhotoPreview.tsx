@@ -42,6 +42,7 @@ import { useFullPreview } from '../hooks/useFullPreview'
 import { useEditedView } from '../hooks/useEditedView'
 import { usePreviewLookahead } from '../hooks/usePreviewLookahead'
 import { editedRecipe, editedView } from '../preview/edited-view'
+import { fitViewportBytes } from '../../../shared/edited-view'
 import { useHdrAnalysis } from '../hooks/useHdrAnalysis'
 import { usePanDrag } from '../hooks/usePanDrag'
 import { usePreviewAnalysis, type ClippingMask } from '../hooks/usePreviewAnalysis'
@@ -565,6 +566,20 @@ function CurrentPhotoPreview({
       : draft && displayedDepth?.draftId === draft.draftId && displayedDepth.view === 'photo'
         ? displayedDepth
         : undefined
+  const dpr = window.devicePixelRatio || 1
+  const fitViewport =
+    previewPolicy.presentationCache &&
+    !suspended &&
+    !gesturing &&
+    !cropping &&
+    !depthPhoto &&
+    (!initialView || initialView.fit || model.loaded) &&
+    model.view.fit &&
+    tools.mode === 'after' &&
+    !tools.hdrRanges &&
+    fitViewportBytes({ viewport: model.viewport, dpr }) > 0
+      ? { viewport: model.viewport, dpr, target: displayTarget }
+      : undefined
   const full = useFullPreview(
     photo?.id,
     !suspended,
@@ -576,6 +591,7 @@ function CurrentPhotoPreview({
     cropping ? crop?.context?.revision : undefined,
     photo?.sourceSha256,
     depthPhoto,
+    fitViewport,
   )
   const { parameters: adjustments, ready: textureParametersReady } = useMemo(
     () =>
@@ -923,13 +939,16 @@ function CurrentPhotoPreview({
     )
       ? requestedView
       : undefined
-  const earlyVisible = useEditedView(
+  const early = useEditedView(
     editedCanvas,
     earlyRequest ?? pendingView,
     displayTarget,
     earlyRequest ? confirmedEdits?.revision : eyeRequest?.revision,
     !!earlyRequest,
+    full.requestId,
+    photo?.sourceSha256 ?? photo?.id,
   )
+  const earlyVisible = early !== undefined
   useEffect(() => {
     if (!earlyVisible) return
     const handle = requestAnimationFrame(() => {
@@ -2295,15 +2314,17 @@ function CurrentPhotoPreview({
           data-pan-y={view.y}
           data-loading={Boolean(photo && !showingFrame && !full.error && !gpuError)}
           data-resolution={
-            cachedDisplayReady && !hdrReady
-              ? 'cached-exact'
-              : firstSurfaceReady && !hdrReady
-                ? 'first-surface'
-                : showingFrame
-                  ? 'full'
-                  : placeholder
-                    ? 'placeholder'
-                    : 'loading'
+            early === 'interactive-fit'
+              ? 'interactive-fit'
+              : cachedDisplayReady && !hdrReady
+                ? 'cached-exact'
+                : firstSurfaceReady && !hdrReady
+                  ? 'first-surface'
+                  : showingFrame
+                    ? 'full'
+                    : placeholder
+                      ? 'placeholder'
+                      : 'loading'
           }
           data-image-width={model.image.width}
           data-image-height={model.image.height}
@@ -2944,7 +2965,7 @@ function CurrentPhotoPreview({
                   <span>Preparing comparison…</span>
                   <button onClick={() => update({ mode: 'after' })}>Show After</button>
                 </>
-              ) : firstSurfaceReady && !hdrReady ? (
+              ) : early === 'interactive-fit' || (firstSurfaceReady && !hdrReady) ? (
                 <span>Loading full detail…</span>
               ) : sourceReady ? (
                 live.error ? (

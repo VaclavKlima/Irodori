@@ -16,7 +16,14 @@ import {
 } from 'node:fs/promises'
 import { join } from 'node:path'
 import { EditedViewCache } from './edited-view-cache'
-import { editedViewBytes, type EditedViewRef } from '../shared/edited-view'
+import {
+  editedViewBytes,
+  fitViewportBytes,
+  validateFitViewport,
+  type EditedViewRef,
+  type FitViewport,
+  type InteractiveFit,
+} from '../shared/edited-view'
 import { hdrCacheTileSize } from '../renderer/src/preview/hdr-render-cache'
 import {
   hdrCacheKernel,
@@ -221,6 +228,7 @@ interface CropRequestOptions {
   background: boolean
   opensDisplayBitmap: boolean
   firstSurface?: HdrFirstSurfaceRequest
+  fit?: FitViewport
   rendererReservation?: ManagedImageBytes
   started: number
 }
@@ -242,6 +250,7 @@ interface FirstSurfaceLease {
 interface FirstSurfaceConfiguration {
   policy: () => Promise<ResourcePolicySnapshot>
   publish: (offer: HdrFirstSurfaceOffer) => void
+  publishFit?: (offer: InteractiveFit) => void
 }
 
 /** One foreground consumer, with serialized disk changes and independent stream leases. */
@@ -1487,9 +1496,14 @@ export class FullPreviews {
     mode: 'sdr' | 'hdr' = 'hdr',
     firstSurface?: HdrFirstSurfaceRequest,
     rendererReservation?: ManagedImageBytes,
+    fit?: FitViewport,
   ): Promise<HdrPreview | null> {
     if (mode !== 'sdr' && mode !== 'hdr') throw new Error('Invalid preview mode.')
     if (firstSurface !== undefined) validateHdrFirstSurfaceRequest(firstSurface)
+    if (fit !== undefined) {
+      validateFitViewport(fit)
+      if (fit.target.mode !== mode) throw new Error('Interactive Fit target changed.')
+    }
     if (rendererReservation !== undefined) {
       validateManagedImageBytes(rendererReservation)
       if (
@@ -1508,7 +1522,7 @@ export class FullPreviews {
       false,
       true,
       mode === 'sdr',
-      firstSurface === undefined ? undefined : structuredClone(firstSurface),
+      structuredClone({ firstSurface, fit }),
       rendererReservation === undefined
         ? firstSurface === undefined
           ? undefined
@@ -1527,7 +1541,7 @@ export class FullPreviews {
     background = false,
     workingOnly = false,
     preferPrimary = false,
-    firstSurface?: HdrFirstSurfaceRequest,
+    display?: { firstSurface?: HdrFirstSurfaceRequest; fit?: FitViewport },
     rendererReservation?: ManagedImageBytes,
     sourceSpace = false,
     sourceLens?: LensSettings,
@@ -1565,6 +1579,7 @@ export class FullPreviews {
           job.abort.abort(new Error('Statistics interrupted by active preview.'))
       this.detach(false)
     }
+    const firstSurface = display?.firstSurface
     const started = performance.now()
     if (!background) this.diagnostics = { photoId: id, loadingStage: 'preparing', timings: {} }
     const request: Request = {
@@ -1670,6 +1685,7 @@ export class FullPreviews {
                   background,
                   opensDisplayBitmap: !background && !prepareLinear && !workingOnly,
                   firstSurface,
+                  fit: display?.fit,
                   rendererReservation,
                   started,
                 },
@@ -2267,6 +2283,29 @@ export class FullPreviews {
           }
           check()
         }
+        // Only a real foreground RAW miss may borrow the corrected texture. A
+        // cached parent, a comparison or idle speculation pays no extra pass.
+        const fit = flags.fit
+        const publish = this.firstConfiguration?.publishFit
+        if (
+          preparation &&
+          fit &&
+          publish &&
+          flags.workingOnly &&
+          !flags.regenerate &&
+          !flags.background &&
+          !gridControls &&
+          !options.retouch?.length &&
+          !options.depthBlur &&
+          (detail.active || textureActive) &&
+          !parameters.localMasks?.some((mask) => maskCoverageNodes(mask).some((node) => node.range))
+        )
+          baseOptions.interactiveFit = {
+            ...fit,
+            crop: settings,
+            noiseReduction: detail.noiseReduction,
+            detailSharpening: detail.detailSharpening,
+          }
         base = await this.createPreparedEntry(
           request,
           upstreamKey,
@@ -2277,7 +2316,10 @@ export class FullPreviews {
               directory,
               signal,
               baseOptions,
-              undefined,
+              baseOptions.interactiveFit && fit && publish
+                ? (progress) =>
+                    this.acceptInteractiveFit(request, directory, options, fit, progress, publish)
+                : undefined,
               preparation,
             ),
         )
@@ -3472,6 +3514,53 @@ export class FullPreviews {
       position += bytesRead
     }
     if (digest.digest('hex') !== artifact.sha256) throw new Error('Damaged first HDR surface file.')
+  }
+  /** One-shot display transfer, never an entry, source URL or persisted first surface. */
+  private async acceptInteractiveFit(
+    request: Request,
+    directory: string,
+    options: ProcessingOptions,
+    fit: FitViewport,
+    progress: HdrFirstSurfaceProgress,
+    publish: (offer: InteractiveFit) => void,
+  ) {
+    if (progress.status !== 'interactive-fit') return
+    const path = join(directory, 'interactive-fit.rgba16')
+    const { id, token, abort } = request
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    try {
+      const info = await file.stat()
+      if (!info.isFile() || info.size !== fitViewportBytes(fit)) return
+      const pixels = await file.readFile({ signal: abort.signal })
+      if (
+        pixels.byteLength !== info.size ||
+        createHash('sha256').update(pixels).digest('hex') !== progress.sha256
+      )
+        return
+      const current = await this.options?.(id, abort.signal)
+      if (
+        abort.signal.aborted ||
+        this.active !== request ||
+        this.closed ||
+        !current ||
+        current.revision !== options.revision ||
+        current.sourceSha256 !== options.sourceSha256 ||
+        !this.original(id) ||
+        this.blocked.has(id)
+      )
+        return
+      publish({
+        ...fit,
+        photoId: id,
+        sourceSha256: options.sourceSha256 ?? id,
+        requestId: token,
+        revision: options.revision,
+        pixels,
+      })
+    } finally {
+      await file.close()
+      await rm(path, { force: true })
+    }
   }
   private async acceptFirstProgress(
     request: Request,

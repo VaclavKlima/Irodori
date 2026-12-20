@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FullPreview, DisplayPreview } from '../../../shared/contracts'
 import type { DepthDraft } from '../../../shared/depth-blur'
+import type { FitViewport } from '../../../shared/edited-view'
 import type { DisplayTarget } from '../../../shared/hdr'
 import { cachedFrame, loadFrame, type FrameLease } from '../preview/frame-cache'
 import { useForegroundActivity } from './useForegroundActivity'
@@ -42,6 +43,7 @@ export function useFullPreview(
   cropRevision?: number,
   originalSha256 = photoId,
   depthDraft?: DepthDraft,
+  fit?: FitViewport,
 ) {
   const depthKey = depthDraft && `${depthDraft.draftId}/${depthDraft.generation}`
   const latestDepth = useRef(depthDraft)
@@ -51,6 +53,8 @@ export function useFullPreview(
   const displayedLease = useRef<FrameLease | null>(null)
   const latestFirstSurface = useRef(firstSurface)
   latestFirstSurface.current = firstSurface
+  const latestFit = useRef(fit)
+  latestFit.current = fit
   const activeRequest = useRef<{
     photoId: string
     requestId: string
@@ -190,6 +194,7 @@ export function useFullPreview(
         // replies can commit. A held edit reply never blocks ordinary source work.
         // Freeze once: a later confirmation cannot upgrade or restart this job.
         const snapshot = latestFirstSurface.current,
+          fitView = latestFit.current,
           completedSource = hdrHasCompletedPhoto(photoId),
           rendererReservation = hdrFirstSurfaceExistingOwners(
             admission.ordinaryRaster ? undefined : photoId,
@@ -229,6 +234,12 @@ export function useFullPreview(
                 mode,
                 surfaceRequest,
                 rendererReservation,
+                !completedSource &&
+                  !admission.ordinaryRaster &&
+                  fitView?.target.generation === admission.target?.generation &&
+                  fitView?.target.mode === mode
+                  ? fitView
+                  : undefined,
               )
         if (cancelled) return
         if (!depth && cropRevision === undefined && !preview && !regenerate)

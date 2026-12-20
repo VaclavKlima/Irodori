@@ -6,6 +6,14 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import sharp from 'sharp'
 import { RawGpuRenderer } from '../src/main/gpu/raw-renderer'
+import { fitMaskGeometry, renderInteractiveFit } from '../src/main/gpu/interactive-fit'
+import { cropGeometry, identityCrop } from '../src/shared/crop'
+import { SDR_TARGET } from '../src/shared/hdr'
+import { identityMaskGeometry, maskCanonicalPoint } from '../src/shared/mask-geometry'
+import { automaticLensSettings, type ProcessingOptions } from '../src/shared/lens'
+import { neutralDetailSharpening, neutralNoiseReduction } from '../src/shared/spatial-detail'
+import { unavailableProfile } from '../src/main/processing/metadata'
+import { fromHalf } from './export-reference'
 import { prepareMaskEdgeCoverage } from '../src/main/mask-edges/gpu'
 import { prepareNativeMaskEdges } from '../src/main/mask-edges/native'
 import { neutralAdjustments } from '../src/shared/adjustments'
@@ -27,6 +35,150 @@ const mask = (): ResolvedMask => ({
   strokes: [],
 })
 const signal = () => new AbortController().signal
+
+test('Fit masks follow the corrected crop through decoder flips, turns and straightening', () => {
+  for (let flip = 0; flip < 8; flip++) {
+    const native = {
+      ...identityMaskGeometry(5504, 3672),
+      flip,
+      canonicalWidth: flip & 4 ? 3672 : 5504,
+      canonicalHeight: flip & 4 ? 5504 : 3672,
+      correction: {
+        width: 5436,
+        height: 3632,
+        left: 34,
+        top: 20,
+        distortion: Array.from({ length: 4096 }, (_, i) => 1 + 0.03 * (i / 4095) ** 2),
+      },
+    }
+    const size = flip & 4 ? { width: 3632, height: 5436 } : { width: 5436, height: 3632 }
+    const crop = cropGeometry(size, {
+      ...identityCrop,
+      width: 0.71,
+      height: 0.67,
+      quarterTurns: 1,
+      angle: 7,
+    })
+    for (const level of [1, 2, 3, 4]) {
+      const reduced = fitMaskGeometry(native, crop, level)
+      for (const fraction of [0.03, 0.37, 0.82]) {
+        const x = reduced.crop!.width * fraction,
+          y = reduced.crop!.height * (1 - fraction)
+        const actual = maskCanonicalPoint({ x, y }, reduced)
+        const expected = maskCanonicalPoint(
+          { x: x * 2 ** level, y: y * 2 ** level },
+          { ...native, crop },
+        )
+        expect(Math.abs(actual.x - expected.x) * reduced.canonicalWidth).toBeLessThan(1)
+        expect(Math.abs(actual.y - expected.y) * reduced.canonicalHeight).toBeLessThan(1)
+      }
+    }
+  }
+})
+
+test('cold HDR Fit projects an oriented generated mask, signed Texture and feather without modifying the source', async () => {
+  const owner = new RawGpuRenderer()
+  const width = 256,
+    height = 192
+  const native = {
+    ...identityMaskGeometry(width, height),
+    flip: 5,
+    canonicalWidth: height,
+    canonicalHeight: width,
+  }
+  const base = generatedMask(height, width, (x) => (x < height / 2 ? 255 : 0))
+  const parent = new Float32Array(width * height * 4)
+  for (let i = 0; i < width * height; i++) {
+    const y = Math.floor(i / width)
+    const l = Math.floor(y / 4) % 2 ? 0.21 : 0.18
+    parent.set([l, l, l, 1], i * 4)
+  }
+  const { policy, reservation } = detailFrameJob().admission!
+  const preparation = {
+    policy,
+    rendererReservation: reservation,
+    originalSha256: 'a'.repeat(64),
+    parentWorkingKey: 'b'.repeat(64),
+  }
+  const fit = {
+    viewport: { width: 64, height: 48 },
+    dpr: 1,
+    target: { ...SDR_TARGET, mode: 'hdr' as const, peak: 4, headroom: 4 },
+    crop: { ...identityCrop, quarterTurns: 1 as const },
+    noiseReduction: neutralNoiseReduction,
+    detailSharpening: neutralDetailSharpening,
+  }
+  const options: ProcessingOptions = {
+    metadata: { version: 1, lensProfile: unavailableProfile },
+    settings: automaticLensSettings,
+    revision: 1,
+    workingOnly: true,
+    interactiveFit: fit,
+  }
+  const { device, adapter } = await owner.mergeDevice()
+  const texture = device.createTexture({
+    size: [width, height],
+    format: 'rgba32float',
+    usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+  })
+  const borrow = {
+    device,
+    adapter,
+    width,
+    height,
+    texture,
+    flip: native.flip,
+    baseEstimatedRamBytes: 0,
+    baseEstimatedGpuBytes: parent.byteLength,
+    adapterTextureArrayLayers: device.limits.maxTextureArrayLayers,
+    correctedFenceSinceRenderStartMs: 0,
+    correctedCheckedSinceRenderStartMs: 0,
+  }
+  try {
+    device.queue.writeTexture({ texture }, parent, { bytesPerRow: width * 16 }, [width, height])
+    const sample = async (amount: number) => {
+      const root = {
+        ...mask(),
+        base,
+        texture: amount,
+        edge: { featherPx: 12, shiftPx: 4 },
+        light: { ...neutralMaskLight, exposureEv: 0.8 },
+      }
+      const result = await renderInteractiveFit(
+        borrow,
+        { ...options, adjustments: { ...neutralAdjustments, localMasks: [root] } },
+        native,
+        preparation,
+        signal(),
+        {},
+      )
+      expect(result?.bytes.length).toBe(64 * 48 * 8)
+      expect(root.base).toBe(base)
+      expect(root.edge).toEqual({ featherPx: 12, shiftPx: 4 })
+      return (x: number, y: number) => fromHalf(result!.bytes.readUInt16LE((y * 64 + x) * 8))
+    }
+    const neutral = await sample(0),
+      smooth = await sample(-80),
+      strong = await sample(80)
+    expect(neutral(30, 8)).toBeGreaterThan(neutral(30, 40))
+    const contrast = (pixel: typeof neutral) => Math.abs(pixel(30, 8) - pixel(30, 9))
+    expect(contrast(strong)).toBeGreaterThan(contrast(neutral))
+    expect(contrast(smooth)).toBeLessThan(contrast(neutral))
+    expect(strong(30, 40)).toBe(neutral(30, 40))
+    expect(smooth(30, 40)).toBe(neutral(30, 40))
+    const exhausted = {
+      ...preparation,
+      rendererReservation: { ramBytes: policy.ram.effectiveBytes, vramBytes: 0 },
+    }
+    expect(
+      await renderInteractiveFit(borrow, options, native, exhausted, signal(), {}),
+    ).toBeUndefined()
+    expect(owner.failure).toBeUndefined()
+  } finally {
+    texture.destroy()
+    owner.close()
+  }
+})
 
 test('one, two and four independent edge submissions and cached coverage give the same pixels', async () => {
   const owner = new RawGpuRenderer()

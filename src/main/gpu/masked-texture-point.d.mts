@@ -24,8 +24,13 @@ export interface TexturePointResult {
   backend: 'gpu'
   cpuFeatureFallback: false
 }
-export function createOrderedPointGpu(): Promise<{
+export function createOrderedPointGpu(borrowed?: { device: GPUDevice; adapter: string }): Promise<{
   adapter: string
+  composeFit(
+    job: TexturePointJob,
+    level: number,
+    signal: AbortSignal,
+  ): Promise<Float32Array<ArrayBuffer>>
   compose(
     job: TexturePointJob,
     signal: AbortSignal,

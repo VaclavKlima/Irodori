@@ -531,6 +531,7 @@ const api: IrodoriApi = {
     mode = 'hdr',
     firstSurface,
     rendererReservation,
+    fit,
   ) => {
     const result = await ipcRenderer.invoke(
       'preview:hdr',
@@ -540,6 +541,7 @@ const api: IrodoriApi = {
       mode,
       firstSurface,
       rendererReservation,
+      fit,
     )
     if (result.error) throw new Error(result.error)
     return result.preview
@@ -565,6 +567,14 @@ const api: IrodoriApi = {
     return result.preview
   },
   releaseFullPreview: (token) => ipcRenderer.invoke('preview:release', token),
+  onInteractiveFit: (listener) => {
+    const receive = (
+      _event: Electron.IpcRendererEvent,
+      offer: import('../shared/edited-view').InteractiveFit,
+    ) => listener(offer)
+    ipcRenderer.on('preview:interactive-fit', receive)
+    return () => ipcRenderer.removeListener('preview:interactive-fit', receive)
+  },
   onHdrFirstSurface: (listener) => {
     const receive = (
       _event: Electron.IpcRendererEvent,

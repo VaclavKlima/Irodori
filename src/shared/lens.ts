@@ -74,6 +74,12 @@ export interface ProcessingOptions {
   crop?: import('./crop').CropSettings
   /** Main-owned admission and display snapshot; never a renderer-supplied path. */
   firstSurface?: import('./hdr-first-surface').HdrFirstSurfacePreparation
+  /** Only on the uncropped RAW job. These controls belong to its transient Fit pass. */
+  interactiveFit?: import('./edited-view').FitViewport & {
+    crop: import('./crop').CropSettings
+    noiseReduction: import('./spatial-detail').NoiseReductionSettings
+    detailSharpening: import('./spatial-detail').DetailSharpeningSettings
+  }
   processing?: ProcessingIdentity
   /** Main-process owned cache asset, never accepted from the renderer. */
   workingAsset?: {

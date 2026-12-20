@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo, useState, type RefObject } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import type { InteractiveFit } from '../../../shared/edited-view'
 import type { DisplayTarget } from '../../../shared/hdr'
 import { diskViewRef, type EditedView } from '../preview/edited-view'
 import { hdrDevice, configureHdrCanvas } from '../preview/hdr-device'
@@ -17,16 +18,59 @@ export function useEditedView(
   target: DisplayTarget,
   revision: number | undefined,
   confirmed: boolean,
+  requestId: string,
+  sourceSha256: string | undefined,
 ) {
   const key = view?.key
   const request = useMemo(() => ({ key, revision }), [key, revision])
-  const [shown, setShown] = useState<typeof request>()
+  const activeToken = useRef(requestId)
+  useLayoutEffect(() => {
+    activeToken.current = requestId
+  }, [requestId])
+  const [shown, setShown] = useState<{
+    request: typeof request
+    source: 'gpu' | 'disk' | 'interactive-fit'
+    token?: string
+  }>()
   useLayoutEffect(() => {
     const surface = canvas.current
     if (!surface || !view || revision === undefined) return
     let active = true
     let context: GPUCanvasContext | null = null
     let owner: ReturnType<typeof editedViewOwners.register> | undefined
+    let cancelWait: (() => void) | undefined
+    // Only subscribe on a miss. An approximate pass must not race or replace
+    // an exact frame, and waiting for it must not reserve a canvas.
+    const waitForFit = () =>
+      new Promise<InteractiveFit | undefined>((resolve) => {
+        const unsubscribe = window.irodori.onInteractiveFit((offer) => {
+          if (
+            !active ||
+            offer.requestId !== activeToken.current ||
+            offer.photoId !== view.photoId ||
+            offer.sourceSha256 !== sourceSha256 ||
+            offer.revision !== revision ||
+            offer.target.generation !== target.generation ||
+            offer.target.mode !== target.mode ||
+            offer.target.peak !== target.peak ||
+            offer.target.colorSpace !== target.colorSpace ||
+            offer.target.outputVersion !== target.outputVersion ||
+            offer.target.headroom !== target.headroom ||
+            offer.dpr !== view.dpr ||
+            offer.dpr !== (window.devicePixelRatio || 1) ||
+            offer.viewport.width !== view.viewport.width ||
+            offer.viewport.height !== view.viewport.height
+          )
+            return
+          unsubscribe()
+          cancelWait = undefined
+          resolve(offer)
+        })
+        cancelWait = () => {
+          unsubscribe()
+          resolve(undefined)
+        }
+      })
     const restore = async () => {
       const { width, height, key } = view
       const bytes = width * height * 8
@@ -42,20 +86,35 @@ export function useEditedView(
       if (!active) return
       const lease = presentationCache.acquireEdited(device, key)
       let upload: GPUTexture | undefined
+      let token: string | undefined
       try {
-        const used = liveRendererImageBytes()
         const reservation = { ramBytes: lease ? 0 : bytes * 4, vramBytes: bytes * (lease ? 2 : 3) }
-        if (
-          used.ramBytes + reservation.ramBytes > policy.ram.effectiveBytes ||
-          used.vramBytes + reservation.vramBytes > policy.vram.effectiveBytes
-        )
-          return
-        owner = editedViewOwners.register(() => reservation)
+        const reserve = () => {
+          const used = liveRendererImageBytes()
+          if (
+            used.ramBytes + reservation.ramBytes > policy.ram.effectiveBytes ||
+            used.vramBytes + reservation.vramBytes > policy.vram.effectiveBytes
+          )
+            return
+          return editedViewOwners.register(() => reservation)
+        }
+        owner = reserve()
+        if (!owner) return
         if (!lease) {
           if (!view.fit) return
           const ref = await diskViewRef(view)
           if (!active) return
-          const pixels = await window.irodori.getEditedView(ref)
+          let pixels = await window.irodori.getEditedView(ref)
+          if (active && !pixels) {
+            owner.release()
+            owner = undefined
+            const fit = await waitForFit()
+            if (!active || !fit || fit.requestId !== activeToken.current) return
+            owner = reserve()
+            if (!owner) return
+            pixels = fit.pixels
+            token = fit.requestId
+          }
           if (!active || !pixels || pixels.byteLength !== bytes) return
           upload = device.createTexture({
             size: [width, height],
@@ -68,7 +127,7 @@ export function useEditedView(
           ])
         }
         const blit = await presentationBlit(device)
-        if (!active) return
+        if (!active || (token && token !== activeToken.current)) return
         context = surface.getContext('webgpu')
         if (!context) return
         surface.width = width
@@ -90,17 +149,18 @@ export function useEditedView(
         pass.end()
         device.queue.submit([encoder.finish()])
         await device.queue.onSubmittedWorkDone()
-        if (!active) return
+        if (!active || (token && token !== activeToken.current)) return
         reservation.ramBytes = 0
         reservation.vramBytes = bytes * 2
+        const source = lease ? 'gpu' : token ? 'interactive-fit' : 'disk'
         Object.assign(surface.dataset, {
-          cache: lease ? 'gpu' : 'disk',
+          cache: source,
           photoId: view.photoId,
           revision: String(revision),
           targetGeneration: String(target.generation),
           fencedAt: String(performance.now()),
         })
-        setShown(request)
+        setShown({ request, source, token })
       } finally {
         upload?.destroy()
         lease?.release()
@@ -110,12 +170,18 @@ export function useEditedView(
     const work = restore().catch(() => undefined)
     return () => {
       active = false
+      cancelWait?.()
       context?.unconfigure()
       owner?.retire(work)
     }
     // The key includes physical geometry and every display property used by the
     // blit. A new native model object for the same Fit must not blank this view.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canvas, request])
-  return confirmed && !!key && shown === request
+  }, [canvas, request, sourceSha256])
+  return confirmed &&
+    key &&
+    shown?.request === request &&
+    (!shown.token || shown.token === requestId)
+    ? shown.source
+    : undefined
 }

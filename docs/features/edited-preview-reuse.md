@@ -60,7 +60,116 @@ current implementation restricts this reuse to brush and gradient trees;
 generated and sampled bases use full validation. Unrelated worker jobs,
 release and idle shutdown retire scratch. Export never uses preview scratch.
 
-## Diagnostic evidence
+## Cold Fit decision (#46)
+
+The warm cache does not address the first visit to an edited photo. On the
+M4 Pro, the installed 0.3.11 cache timestamps for a private 4843 × 3632 crop
+span 21.8 s: about 0.84 s for RAW, 2.72 s for Detail, 0.65 s for crop and
+17.56 s for the eight-mask rendition, including a 6.50 s SDR proof. At
+`8bf3e1a` the same five Texture adjustments took 7.59 s in an isolated
+worker starting with the cropped parent, including strip verification. The
+stack and both plane hashes matched. Neither clock measures first paint.
+
+Try one bounded change before tile invalidation or larger caches: borrow the
+corrected RAW on a cold spatial miss, render the edited Fit mip for display
+only, and continue the existing exact job. The smaller grid should remove
+most spatial work from the first paint, but decode, shader setup and mask
+preparation remain. Measure selection to visible Fit separately from native
+handoff on a tracked RAW. Aim for 500 ms; report misses. Do not trade a
+wrong revision, omitted masks or changed export pixels for that goal.
+
+### Interactive Fit, before native preparation
+
+The renderer can supply a Fit viewport and display target without waiting for
+the edit reply. Main supplies the source fingerprint and committed settings.
+Only a foreground, supported sensor RAW **source miss** with active Detail or
+masked Texture requests this pass. It runs before native readback, not in
+another decoder or a second full-resolution worker. It is not a fallback from
+a failed GPU job. A reusable parent, retry, Before/Split, manual zoom, HDR
+ranges, crop framing, sampled range masks, upscaling, retouch, depth blur,
+merge and authored JPEG retain their ordinary paths.
+
+1. Borrow the corrected linear Rec.2020 texture after the RAW GPU fence.
+   Apply decoder orientation and the committed crop to the sampling grid.
+   Average premultiplied samples at the ordinary Fit mip, levels 1–4, capped
+   at 2,097,152 pixels. This is not a camera JPEG.
+2. Run GPU noise reduction and sharpening on that smaller grid, scaling the
+   sharpening radius within the existing operator limits. Project mask
+   geometry, generated grayscale bases, feather and shift to the reduced
+   grid without changing the saved definitions. If a gradient is too small
+   to validate there, decline the pass rather than omit the mask.
+3. Compose global settings and enabled masks in order. At 1:4 and smaller,
+   project the last visible Texture band in the root shader. Each pixel
+   interpolates its two contributing anchors from the native 97-anchor
+   sampling pattern. The residual is attenuated beyond 1:4. At 1:2 use the
+   ordinary GPU operator on the reduced grid. These are **approximations**:
+   crop resampling, fine detail and mask boundaries may change at refinement.
+4. The normal display conversion and viewport sampler consume that mip
+   without a second WB or edit pass. The worker writes a temporary, hashed
+   half-float viewport. Main verifies size, digest, request, source and edit
+   revision and unlinks the transfer file before publishing the native cache
+   entry. The renderer accepts it only on a finished-view miss for a matching
+   confirmed photo, revision, request, viewport, DPR and target.
+
+The displayed frame is marked `interactive-fit` and **Loading full detail…**.
+It is not a working asset, recovery plane, exact first surface, completed
+cache entry, editing authorization, histogram, sample or export input. The
+same native job continues after the loan. The tradeoff is extra work before
+native completion, not a second retained image pyramid. The frozen resource
+policy covers the overlapping RAW loan, reduced buffers, coverage, codec
+workspace and viewport transfer (at most 48 MiB). No cache budget increased.
+
+### Matched cold-open evidence
+
+Foreground Electron on the M4 Pro, SDR target, automatic RAM and 6144 MiB GPU
+allowance. `masked-preview-confirmation-ui` authors an 88%-width crop,
+noise reduction 7/53, sharpening 35/1.4/40, eight overlapping brushes, seven
+feathered edges and Texture +5/+9/+9/−29/−42 on the tracked Sony RAW below.
+Each arm restarts the isolated app with its preview directory cleared. The
+control omits only the optional Fit hint from the same real IPC call.
+
+| Cold selection               | Interactive Fit | No Fit hint | Native editing ready with Fit |
+| ---------------------------- | --------------: | ----------: | ----------------------------: |
+| Focused comparison           |          826 ms |     10.96 s |                       11.33 s |
+| Final 16-target verification |        1,557 ms |     11.93 s |                       13.55 s |
+
+The two comparisons reduced time to a visible image by **92.5% and 87.0%**.
+The first-view clock ends on
+the following animation frame after the matching canvas becomes visible;
+native readiness was observed separately through Playwright. The extra worker
+pass took 436 ms and 1,168 ms including sampling, Detail, masks, display and
+file write. In particular, mask work varied from 191 ms to 765 ms.
+On the central 300 × 184 CSS-pixel capture the mean absolute preview-to-final
+RGB difference was 1.25/255. The two **final** captures were byte-identical,
+as were the RAW working, processed parent, stack, candidate and union hashes.
+History was unchanged. These are bounded observations, not a 500 ms p95
+pass: a first run with the new shader took 1.69 s and another photo-cache
+miss took 843 ms. Clearing the app cache does not reset OS or shader caches.
+No physical display, private-photo timing or broad visual acceptance is implied.
+
+The focused pair was `playwright-1797800281176-b4a317ba-c629-4c77-aa2d-7d1d961394ef`.
+The 16-target foreground run `2026-12-20T21-02-12.530Z-check-pN5Slo` on
+`8bf3e1a` plus these changes recorded **1,249 passes, no failures and 51
+skips** in 491.97 s (incomplete, exit 2). All nine stages passed, including
+the packaged Mac startup/import/export/restart case and Sunflower fidelity.
+Warm eye reversals retained 32.7 ms median / 44.8 ms p95, and warm photo
+returns 24.0 ms median / 28.8 ms p95. The skips cover Linux-only native RAW
+and exact first-surface cases (45) and the separate Float32 gesture policy
+disabled on macOS (6). Verification exceeded the 60 s routine budget.
+
+`mask-edge-gpu` checks all decoder flips with lens mapping, crop rotation and
+straightening and exercises a generated mask, both signs of Texture, HDR
+output and a refused budget. `full-previews` checks bad lengths, mismatched
+digests, changed revisions, cancellation, retry and unpublished-file cleanup.
+The other-device follow-up for [#46](https://github.com/VaclavKlima/Irodori/issues/46)
+is to run these two targets with `masked-preview-confirmation-ui`,
+`hdr-first-surface-ui`, `hdr-first-surface-orientation-gpu`, `full-previews-raw`
+and `masked-texture-production-gpu` in the foreground on Bazzite x64 with
+the native RAW host and both Radeon adapters. Verify the matched cold pair,
+unchanged final pixels, warm cache hits and cancellation before claiming
+Linux acceptance. Windows and physical HDR remain unverified.
+
+## Earlier checkpoint: diagnostic evidence
 
 Apple M4 Pro, 24 GiB unified memory, macOS 27.2.1, Dawn Metal. A private
 read-only diagnostic compared the 0.3.11 worker to the changed worker from
@@ -109,9 +218,8 @@ p95 44.3 ms, max 66.2 ms) and returned to the same edited RAW 20 times
 (p95 30.0 ms, max 32.5 ms).
 Every observed return used GPU pixels. This is a hot two-state, two-photo
 test, not a miss-rate claim for an arbitrary folder, a speed comparison
-with Lightroom or a guarantee for a never-rendered photo. We deliberately
-did not replace native Texture with a scaled proxy: its frequency bands
-and feathering depend on native pixel neighborhoods.
+with Lightroom or a guarantee for a never-rendered photo. The later
+interactive Fit pass never replaces native Texture or enters these caches.
 
 Verification notes: the native source-cache comparison now hides the floating
 toolbar using the same Toggle hover setup as `hdr-presentation-cache-ui`.

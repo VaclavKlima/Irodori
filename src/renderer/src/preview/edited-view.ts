@@ -58,6 +58,8 @@ export function editedRecipe(
 
 export interface EditedView extends EditedRecipe, Size {
   fit: boolean
+  viewport: Size
+  dpr: number
   diskKey: string
 }
 
@@ -99,6 +101,8 @@ export function editedView(
     photoId: recipe.photoId,
     width,
     height,
+    viewport,
+    dpr,
     fit: view.fit,
     key: `${target.generation}:${diskKey}`,
     diskKey,

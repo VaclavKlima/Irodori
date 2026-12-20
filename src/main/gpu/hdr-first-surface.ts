@@ -149,6 +149,26 @@ export async function renderFirstSurface(
   input: Readonly<HdrFirstSurfaceRenderRequest>,
   signal: AbortSignal,
 ): Promise<FirstSurfaceResult> {
+  return renderViewport(borrow, input, signal, false)
+}
+
+/** The edited texture already represents the selected mip. Keep native dimensions
+ * for Fit sampling, but never return an exact first-surface artifact for this path. */
+export async function displayEditedMip(
+  borrow: FirstSurfaceBorrow,
+  input: Readonly<HdrFirstSurfaceRenderRequest>,
+  signal: AbortSignal,
+) {
+  const result = await renderViewport(borrow, input, signal, true)
+  return result.status === 'ready' ? { bytes: result.bytes, sha256: result.sha256 } : undefined
+}
+
+async function renderViewport(
+  borrow: FirstSurfaceBorrow,
+  input: Readonly<HdrFirstSurfaceRenderRequest>,
+  signal: AbortSignal,
+  editedMip: boolean,
+): Promise<FirstSurfaceResult> {
   const started = performance.now()
   if (signal.aborted) throw new FirstSurfaceConsumerError(signal.reason)
   let request: HdrFirstSurfaceRenderRequest
@@ -236,6 +256,11 @@ export async function renderFirstSurface(
   const surfaceBytes = checked(canvasWidth * canvasHeight * 8, 'surface bytes')
   const tileSize = hdrCacheTileSize(image.width, image.height)
   const plan = hdrCachePlan(image, image, request.viewport, view, 'after', 0.5, tileSize)
+  if (
+    editedMip &&
+    (borrow.flip || borrow.texture.width !== plan.width || borrow.texture.height !== plan.height)
+  )
+    throw new Error('Edited Fit mip does not match the selected display grid.')
   if (borrow.flip !== 0 && plan.level === 0)
     return {
       status: 'declined',
@@ -263,7 +288,7 @@ export async function renderFirstSurface(
   const paddedRowBytes = Math.ceil((canvasWidth * 8) / 256) * 256
   const stagingBytes = checked(paddedRowBytes * canvasHeight, 'padded readback')
   const mipOwners: { width: number; height: number; bytes: number }[] = []
-  for (let level = 1; level <= plan.level; level++) {
+  for (let level = 1; !editedMip && level <= plan.level; level++) {
     const width = Math.max(1, image.width >> level),
       height = Math.max(1, image.height >> level)
     mipOwners.push({ width, height, bytes: checked(width * height * 16, 'mip bytes') })

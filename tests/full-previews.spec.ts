@@ -1538,6 +1538,92 @@ function nativePreparationPolicy(ramMiB: number, revision: number) {
   )
 }
 
+test('a cold Fit offer is bounded, valid only for its active revision and never a source', async () => {
+  const selected = nativePreparationOptions()
+  selected.noiseReduction = { version: 1, luminance: 12, chroma: 32 }
+  const root = test.info().outputPath('cold-fit')
+  const fit = { viewport: { width: 32, height: 24 }, dpr: 2, target: SDR_TARGET }
+  const pixels = Buffer.alloc(64 * 48 * 8, 24)
+  const sha256 = createHash('sha256').update(pixels).digest('hex')
+  const offers: string[] = []
+  const entered = cpuLeaseGate()
+  let mode = 'valid'
+  const cache = new FullPreviews(
+    root,
+    original,
+    {
+      async renderFull(_path, directory, signal, options, report) {
+        expect(options?.firstSurface).toBeUndefined()
+        if (mode === 'retry') {
+          expect(options?.interactiveFit).toBeUndefined()
+          expect(report).toBeUndefined()
+        } else {
+          expect(options?.interactiveFit?.noiseReduction).toEqual(selected.noiseReduction)
+          expect(options?.noiseReduction).toBeUndefined()
+          const file = join(directory, 'interactive-fit.rgba16')
+          await writeFile(file, mode === 'short' ? pixels.subarray(8) : pixels)
+          if (mode === 'cancel') {
+            entered.resolve()
+            await new Promise<void>((done) =>
+              signal.addEventListener('abort', () => done(), { once: true }),
+            )
+          }
+          if (mode === 'stale') selected.revision++
+          await report!({ status: 'interactive-fit', sha256: mode === 'corrupt' ? ids[2] : sha256 })
+          expect(await readdir(directory)).toEqual([])
+        }
+        throw new Error('Native source did not complete')
+      },
+      close: async () => {},
+    },
+    undefined,
+    async () => structuredClone(selected),
+  )
+  cache.installFirstSurface({
+    policy: async () => nativePreparationPolicy(4096, 1),
+    publish: () => {
+      throw new Error('Not an exact first surface')
+    },
+    publishFit: (offer) => {
+      expect(offer.photoId).toBe(ids[0])
+      expect(offer.revision).toBe(0)
+      expect(offer.pixels).toEqual(pixels)
+      offers.push(offer.requestId)
+    },
+  })
+  const reservation = { ramBytes: 0, vramBytes: 0 }
+  try {
+    await cache.open()
+    await expect(
+      cache.requestHdr(ids[0], randomUUID(), false, 'sdr', undefined, reservation, {
+        ...fit,
+        dpr: 8,
+      }),
+    ).rejects.toThrow(/extent/)
+    for (mode of ['valid', 'short', 'corrupt', 'stale', 'retry']) {
+      const token = randomUUID()
+      await expect(
+        cache.requestHdr(ids[0], token, mode === 'retry', 'sdr', undefined, reservation, fit),
+      ).rejects.toThrow(/Native source did not complete/)
+      if (mode === 'valid') expect(offers).toEqual([token])
+      expect(offers).toHaveLength(1)
+      expect(await readdir(join(root, PREVIEW_VERSION))).toEqual([])
+      await cache.release(token)
+    }
+    mode = 'cancel'
+    const token = randomUUID()
+    const pending = cache.requestHdr(ids[0], token, false, 'sdr', undefined, reservation, fit)
+    await Promise.race([entered.promise, pending])
+    const rejected = expect(pending).rejects.toThrow(/cancel|abort/i)
+    await cache.release(token)
+    await rejected
+    expect(offers).toHaveLength(1)
+    expect(await readdir(join(root, PREVIEW_VERSION))).toEqual([])
+  } finally {
+    await cache.close()
+  }
+})
+
 test('an HDR source miss freezes native admission without an optional surface and cached revisits do no preparation', async () => {
   const root = test.info().outputPath('native-admission-snapshot'),
     selected = nativePreparationOptions()

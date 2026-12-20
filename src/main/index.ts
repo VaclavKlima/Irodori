@@ -920,6 +920,10 @@ app
           throw new Error('The first HDR surface renderer is unavailable.')
         mainWindow.webContents.send('preview:first-surface', offer)
       },
+      publishFit: (offer) => {
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())
+          mainWindow.webContents.send('preview:interactive-fit', offer)
+      },
     })
     library.fullPreviews.installCropAdmission(cropAdmission, () => {
       if (!mainWindow || mainWindow.isDestroyed()) return
@@ -1611,10 +1615,19 @@ app
     )
     handleLibraryRequest(
       'preview:hdr',
-      (event, id, token, regenerate = false, mode = 'hdr', firstSurface, rendererReservation) => {
+      (
+        event,
+        id,
+        token,
+        regenerate = false,
+        mode = 'hdr',
+        firstSurface,
+        rendererReservation,
+        fit,
+      ) => {
         trusted(event)
         return library!.fullPreviews
-          .requestHdr(id, token, regenerate, mode, firstSurface, rendererReservation)
+          .requestHdr(id, token, regenerate, mode, firstSurface, rendererReservation, fit)
           .then(
             (preview) => ({ preview }),
             (error: unknown) => ({ error: String(error) }),
