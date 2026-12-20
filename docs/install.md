@@ -1,27 +1,33 @@
 # Install Irodori
 
+## Before upgrading
+
+Quit Irodori on all devices that share a photo folder. On both Mac and Linux, 0.3.11 uses the same storage format as 0.3.9. Upgrading from 0.3.8 or earlier migrates the device catalog and writable folder settings for [color controls inside masks](features/local-adjustments.md#masked-creative-color--issue-213). Irodori saves a backup of `Irodori.settings.sqlite` beside the folder database before migrating it. Original photos stay unchanged.
+
+**Versions before 0.3.9 cannot read upgraded edits.** Update all devices before reopening a shared folder, or keep a separate copy of the whole folder for older versions.
+
 ## macOS download
 
-Use the [Apple Silicon app](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/Irodori-0.3.6-macos-arm64.zip) on a Mac with an **Apple M-series chip and macOS 26 or later**. Check **Apple menu → About This Mac** if you’re unsure. The bundled GPU runtime sets the OS minimum. There is no Intel Mac download.
+Use the [Irodori 0.3.11 Apple Silicon app](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.11/Irodori-0.3.11-macos-arm64.zip) on a Mac with an **Apple M-series chip and macOS 26 or later**. Check **Apple menu → About This Mac** if you’re unsure. The bundled GPU runtime sets the OS minimum. There is no Intel Mac download.
 
-1. Download the ZIP and its [SHA-256 checksum](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/Irodori-0.3.6-macos-arm64.zip.sha256) to the same folder. In Terminal, open that folder (for example `cd ~/Downloads`) and run:
+1. Download the ZIP and its [SHA-256 checksum](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.11/Irodori-0.3.11-macos-arm64.zip.sha256) to the same folder. In Terminal, open that folder (for example `cd ~/Downloads`) and run:
 
    ```sh
-   shasum -a 256 -c Irodori-0.3.6-macos-arm64.zip.sha256
+   shasum -a 256 -c Irodori-0.3.11-macos-arm64.zip.sha256
    ```
 
-   Continue only if it prints `Irodori-0.3.6-macos-arm64.zip: OK`. If Safari already expanded the ZIP, turn off **Open “safe” files after downloading** in Safari settings and download it again to verify the archive.
+   Continue only if it prints `Irodori-0.3.11-macos-arm64.zip: OK`. If Safari already expanded the ZIP, turn off **Open “safe” files after downloading** in Safari settings and download it again to verify the archive.
 
-2. Quit any running copy of Irodori. Double-click the verified ZIP in Finder, then move the entire **Irodori.app** to **Applications** (or **Applications** in your home folder for a per-user install). Open it from there. No installer, developer tools or account are needed.
+2. Quit any running copy of Irodori and [check folder compatibility](#before-upgrading) if you’re upgrading. Double-click the verified ZIP in Finder, then move the entire **Irodori.app** to **Applications** in your home folder (`~/Applications`). Open it from there. No installer, administrator privileges, developer tools or account are needed for manual editing.
 3. This build is **ad-hoc signed**, not Developer ID signed or notarized by Apple. If macOS says it cannot verify the developer, and you trust this verified download, try opening it once, then use **System Settings → Privacy & Security → Open Anyway** for **Irodori**. Do not disable Gatekeeper. If the checksum differs or macOS reports damage or malware, stop rather than overriding the warning. [Apple’s first-launch guidance](https://support.apple.com/en-us/102445).
 
-When you’re ready, [try your first edit](../README.md#try-your-first-edit). The [release notes](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.6) and `Contents/Resources/READ-ME-FIRST.md` inside the app identify its corresponding sources and third-party notices.
+When you’re ready, [try your first edit](../README.md#try-your-first-edit). The [release notes](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.11) and `Contents/Resources/READ-ME-FIRST.md` inside the app identify its corresponding sources and third-party notices.
 
 ## Linux download
 
 The [v0.3.11 release](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.11) includes an unsigned, portable **Linux x86-64** app tested on Bazzite. You need `sha256sum`, `tar` and `zstd` to verify and unpack it, but no npm, Rust, `camera-runtime` or source download.
 
-**Before upgrading:** Quit Irodori. Version 0.3.11 uses the same storage format as 0.3.9. Upgrading from an earlier version migrates the device catalog and writable folder settings for [masked color](features/local-adjustments.md#masked-creative-color--issue-213). Irodori backs up `Irodori.settings.sqlite` beside the original database before migrating it. Versions before 0.3.9 cannot read the upgraded edits. If you also use the Mac 0.3.6 download or another older build, keep a separate copy of the whole photo folder or wait until all your devices support the new format.
+If you’re upgrading, quit Irodori and [check folder compatibility](#before-upgrading) first.
 
 1. Download the [app archive](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.11/Irodori-0.3.11-linux-x64.tar.zst) and [SHA256SUMS](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.11/SHA256SUMS) into the same folder.
 2. Open a terminal there and verify the download:
