@@ -1,0 +1,994 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Irodori · Update placement review</title>
+    <link rel="stylesheet" href="../../src/renderer/src/global.css" />
+    <link rel="stylesheet" href="../../src/renderer/src/App.module.css" />
+    <link rel="stylesheet" href="../../src/renderer/src/components/AllPhotos.module.css" />
+    <style>
+      /* Review controls are outside the measured application. */
+      html,
+      body {
+        height: auto;
+        min-width: 0;
+        overflow: auto;
+      }
+      body {
+        background: var(--delta-bg, var(--canvas));
+        color: var(--delta-fg, var(--text));
+      }
+      main {
+        max-width: 1480px;
+        margin: auto;
+        padding: 14px;
+        line-height: 1.4;
+      }
+      h1 {
+        margin: 0;
+        font-size: 16px;
+      }
+      .tools,
+      .choices,
+      .readout,
+      .tools label,
+      .sample,
+      .notice,
+      .pair,
+      .panelHead,
+      .buttons {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .tools,
+      .readout,
+      .buttons {
+        flex-wrap: wrap;
+      }
+      .tools,
+      .choices {
+        margin-bottom: 10px;
+      }
+      .tools,
+      .readout,
+      .fine {
+        font-size: 11px;
+        color: var(--delta-muted, var(--muted));
+      }
+      .tools select,
+      button {
+        color: var(--text);
+      }
+      .tools select {
+        max-width: 100%;
+        padding: 4px 7px;
+      }
+      .tools label {
+        gap: 4px;
+      }
+      input {
+        accent-color: var(--accent);
+      }
+      .end {
+        margin-left: auto;
+      }
+      .choices {
+        align-items: stretch;
+      }
+      .choices button {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 10px;
+        background: var(--surface);
+        text-align: left;
+      }
+      .sample {
+        color: var(--muted);
+        font-size: 11px;
+        margin-left: auto;
+      }
+      .notice {
+        gap: 5px;
+        font-size: 11px;
+        color: var(--accent);
+      }
+      .outlined {
+        border: 1px solid var(--accent);
+        border-radius: 3px;
+        padding: 4px 9px;
+      }
+      .notice svg,
+      .pair svg {
+        flex: none;
+        width: 14px;
+        height: 14px;
+      }
+      .readout {
+        margin: 10px 0;
+        gap: 6px 16px;
+        font-variant-numeric: tabular-nums;
+      }
+      .readout b {
+        color: var(--delta-fg, var(--text));
+        font-weight: 600;
+      }
+      .review,
+      .app {
+        position: relative;
+        color: var(--text);
+        line-height: normal;
+      }
+      .review {
+        margin: auto;
+        overflow: hidden;
+        box-shadow: 0 0 0 1px var(--line);
+        border-radius: 5px;
+      }
+      .app {
+        transform-origin: top left;
+        --inspector-width: 344px;
+      }
+      .app[data-large] {
+        --inspector-width: 368px;
+      }
+      .app .editor {
+        --editor-gap: 8px;
+      }
+      .app[data-large] .editor {
+        --editor-gap: 10px;
+      }
+      .app .console {
+        height: 180px;
+        flex-basis: 180px;
+      }
+      .app[data-large] .console {
+        height: 216px;
+        flex-basis: 216px;
+      }
+      .app .appHeader {
+        --controls-left: 0px;
+        --controls-right: 113px;
+      }
+      .app[data-mac] .appHeader {
+        --controls-left: 80px;
+        --controls-right: 0px;
+      }
+      .native {
+        position: absolute;
+        right: 0;
+        width: 113px;
+        text-align: center;
+        word-spacing: 20px;
+        font-size: 15px;
+      }
+      [data-mac] .native {
+        left: 0;
+        width: 80px;
+        word-spacing: 3px;
+        color: var(--muted);
+      }
+      .appHeader,
+      .appHeader * {
+        white-space: nowrap;
+      }
+      .workspaceMode button {
+        padding-inline: 9px;
+      }
+      .statusBar button {
+        min-height: 22px;
+        background: transparent;
+        padding: 2px 6px;
+        border-color: transparent;
+      }
+      .statusBar .notice {
+        color: var(--accent);
+        font-size: 11px;
+      }
+      .app button[aria-expanded='true'] {
+        background: var(--surface-raised);
+      }
+      .app :disabled {
+        opacity: 1;
+      }
+      .app button:focus-visible {
+        outline-offset: -2px;
+      }
+      .leftSide,
+      .stage,
+      .toolsSide {
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        background: var(--surface);
+        overflow: hidden;
+      }
+      .leftSide {
+        grid-area: photos;
+      }
+      .leftSide h2,
+      .toolsSide h2 {
+        font-size: 12px;
+        margin: 0;
+        padding: 11px 12px;
+        border-bottom: 1px solid var(--line-subtle);
+      }
+      .pair {
+        height: 56px;
+        padding: 6px;
+        margin: 2px 6px;
+        font-size: 11px;
+        border-radius: 3px;
+      }
+      .pair img {
+        width: 60px;
+        height: 44px;
+        object-fit: cover;
+      }
+      .pair.active {
+        box-shadow: inset 0 0 0 1px var(--accent);
+        background: var(--surface-raised);
+      }
+      .stage {
+        grid-area: preview;
+        position: relative;
+        padding: 12px;
+        background: var(--canvas);
+      }
+      .stage img {
+        height: 100%;
+        width: 100%;
+        object-fit: contain;
+        display: block;
+      }
+      .stage .previewToolbar {
+        gap: 10px;
+        font-size: 11px;
+      }
+      .stage b {
+        color: var(--accent);
+      }
+      .toolsSide {
+        grid-area: inspector;
+      }
+      .toolsSide canvas {
+        display: block;
+        margin: 10px 12px;
+        width: calc(100% - 24px);
+        height: 96px;
+        background: var(--canvas);
+      }
+      .light {
+        margin: 0 12px;
+        padding-left: 46px;
+        border-left: 1px solid var(--line-subtle);
+      }
+      .light h2 {
+        padding-left: 0;
+      }
+      .light p {
+        font-size: 11px;
+        margin: 10px 0 12px;
+        color: var(--muted);
+      }
+      .light p::after {
+        content: '';
+        display: block;
+        height: 3px;
+        margin-top: 9px;
+        background: linear-gradient(90deg, var(--accent) 50%, var(--line) 50%);
+      }
+      .console p {
+        margin: 18px 22px;
+        font: 11px monospace;
+        color: var(--quiet);
+      }
+      .browser .row {
+        position: static;
+        grid-template-columns: repeat(5, 1fr);
+        margin: 0 16px;
+      }
+      .browser .section {
+        position: static;
+        padding: 0 20px;
+      }
+      .browser .card {
+        margin: 0;
+      }
+      .sheet {
+        width: min(100%, 344px);
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        box-shadow: 0 8px 22px #0005;
+        line-height: 1.45;
+        font-size: 12px;
+      }
+      #placed {
+        position: absolute;
+        right: 8px;
+        top: 56px;
+        width: var(--inspector-width);
+      }
+      [data-large] #placed {
+        right: 10px;
+        top: 58px;
+      }
+      #placed.below {
+        top: auto;
+        bottom: 35px;
+      }
+      #detail {
+        margin: 12px auto;
+      }
+      .panelHead,
+      .buttons {
+        padding: 10px 12px;
+      }
+      .panelHead {
+        border-bottom: 1px solid var(--line-subtle);
+        font-size: 14px;
+      }
+      .panelHead button {
+        background: transparent;
+        border-color: transparent;
+        font-size: 16px;
+        padding: 0 5px;
+      }
+      .copy {
+        padding: 0 13px;
+        color: var(--muted);
+      }
+      .copy p {
+        margin-block: 10px;
+      }
+      .copy b {
+        color: var(--text);
+      }
+      .warn,
+      .failed {
+        padding: 8px;
+        background: var(--surface-raised);
+        color: var(--warning);
+        border-radius: 3px;
+      }
+      .failed {
+        color: var(--error);
+        background: var(--error-surface);
+      }
+      .buttons {
+        border-top: 1px solid var(--line-subtle);
+        justify-content: flex-end;
+        gap: 6px;
+      }
+      .buttons button {
+        font-size: 11px;
+        padding: 4px 8px;
+      }
+      .buttons .link {
+        margin-right: auto;
+        background: transparent;
+        border-color: transparent;
+        color: var(--muted);
+      }
+      .copy progress {
+        display: block;
+        width: 100%;
+        margin-top: 6px;
+        accent-color: var(--accent);
+      }
+      .copy [data-selectable-text],
+      .copy [role='alert'] {
+        user-select: text;
+      }
+      .notice:empty {
+        display: none;
+      }
+      .toolsSide .unavailable {
+        height: 96px;
+        padding: 32px 12px;
+        color: var(--muted);
+      }
+      .choices .notice:not(.outlined) {
+        padding: 2px 3px;
+      }
+      @media (max-width: 400px) {
+        .sample {
+          font-size: 10px;
+          gap: 5px;
+        }
+        .sample .context {
+          display: none;
+        }
+        .choices button {
+          padding: 5px 8px;
+        }
+      }
+      .buttons .primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--on-accent);
+      }
+      .buttons .primary:hover {
+        filter: brightness(1.08);
+      }
+      .buttons button:disabled {
+        opacity: 0.45;
+      }
+      @media (max-width: 650px) {
+        .choices {
+          flex-direction: column;
+        }
+        .choices button {
+          min-height: 44px;
+        }
+        main {
+          padding: 10px;
+        }
+        .tools {
+          gap: 6px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <svg aria-hidden="true" width="0" height="0" style="position: absolute">
+      <symbol id="up" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+        <circle cx="8" cy="8" r="6.5" />
+        <path d="M8 11V5M5 8l3-3 3 3" />
+      </symbol>
+    </svg>
+    <main>
+      <div class="tools">
+        <h1>Update placement</h1>
+        <span>Design review · no downloads or installs</span>
+        <button id="reset" class="end">Reset</button>
+      </div>
+      <div class="choices" role="group" aria-label="Compare placement">
+        <button id="head" aria-pressed="true" aria-label="A: Header">
+          A · Header
+          <span class="sample" aria-hidden="true">
+            <span class="notice outlined"></span>
+            <span class="context">⚙︎ &nbsp; Actions</span>
+          </span>
+        </button>
+        <button id="foot" aria-pressed="false" aria-label="B: Status bar">
+          B · Status bar
+          <span class="sample" aria-hidden="true">
+            <span class="context">Tasks</span>
+            <span class="notice"></span>
+            <span id="sampleVersion"></span>
+          </span>
+        </button>
+      </div>
+      <div class="tools">
+        <select id="workspace" aria-label="Workspace">
+          <option>Editor</option>
+          <option>Library</option>
+        </select>
+        <select id="size" aria-label="Window size">
+          <option value="1100">1100 × 700</option>
+          <option value="1440">1440 × 1000</option>
+        </select>
+        <select id="controls" aria-label="Simulated window controls">
+          <option value="right">Controls right</option>
+          <option value="left">Controls left</option>
+        </select>
+        <label><input id="consoleOpen" type="checkbox" checked />Console</label>
+      </div>
+      <div class="tools">
+        <label
+          >Scenario
+          <select id="scene">
+            <option value="notice">First notice</option>
+            <option value="current">Up to date</option>
+            <option value="update">Regular update</option>
+            <option value="migration">Shared folders</option>
+            <option value="manual">Manual install</option>
+            <option value="low">Low disk space</option>
+            <option value="invalid">Failed verification</option>
+            <option value="ready">Ready to restart</option>
+            <option value="busy">Export running</option>
+            <option value="unsaved">Save unconfirmed</option>
+            <option value="notes">After restart</option>
+          </select>
+        </label>
+        <button id="finish" hidden>Finish export</button>
+        <button id="inspect" class="end" aria-expanded="false">Review update</button>
+      </div>
+      <div class="review">
+        <div class="app">
+          <header class="appHeader">
+            <div class="native" aria-hidden="true"></div>
+            <div class="brand">
+              <img
+                class="brandIcon"
+                src="../../assets/app/icons/generated/icon-64.png"
+                width="32"
+                height="32"
+                alt=""
+              />
+              <span>Irodori</span>
+            </div>
+            <nav class="workspaceMode">
+              <button id="editor">☷ &nbsp; Editor</button>
+              <button id="library">▧ &nbsp; Library</button>
+            </nav>
+            <div class="headerActions">
+              <button id="entry" class="notice outlined">
+                <svg aria-hidden="true"><use href="#up" /></svg><span></span>
+              </button>
+              <button disabled class="headerButton" aria-label="Settings">⚙︎</button>
+              <button disabled>Actions</button>
+              <div class="openPhotoActions">
+                <button disabled>Open Folder</button><button disabled>⌄</button>
+              </div>
+              <button disabled class="headerButton">↧ &nbsp;Import</button>
+              <button disabled class="exportButton">⇩ &nbsp;Export…</button>
+            </div>
+          </header>
+          <div class="editor" inert>
+            <aside class="leftSide"><h2>Photos</h2></aside>
+            <div class="stage">
+              <img
+                id="photo"
+                src="../../tests/fixtures/photos/mountain-ridge.jpg"
+                alt="Mountain at golden hour by Luca Bravo"
+              />
+              <div class="previewToolbar">
+                mountain-ridge.jpg　 Before <b>After</b> Split　 Auto ⌄　 ⓘ　 ↶　 ↷　 Toggle hover　
+                …
+              </div>
+            </div>
+            <div class="toolsSide">
+              <h2>Histogram</h2>
+              <canvas width="256" height="96"></canvas>
+              <div class="light">
+                <h2>Light</h2>
+                <p>Exposure</p>
+                <p>Contrast</p>
+                <p>Highlights</p>
+                <p>Shadows</p>
+                <p>Whites</p>
+                <p>Blacks</p>
+              </div>
+            </div>
+          </div>
+          <div class="browserWorkspace" hidden>
+            <div class="browser" inert>
+              <div class="toolbar">
+                <h1>Library</h1>
+                <span>All folders ⌄</span><span class="foldAll">Manage folders…</span>
+                <div class="search">Search filenames, cameras, lenses, dates…</div>
+                <span>Group by　Date ⌄</span><span class="foldAll">Collapse all groups</span>
+              </div>
+              <div class="selection">
+                Refresh folders　 5 matching · 1 selected　 Clear selection<span class="help"
+                  >Double-click or Enter to edit · Space to select</span
+                >
+              </div>
+              <div class="section">⌄　Undated　 5 photographs</div>
+              <div class="row"></div>
+            </div>
+          </div>
+          <div class="consoleSlot">
+            <div class="console">
+              <div class="consoleHeader">
+                ▣　Console<span class="disconnected">Disconnected</span>
+              </div>
+              <p>Design preview · No session connected.</p>
+            </div>
+          </div>
+          <footer class="statusBar">
+            <button class="consoleToggle">▣ Console</button>
+            Local library　 /　 5 photographs
+            <span id="save" hidden>Save unconfirmed · Details</span>
+            <div class="statusRight">
+              <span>∿</span><span id="task" hidden>Background tasks · Exporting…</span>
+              <button id="about" aria-label="About Irodori"></button>
+            </div>
+          </footer>
+          <div id="placed" class="sheet" hidden></div>
+        </div>
+      </div>
+      <div id="detail" class="sheet" hidden></div>
+      <div class="readout"></div>
+      <p class="fine">
+        Choose A or B to compare the same scenario. Open the update button or the version number. At
+        reduced scale use the reading-size panel below the preview. The Linux releases are real;
+        progress, saving, restarts and window controls are simulated.
+      </p>
+      <details class="fine">
+        <summary>Photographs and credits</summary>
+        Mountain and lake: Luca Bravo. Forest: Sebastian Unrau. Valley: Nathalie Lays. Dunes: Colin
+        Lloyd. Unsplash License. Lato: Łukasz Dziedzic, SIL Open Font License. Little Jizō: Irodori.
+      </details>
+    </main>
+    <script>
+      const $ = (selector) => document.querySelector(selector)
+      const app = $('.app'),
+        frame = $('.review'),
+        entry = $('#entry'),
+        about = $('#about')
+      const placed = $('#placed'),
+        detail = $('#detail'),
+        scene = $('#scene')
+      const photos = [
+        'mountain-ridge',
+        'alpine-lake',
+        'forest-light',
+        'quiet-valley',
+        'coastal-dunes',
+      ]
+      for (const name of photos) {
+        const src = `../../tests/fixtures/photos/${name}.jpg`
+        const active = name === 'mountain-ridge'
+        $('.leftSide').insertAdjacentHTML(
+          'beforeend',
+          `<div class="pair ${active ? 'active' : ''}"><img src="${src}" alt="">${name}.jpg</div>`,
+        )
+        $('.row').insertAdjacentHTML(
+          'beforeend',
+          `<figure class="card" aria-pressed="${active}"><div class="thumbnail"><img src="${src}" alt=""><span class="format">JPEG</span></div><figcaption class="caption">${name}.jpg</figcaption></figure>`,
+        )
+      }
+
+      // The reference photo supplies the illustrative histogram, not simulated EXIF.
+      $('#photo')
+        .decode()
+        .then(() => {
+          const ctx = $('canvas').getContext('2d')
+          ctx.drawImage($('#photo'), 0, 0, 256, 96)
+          const pixels = ctx.getImageData(0, 0, 256, 96).data
+          ctx.clearRect(0, 0, 256, 96)
+          for (const [channel, color] of ['#bf7878', '#7ea68a', '#829cbd'].entries()) {
+            const bins = new Uint32Array(256)
+            for (let i = channel; i < pixels.length; i += 4) bins[pixels[i]]++
+            const max = Math.max(...bins)
+            ctx.beginPath()
+            ctx.moveTo(0, 96)
+            bins.forEach((value, x) => ctx.lineTo(x, 96 - 92 * Math.sqrt(value / max)))
+            ctx.lineTo(256, 96)
+            ctx.strokeStyle = color
+            ctx.fillStyle = color + '55'
+            ctx.stroke()
+            ctx.fill()
+          }
+        })
+        .catch(() => {
+          // Some browsers isolate file:// images from canvas pixel reads.
+          $('canvas').outerHTML =
+            '<div class="unavailable">Histogram unavailable in this preview</div>'
+        })
+
+      let header = true,
+        open,
+        opener,
+        automatic = true,
+        state,
+        previous,
+        timer
+      let busy, saveUnconfirmed, offer
+      const action = (id, label, style = '') =>
+        `<button data-action="${id}" class="${style}">${label}</button>`
+      const dismiss = action('close', 'Keep editing')
+      const later = action('skip', 'Skip version', 'link') + action('later', 'Later')
+      const review = later + action('download', 'Download · 763 MB', 'primary')
+      const discard = action('discard', 'Discard download', 'link')
+      const retry = dismiss + action('retry', 'Try again', 'primary')
+      const cancel = action('discard', 'Cancel download', 'link') + dismiss
+      const warning =
+        '<p class="warn">Sharing folders? Versions before 0.3.9, including Mac 0.3.6, can’t read upgraded edits. Back up the entire folder or wait to update.</p>'
+      const release =
+        '<p><b>More room for photos</b><br>The toolbar and window controls now share one row.</p>'
+      const color =
+        '<p><b>Color inside masks</b><br>Adjust vibrance, mix colors and grade just the masked area.</p>'
+      const blocked = '<button disabled>Restart & update</button>'
+      function panelFor(name) {
+        const installed = about.textContent.slice(1)
+        const pending = ['ready', 'busy', 'unsaved', 'download', 'verify'].includes(state)
+        const showWarning = previous === '0.3.8' ? warning : ''
+        const panels = {
+          notice: ['Irodori 0.3.10 is available', release, review],
+          update: ['Irodori 0.3.10 is available', release, review],
+          migration: ['Irodori 0.3.10 is available', release + color + warning, review],
+          manual: [
+            'Update manually',
+            '<p>This portable copy can’t replace itself. Verify the Linux archive (763 MB), quit Irodori and unpack into a new folder.</p>' +
+              showWarning,
+            later + action('guide', 'View instructions', 'primary'),
+          ],
+          guide: [
+            'Install the portable version',
+            '<p>1. Download the 0.3.10 archive and SHA256SUMS from the same release.</p><p>2. Verify the archive. If it differs, stop.</p><p>3. Quit Irodori, extract into a new folder and launch the new copy. Your existing folder stays intact.</p>',
+            action('close', 'Done'),
+          ],
+          low: [
+            'Not enough space',
+            '<p class="failed" role="alert">Free space for the archive and unpacked app. Nothing has been downloaded.</p>',
+            retry,
+          ],
+          invalid: [
+            'Couldn’t verify update',
+            '<p class="failed" role="alert">The download didn’t match the signed release. Irodori removed it and kept the installed version.</p>',
+            retry,
+          ],
+          download: [
+            'Downloading 0.3.10',
+            '<p>42% of 763 MB<progress value="42" max="100" aria-label="Download"></progress></p><p>You can keep editing. Irodori won’t restart on its own.</p>',
+            cancel,
+          ],
+          verify: [
+            'Verifying update…',
+            '<p>Checking the download against the signed release.</p>',
+            cancel,
+          ],
+          busy: [
+            'Waiting for export',
+            '<p>Your update is ready. Finish the export before restarting. Irodori won’t restart automatically.</p>',
+            discard + dismiss + blocked,
+          ],
+          unsaved: [
+            'Restart paused',
+            '<p class="failed" role="alert">Irodori couldn’t confirm that your edits were saved. The update hasn’t been installed.</p>',
+            discard + dismiss + action('saved', 'Retry saving', 'primary'),
+          ],
+          ready: [
+            'Ready to restart',
+            '<p>Download verified. Save your edits and install 0.3.10 now, or keep editing.</p>' +
+              showWarning,
+            discard + action('close', 'Later') + action('restart', 'Restart & update', 'primary'),
+          ],
+          notes: [
+            'What’s new in ' + installed,
+            installed === '0.3.8'
+              ? '<p>Codex Console startup fix.</p>'
+              : installed === '0.3.9'
+                ? color
+                : release + (previous === '0.3.8' ? color : ''),
+            action('close', 'Done', 'primary'),
+          ],
+          about: [
+            'About Irodori',
+            `<p data-selectable-text tabindex="0">Irodori ${installed} · Linux x86-64</p>
+           <p><label><input type="checkbox" ${automatic ? 'checked' : ''}> Check for updates automatically</label></p>
+           ${state === 'skip' ? '<p>0.3.10 is skipped. Check again to review this version.</p>' : ''}
+           ${state === 'later' ? '<p>Reminder postponed until the next check.</p>' : ''}
+           ${['notes', 'current'].includes(state) ? '<p>You have the latest compatible version.</p>' : ''}`,
+            action('notes', 'What’s new', 'link') +
+              action('check', pending ? 'Review update' : 'Check for updates'),
+          ],
+        }
+        return panels[name]
+      }
+
+      function layout() {
+        const library = $('#workspace').value === 'Library'
+        const large = $('#size').value === '1440'
+        const mac = $('#controls').value === 'left'
+        const visible = $('#consoleOpen').checked
+        const width = large ? 1440 : 1100,
+          height = large ? 1000 : 700
+        frame.style.maxWidth = `${width}px`
+        const scale = frame.clientWidth / width
+        frame.style.height = `${height * scale}px`
+        app.style.cssText = `width:${width}px;height:${height}px;transform:scale(${scale})`
+        app.toggleAttribute('data-mac', mac)
+        app.toggleAttribute('data-large', large)
+        $('.native').textContent = mac ? '● ● ●' : '− □ ×'
+        $('.editor').hidden = library
+        $('.browserWorkspace').hidden = !library
+        $('#editor').setAttribute('aria-current', library ? 'false' : 'page')
+        $('#library').setAttribute('aria-current', library ? 'page' : 'false')
+        $('.consoleToggle').setAttribute('aria-expanded', visible)
+        $('.editor').dataset.consoleOpen = visible
+        $('.consoleSlot').hidden = !visible
+        $(library ? '.browserWorkspace' : '.editor').append($('.consoleSlot'))
+        if (header && !$('.headerActions').contains(entry)) $('.headerActions').prepend(entry)
+        if (!header && !$('.statusRight').contains(entry)) about.before(entry)
+        entry.classList.toggle('outlined', header)
+        $('#head').setAttribute('aria-pressed', header)
+        $('#foot').setAttribute('aria-pressed', !header)
+        const tabs = $('.workspaceMode')
+        const gap = $('.headerActions').offsetLeft - tabs.offsetLeft - tabs.offsetWidth
+        const area = $(library ? '.browser' : '.stage')
+        $('.readout').innerHTML =
+          `<span>View <b>${Math.round(scale * 100)}%</b></span><span>Drag space <b>${gap}px</b></span><span>${library ? 'Library' : 'Stage'} <b>${area.offsetWidth} × ${area.offsetHeight}</b></span><span>Console <b>${visible ? $('.console').offsetWidth + 'px' : 'off'}</b></span>`
+        placed.inert = scale < 0.85
+        detail.hidden = !open || !placed.inert
+      }
+
+      function updateNotice() {
+        const updated = ['current', 'notes'].includes(state)
+        entry.hidden = updated || state === 'skip' || state === 'later'
+        const labels = {
+          download: '42%',
+          verify: 'Verifying…',
+          invalid: 'Retry update',
+          busy: 'Update ready',
+          unsaved: 'Update ready',
+          ready: 'Update ready',
+        }
+        $('#entry span').textContent = labels[state] ?? 'Update'
+        entry.setAttribute(
+          'aria-label',
+          state === 'download' ? 'Downloading update: 42%' : $('#entry span').textContent,
+        )
+        for (const sample of document.querySelectorAll('.sample .notice'))
+          sample.innerHTML = entry.hidden ? '' : entry.innerHTML
+        $('#save').hidden = !saveUnconfirmed
+        $('#finish').hidden = $('#task').hidden = !busy
+        $('#sampleVersion').textContent = about.textContent = updated ? 'v0.3.10' : 'v' + previous
+      }
+
+      function display(next, source, focus = false) {
+        open = next
+        opener = source
+        updateNotice()
+        $('#inspect').textContent = open
+          ? 'Close panel'
+          : entry.hidden
+            ? 'Open About'
+            : 'Review update'
+        const atVersion = next === 'about' || next === 'notes'
+        for (const button of [entry, about, $('#inspect')])
+          button.setAttribute(
+            'aria-expanded',
+            Boolean(open && (button === (atVersion ? about : entry) || button === $('#inspect'))),
+          )
+        placed.hidden = !open
+        placed.classList.toggle('below', !header || atVersion)
+        layout()
+        if (!open) return
+        const [title, body, buttons] = panelFor(next)
+        const markup = `<div class="panelHead"><b>${title}</b><button class="end" data-action="close" aria-label="Close">×</button></div><div class="copy">${body}</div><div class="buttons">${buttons}</div>`
+        placed.innerHTML = detail.innerHTML = markup
+        if (focus) $(detail.hidden ? '#placed button' : '#detail button').focus()
+      }
+
+      function toggle(source) {
+        const next = source === about || entry.hidden ? 'about' : state
+        if (source.getAttribute('aria-expanded') === 'true') closeSheet(false)
+        else display(next, source, true)
+      }
+      for (const button of [entry, about, $('#inspect')]) button.onclick = () => toggle(button)
+      function choose() {
+        clearTimeout(timer)
+        state = scene.value
+        busy = state === 'busy'
+        saveUnconfirmed = state === 'unsaved'
+        offer = ['migration', 'manual'].includes(state) ? state : 'update'
+        previous = ['migration', 'manual', 'notes'].includes(state) ? '0.3.8' : '0.3.9'
+        display(
+          state === 'notice' ? false : state === 'current' ? 'about' : state,
+          ['current', 'notes'].includes(state) ? about : entry,
+        )
+      }
+      scene.onchange = choose
+      for (const control of ['#size', '#workspace', '#consoleOpen', '#controls'])
+        $(control).onchange = layout
+      $('#head').onclick = () => {
+        header = true
+        layout()
+        placed.classList.toggle('below', open === 'about' || open === 'notes')
+      }
+      $('#foot').onclick = () => {
+        header = false
+        layout()
+        placed.classList.add('below')
+      }
+      for (const name of ['Editor', 'Library'])
+        $('#' + name.toLowerCase()).onclick = () => {
+          $('#workspace').value = name
+          layout()
+        }
+      $('.consoleToggle').onclick = () => {
+        $('#consoleOpen').checked = !$('#consoleOpen').checked
+        layout()
+      }
+      $('#reset').onclick = () => {
+        for (const select of document.querySelectorAll('select')) select.selectedIndex = 0
+        header = automatic = $('#consoleOpen').checked = true
+        choose()
+      }
+      function closeSheet(restore) {
+        const target = opener
+        display(false)
+        if (restore) (target.hidden ? about : target).focus({ preventScroll: true })
+      }
+      function advance(next) {
+        state = next
+        // A background transfer must not replace the panel being read.
+        if (open === 'about' || open === 'notes') {
+          updateNotice()
+          layout()
+          return
+        }
+        display(
+          open && next,
+          opener,
+          placed.contains(document.activeElement) || detail.contains(document.activeElement),
+        )
+      }
+      function ready() {
+        advance(busy ? 'busy' : saveUnconfirmed ? 'unsaved' : 'ready')
+      }
+      $('#finish').onclick = () => {
+        busy = false
+        $('#finish').hidden = $('#task').hidden = true
+        if (state === 'busy') ready()
+        $('#inspect').focus()
+      }
+      for (const sheet of [placed, detail]) {
+        sheet.onchange = (event) => {
+          automatic = event.target.checked
+          for (const input of document.querySelectorAll('.sheet input')) input.checked = automatic
+        }
+        sheet.onclick = (event) => {
+          const key = event.target.closest('button')?.dataset.action
+          if (key === 'close') return closeSheet(true)
+          if (key === 'check') {
+            if (state === 'skip' || state === 'later') state = offer
+            if (['current', 'notes'].includes(state)) {
+              for (const copy of document.querySelectorAll('.copy p:last-child'))
+                copy.textContent = 'Checked just now. You’re up to date.'
+            } else display(state, opener, true)
+          }
+          if (key === 'notes' || key === 'guide') display(key, opener, true)
+          if (key === 'skip' || key === 'later') {
+            state = key
+            closeSheet(true)
+          }
+          if (key === 'download') {
+            state = 'download'
+            display(state, opener, true)
+            timer = setTimeout(() => {
+              advance('verify')
+              timer = setTimeout(ready, 1500)
+            }, 3500)
+          }
+          if (key === 'discard' || key === 'retry') {
+            clearTimeout(timer)
+            state = offer
+            if (key === 'discard') closeSheet(true)
+            else display(state, opener, true)
+          }
+          if (key === 'saved') {
+            saveUnconfirmed = false
+            ready()
+          }
+          if (key === 'restart' && state === 'ready' && !busy && !saveUnconfirmed) {
+            state = 'notes'
+            display('notes', about, true)
+          }
+        }
+      }
+      document.addEventListener('keydown', (event) => {
+        if (
+          event.key === 'Escape' &&
+          open &&
+          !event.isComposing &&
+          event.target.closest('.sheet')
+        ) {
+          event.preventDefault()
+          closeSheet(true)
+        }
+      })
+      app.addEventListener('pointerdown', (event) => {
+        if (open && !event.target.closest('.sheet, #entry, #about')) closeSheet(false)
+      })
+      document.addEventListener('focusin', (event) => {
+        // Keep the same scenario open when comparing study settings.
+        if (open && !event.target.closest('.sheet, #entry, #about, .tools, .choices'))
+          closeSheet(false)
+      })
+      window.addEventListener('resize', layout)
+      choose()
+      document.fonts.ready.then(layout)
+    </script>
+  </body>
+</html>

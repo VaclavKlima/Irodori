@@ -12,6 +12,7 @@ export async function prepareTestElectron({
   userDataDir,
   artifacts,
   entry = 'index',
+  desktopUpdates,
   compiledRoot = join(root, 'out'),
   env = process.env,
 }) {
@@ -25,9 +26,11 @@ export async function prepareTestElectron({
   const packageDirectory = join(directory, 'app')
   await mkdir(packageDirectory, { recursive: true })
   const { name, version } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+  if (desktopUpdates)
+    await writeFile(join(packageDirectory, 'release-highlights.json'), desktopUpdates.highlights)
   await writeFile(
     join(packageDirectory, 'package.json'),
-    JSON.stringify({ name, version, main: 'entry.cjs' }),
+    JSON.stringify({ name, version: desktopUpdates?.version ?? version, main: 'entry.cjs' }),
   )
   await writeFile(
     join(packageDirectory, 'entry.cjs'),
@@ -36,6 +39,7 @@ export async function prepareTestElectron({
       profile,
       evidenceFile,
       mode,
+      desktopUpdates,
     })}).catch(error => { console.error(error); require('electron').app.exit(1) })\n`,
   )
   const launchEnv = Object.fromEntries(
@@ -119,6 +123,7 @@ export async function launchPackagedTestElectron({
     'ELECTRON_RENDERER_URL',
     'FORCE_COLOR',
     'NODE_OPTIONS',
+    'IRODORI_PACKAGED_EXECUTABLE',
   ])
     delete launchEnv[key]
   const app = await electron.launch({
@@ -135,6 +140,7 @@ export async function launchPackagedTestElectron({
     const observed = await app.evaluate(({ app, BrowserWindow }) => ({
       packaged: app.isPackaged,
       profile: app.getPath('userData'),
+      session: app.getPath('sessionData'),
       pid: process.pid,
       windows: BrowserWindow.getAllWindows().map((w) => ({
         id: w.id,
@@ -143,7 +149,12 @@ export async function launchPackagedTestElectron({
         closed: false,
       })),
     }))
-    if (!observed.packaged || (await realpath(observed.profile)) !== profile)
+    if (
+      !observed.packaged ||
+      observed.pid !== child.pid ||
+      (await realpath(observed.profile)) !== profile ||
+      (await realpath(observed.session)) !== profile
+    )
       throw new Error('Packaged startup profile isolation failed.')
     await writeFile(
       evidenceFile,

@@ -5,7 +5,11 @@ import { once } from 'node:events'
 import { access, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { launchTestElectron, assertTestWindowPolicy } from '../scripts/electron-test-launch.mjs'
+import {
+  launchTestElectron,
+  assertTestWindowPolicy,
+  type DesktopUpdateFixture,
+} from '../scripts/electron-test-launch.mjs'
 import { testUiMode } from '../scripts/test-ui-mode.mjs'
 
 interface DesktopWindow {
@@ -34,10 +38,12 @@ export const test = base.extend<{
   irodori: DesktopSession
   hdrDisplay: boolean
   profileSetup: { run(dir: string): Promise<void> } | null
+  desktopUpdates: { launch(index: number): DesktopUpdateFixture } | null
 }>({
   hdrDisplay: [false, { option: true }],
   profileSetup: [null, { option: true }],
-  irodori: async ({ hdrDisplay, profileSetup }, use, testInfo) => {
+  desktopUpdates: [null, { option: true }],
+  irodori: async ({ hdrDisplay, profileSetup, desktopUpdates }, use, testInfo) => {
     testInfo.skip(
       testUiMode() === 'background' && testInfo.tags.includes('@foreground'),
       testInfo.annotations.find((annotation) => annotation.type === 'requires-foreground')
@@ -89,6 +95,7 @@ export const test = base.extend<{
       const { app, child, evidenceFile } = await launchTestElectron({
         userDataDir,
         artifacts: testInfo.outputPath(`launch-${applications.length + 1}`),
+        desktopUpdates: desktopUpdates?.launch(applications.length),
         env,
       })
       const running: RunningApplication = {

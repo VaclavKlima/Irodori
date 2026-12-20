@@ -175,7 +175,10 @@ test('request targets and paged selection remain frozen after navigation, and un
     async () => 7,
     true,
   )
-  const context = await gate.begin(session, 'one')
+  const starting = gate.begin(session, 'one')
+  expect(gate.active).toBe(true)
+  const context = await starting
+  expect(gate.active).toBe(true)
   expect(context.selection).toHaveLength(COLLECTION_CHUNK_SIZE)
   expect(context.development).toBe(true)
   current.activePhotoId = b
@@ -198,6 +201,8 @@ test('request targets and paged selection remain frozen after navigation, and un
     gate.run('irodori_get_edits', { requestId: 'old', photoId: a }, execute),
   ).rejects.toThrow('stale')
   expect(executed).toBe(false)
+  gate.end()
+  expect(gate.active).toBe(false)
 })
 
 test('frozen folder pages, moves and edits do not follow later imports or manual navigation', async () => {
@@ -225,6 +230,7 @@ test('frozen folder pages, moves and edits do not follow later imports or manual
     },
   )
   const { requestId } = await gate.begin(session, 'folder')
+  expect(gate.active).toBe(true)
   current.folderId = 'd'.repeat(64)
   current.activePhotoId = b
   photos.push({ photoId: b, filename: 'new.jpg', revision })
@@ -257,7 +263,8 @@ test('frozen folder pages, moves and edits do not follow later imports or manual
   expect(gate.listFolderPhotos().photos[1].revision).toBe(4)
   revision++
   await expect(edit(photos[2].photoId)).rejects.toThrow('Revision conflict')
-  gate.end()
+  gate.end(session, 'folder')
+  expect(gate.active).toBe(false)
   expect(() => gate.listFolderPhotos()).toThrow()
 })
 
@@ -314,6 +321,7 @@ test('conversation stop fences queued calls and drains accepted calls without ca
   await Promise.resolve()
   expect(isLiveAgentCall()).toBe(false)
   gate.stop()
+  expect(gate.active).toBe(true)
   let drained = false
   const draining = gate.drain().then(() => {
     drained = true
@@ -327,6 +335,7 @@ test('conversation stop fences queued calls and drains accepted calls without ca
   await accepted
   await draining
   expect(drained).toBe(true)
+  expect(gate.active).toBe(false)
 })
 
 test('transient crop and ended turns refuse requests; preparations and tasks cannot cross ownership', async () => {
@@ -338,6 +347,7 @@ test('transient crop and ended turns refuse requests; preparations and tasks can
   )
   current.transient.crop = true
   await expect(gate.begin(session, 'crop')).rejects.toThrow('crop')
+  expect(gate.active).toBe(false)
   current.transient.crop = false
   const { requestId } = await gate.begin(session, 'first')
   expect(gate.context().development).toBe(false)

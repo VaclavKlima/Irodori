@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import platform
 import plistlib
@@ -16,6 +17,37 @@ from download_checks import audit_sky_edition, audit_tree, check_native_checksum
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parents[1]
+MINIMUM_MACOS = "26.0"
+
+
+def check_deployment_target(bundle):
+    """Audit the extracted arm64 slices, not Electron's floor or the signing host."""
+    vtool = subprocess.check_output(["xcrun", "--find", "vtool"], text=True).strip()
+    targets = {}
+    for directory, _, names in os.walk(bundle):
+        for name in names:
+            path = Path(directory) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            with path.open("rb") as stream:
+                magic = stream.read(4).hex()
+            if magic not in {"cffaedfe", "cafebabe", "cafebabf", "feedface", "cefaedfe", "feedfacf"}:
+                if path.suffix in {".node", ".dylib"} or path.parent.name == "MacOS":
+                    raise ValueError(f"Expected Mach-O code: {path}")
+                continue
+            commands = subprocess.check_output([vtool, "-arch", "arm64", "-show-build", path], text=True)
+            floors = re.findall(r"^\s*minos\s+(\d+\.\d+(?:\.\d+)?)\s*$", commands, re.M)
+            if len(floors) != 1 or re.findall(r"^\s*platform\s+(\S+)", commands, re.M) != ["MACOS"]:
+                raise ValueError(f"Unknown arm64 macOS deployment target: {path}")
+            targets[path] = tuple(map(int, floors[0].split(".")))
+    dawn = bundle / "Contents/Resources/app/node_modules/webgpu/dist/darwin-universal/dawn.node"
+    expected = tuple(map(int, MINIMUM_MACOS.split(".")))
+    if targets.get(dawn) != expected or max(targets.values()) != expected:
+        raise ValueError("Recheck the reviewed macOS floor for this GPU runtime and package.")
+    info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+    if info["LSMinimumSystemVersion"] != MINIMUM_MACOS:
+        raise ValueError("The package and runtime deployment targets differ.")
+    print(f"Checked {len(targets)} arm64 binaries; maximum deployment target: macOS {MINIMUM_MACOS}.")
 
 
 def package(dist, cache, destination):
@@ -23,10 +55,22 @@ def package(dist, cache, destination):
         raise ValueError("Build and verify the download on an Apple Silicon Mac.")
     version = json.loads((ROOT / "package.json").read_bytes())["version"]
     info = plistlib.loads((dist / "Irodori.app/Contents/Info.plist").read_bytes())
+    module = dist / "Irodori.app/Contents/Resources/app"
+    package_info = json.loads((module / "package.json").read_bytes())
     if (info["CFBundleIdentifier"] != "io.github.vaclavklima.Irodori" or
             info["CFBundleShortVersionString"] != version or
+            info["CFBundleVersion"] != version or package_info["version"] != version or
+            package_info["main"] != "out/main/index.js" or
             (dist / "version").read_text().strip() != "44.12.1"):
         raise ValueError("Expected the matching Irodori package and reviewed Electron runtime.")
+    for name in ("mac-entry.mjs", "mac-editor.cjs", "qualification.cjs", "irodori-mac-update"):
+        if (module / name).exists() or (module / name).is_symlink():
+            raise ValueError("Private updater files must not be distributed.")
+    directions = (TOOLS / "MACOS-README.md").read_text()
+    for link in (f"tree/v{version}", f"releases/download/v{version}/Irodori-{version}-linux-x64-sources.tar.zst",
+                 f"releases/download/v{version}/ffmpeg-2b68d2ba.tar.gz"):
+        if f"https://github.com/VaclavKlima/Irodori/{link})" not in directions:
+            raise ValueError("Review source links for this application version.")
 
     destination.mkdir(exist_ok=False)
     archive = destination / f"Irodori-{version}-macos-arm64.zip"
@@ -45,12 +89,7 @@ def package(dist, cache, destination):
                 sha256(frameworks / "Electron Framework.framework/Libraries/libffmpeg.dylib") !=
                 "47b92906520ee8c5ad36ac54c9cb6813a2b25bf946a80265af4c146d24efd0e6"):
             raise ValueError("Review corresponding library sources before distributing these binaries.")
-        # Electron's own minimum is 13; the bundled Dawn arm64 slice sets the real floor.
-        dawn = app / "node_modules/webgpu/dist/darwin-universal/dawn.node"
-        load_commands = subprocess.check_output(["xcrun", "vtool", "-arch", "arm64", "-show-build", dawn], text=True)
-        if not re.search(r"^\s*minos 26\.0$", load_commands, re.M):
-            raise ValueError("Recheck the macOS deployment target for the shipped GPU runtime.")
-        subprocess.run(["/usr/bin/plutil", "-replace", "LSMinimumSystemVersion", "-string", "26.0",
+        subprocess.run(["/usr/bin/plutil", "-replace", "LSMinimumSystemVersion", "-string", MINIMUM_MACOS,
                         bundle / "Contents/Info.plist"], check=True)
 
         # Electron places these *beside* the .app. They must travel with the installed copy.
@@ -93,6 +132,7 @@ def package(dist, cache, destination):
     subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, unpacked], check=True)
     bundle = (unpacked / "Irodori.app").resolve(strict=True)
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", bundle], check=True)
+    check_deployment_target(bundle)
     resources = bundle / "Contents/Resources"
     app = resources / "app"
     for helper in ["native-cpu-render", "ultrahdr/native"]:

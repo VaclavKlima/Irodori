@@ -7,6 +7,14 @@ import { activateButton } from './button.helpers'
 import { setEditorContentSize } from './editor-window-size.helpers'
 import { importPhotos } from './import.helpers'
 import { agentCliFixture, runAgentHook } from './agent-cli.helpers'
+import {
+  config,
+  feed,
+  finishDownload,
+  highlights,
+  signed,
+  updateActions,
+} from './desktop-updates.helpers'
 import { agentTools } from '../src/main/agent/policy'
 import type { ElectronApplication, Page } from '@playwright/test'
 import { openInspectorTool } from './inspector.helpers'
@@ -307,6 +315,52 @@ test('managed MCP attaches to this instance, freezes targets, shares Undo/Redo a
     await client.close()
     await transport.close()
   }
+})
+
+test.describe('managed update during a Console request', () => {
+  test.use({
+    desktopUpdates: {
+      launch: () => ({
+        version: '0.3.9',
+        highlights: highlights('0.3.9'),
+        config,
+        signed: signed(feed()).toString('base64'),
+        managed: true,
+      }),
+    },
+  })
+
+  test('an active folder turn blocks restart and ending it never resumes consent', async ({
+    irodori,
+  }) => {
+    const { app, page } = irodori
+    await importPhotos(app, page, undefined, true, 'keyboard')
+    const { env, fixture } = await configure(irodori)
+    const hook = (event: string, turn: string) =>
+      runAgentHook(env, { hook_event_name: event, session_id: fixture.session, turn_id: turn })
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    await activateButton(button('About Irodori'))
+    await activateButton(button('Check for updates'))
+    const prompt = JSON.parse(await hook('UserPromptSubmit', 'first'))
+    const context = JSON.parse(prompt.hookSpecificOutput.additionalContext.split('\n')[1])
+    expect(context.folder.total).toBe(2)
+    await activateButton(button('Update & restart'))
+    await expect(page.getByText('Finish active work before updating.')).toBeVisible()
+    expect(await updateActions(app)).toEqual([])
+    await hook('Stop', 'first')
+    await activateButton(button('Try again'))
+    await activateButton(button('Update & restart'))
+    await expect(page.getByRole('progressbar')).toBeVisible()
+
+    // No renderer input: the prompt itself, not a click, must disarm restart.
+    await hook('UserPromptSubmit', 'second')
+    await hook('Interrupt', 'second')
+    await expect(page.getByText(/won’t restart on its own/)).toBeVisible()
+    await finishDownload(app)
+    await expect(button('Update ready')).toBeVisible()
+    expect(await updateActions(app)).toEqual(['download'])
+    await irodori.expectQuit(() => activateButton(button('Restart & update')))
+  })
 })
 
 test('Console lists and navigates the original folder, including unselected photos, without retargeting', async ({

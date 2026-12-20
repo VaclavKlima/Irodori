@@ -44,6 +44,29 @@ disclosure and keeps or returns focus to its button when operated by keyboard.
 Outside clicks retain their destination. Dismissing the last edit warning from
 the keyboard returns focus to Console because the Details button disappears.
 
+The [Update disclosure](design/update-placement.md) and About share this owner.
+Enter or Space opens the focused button. Escape or Close returns focus there;
+if the update button disappears while focused, use the status-bar version.
+An outside pointer keeps its destination. Dismiss About and Update on the typed
+native window blur, not a renderer-only blur. **What’s new** stays open across
+app switches, whether shown after an upgrade or reopened from About. Background
+checks and automatic notes do not take focus. Tab reaches the scrollable details,
+selectable release text, verification command, digest and actions. Only an
+explicit keyboard or pointer activation of a browser action opens the verified
+destination.
+
+In managed update tests, only routine offers have a separate **Update &
+restart** header action. Enter, Space or a pointer click starts that one
+attempt. The adjacent **Update details** disclosure is a separate Tab stop
+and becomes the progress button, retaining focus on activation. New trusted
+input, including Escape or a click outside, postpones restart without taking
+the input away from its owner. Native window blur also postpones restart.
+**Keep editing** leaves the transfer running; **Cancel download** stops it.
+**Update ready** opens the disclosure; it never starts installation. For a
+format change show warnings before **Download** and again before **Restart &
+update**. **Later** on a ready package closes the panel and keeps the package.
+A save retry has no restart authority. Public offers remain manual.
+
 In the [workspace error banner](design-system.md#workspace-errors), Tab reaches
 **Details** and **Dismiss**. The expanded diagnostic is a separate Tab stop:
 Select All and Copy apply to its text, not the action labels. Explicit dismissal

@@ -81,7 +81,7 @@ interface ShutdownActions {
   flushEdits(): Promise<SaveResult>
   recover(result: SaveResult, reason: ShutdownReason): Promise<'keep' | 'retry' | 'quit'>
   sealAdmission(): void
-  flushWorkspace(): Promise<void>
+  flushWorkspace(): Promise<SaveResult>
   cleanup(): Promise<void>
   report(error: unknown): void
   exit(code: number): void
@@ -91,13 +91,43 @@ interface ShutdownActions {
 export class ShutdownCoordinator {
   private attempt?: Promise<ShutdownOutcome>
   private closing = false
+  private updateInterrupted = false
   constructor(private actions: ShutdownActions) {}
 
   request(reason: ShutdownReason): Promise<ShutdownOutcome> {
+    // An ordinary close may join a drain. It can never confirm an install.
+    this.updateInterrupted = true
     if (this.attempt) return this.attempt
+    return this.begin(() => this.run(reason))
+  }
+
+  /** Main only, after a fresh action and an installer preflight.
+   * Never infer permission from `closing`, which also covers failed cleanup. */
+  requestUpdate(idle: () => boolean, drained: () => Promise<void>): Promise<ShutdownOutcome> {
+    if (this.attempt || !idle()) return Promise.resolve('kept-open')
+    this.updateInterrupted = false
+    return this.begin(async () => {
+      try {
+        if (!idle() || (await this.actions.flushEdits()).status !== 'saved') return 'kept-open'
+        if (!idle() || this.updateInterrupted) return 'kept-open'
+        // Unlike an ordinary quit, an update needs a confirmed workspace.
+        // Keep admission reversible until both saves and consent still hold.
+        if ((await this.actions.flushWorkspace()).status !== 'saved') return 'kept-open'
+        if (!idle() || this.updateInterrupted) return 'kept-open'
+      } catch (error) {
+        this.actions.report(error)
+        return 'kept-open'
+      }
+      return this.finish(async () => {
+        if (!this.updateInterrupted && idle()) await drained()
+      })
+    })
+  }
+
+  private begin(run: () => Promise<ShutdownOutcome>) {
     this.actions.pauseAdmission(true)
     this.attempt = Promise.resolve()
-      .then(() => this.run(reason))
+      .then(run)
       .finally(() => {
         if (!this.closing) {
           this.actions.pauseAdmission(false)
@@ -123,14 +153,21 @@ export class ShutdownCoordinator {
       this.actions.report(error)
       return 'kept-open'
     }
+    return this.finish()
+  }
+
+  private async finish(drained?: () => Promise<void>): Promise<ShutdownOutcome> {
     this.closing = true
     let code = 0
     try {
       await closeServices([
         () => this.actions.sealAdmission(),
-        () => this.actions.flushWorkspace(),
+        async () => {
+          if (!drained) await this.actions.flushWorkspace()
+        },
         () => this.actions.cleanup(),
       ])
+      await drained?.()
     } catch (error) {
       code = 1
       this.actions.report(error)

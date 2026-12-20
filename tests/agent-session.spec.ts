@@ -501,7 +501,10 @@ test('PTY input, paste, resize, interrupt, output pressure, resume choice and ow
     sessions = new AgentSessions(options)
     await sessions.open()
     await sessions.selectExecutable(executable)
-    expect((await sessions.connect('new')).status).toBe('connected')
+    const connecting = sessions.connect('new')
+    expect(sessions.hasActiveRequest()).toBe(true)
+    expect((await connecting).status).toBe('connected')
+    expect(sessions.hasActiveRequest()).toBe(false)
     const id = sessions.get().sessionId
     const record = join(profile, 'agent/workspace/fixture-connection.json')
     await expect
@@ -537,7 +540,10 @@ test('PTY input, paste, resize, interrupt, output pressure, resume choice and ow
     sessions.input(id, 'photo request\r')
     sessions.paste(id, 'unicode 🌻 request', false)
     sessions.resize(id, 87, 19)
+    await gate.begin(fixture.session, 'interrupted')
+    expect(sessions.hasActiveRequest()).toBe(true)
     sessions.interrupt(id)
+    expect(sessions.hasActiveRequest()).toBe(false)
     await expect.poll(() => outputs.map((value) => value.data).join('')).toContain('INTERRUPTED')
     await expect.poll(() => outputs.map((value) => value.data).join('')).toContain('87x19')
     await expect.poll(() => outputs.map((value) => value.data).join('')).toContain('photo request')

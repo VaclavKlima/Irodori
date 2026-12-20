@@ -1,37 +1,40 @@
-import { Activity, TriangleAlert } from 'lucide-react'
+import { Activity, TriangleAlert, X } from 'lucide-react'
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type Dispatch,
   type ReactNode,
   type SetStateAction,
 } from 'react'
-import type { AppInfo } from '../../../shared/contracts'
-import { APP_NAME } from '../../../shared/app-identity'
 import type { EditSaveStatus, PerformanceSample } from '../../../shared/status-bar'
-import { Button } from './ui/Controls'
+import { Button, IconButton } from './ui/Controls'
 import styles from './StatusDisclosures.module.css'
 
-export type StatusPanel = 'tasks' | 'performance' | 'about' | 'saves' | null
-interface PanelOwner {
+export type StatusPanel = 'tasks' | 'performance' | 'about' | 'notes' | 'update' | 'saves' | null
+export interface PanelOwner {
   panel: StatusPanel
   setPanel: Dispatch<SetStateAction<StatusPanel>>
 }
 
-function Disclosure({
+export function Disclosure({
   id,
   label,
   trigger,
+  leadingAction,
   panel,
   setPanel,
   children,
   testId,
+  title = label,
 }: PanelOwner & {
-  id: 'performance' | 'about' | 'saves'
+  id: Exclude<StatusPanel, 'tasks' | null>
   label: string
+  title?: string
   trigger: ReactNode
+  leadingAction?: ReactNode
   children: ReactNode
   testId?: string
 }) {
@@ -39,6 +42,18 @@ function Disclosure({
   const button = useRef<HTMLButtonElement>(null)
   const open = panel === id
   const hover = id === 'performance'
+  const release = id === 'update' || id === 'about' || id === 'notes'
+  useLayoutEffect(() => {
+    if (!release || !open) return
+    const consolePanel = document.getElementById('agent-console')
+    if (!consolePanel) return
+    const measure = () =>
+      root.current?.style.setProperty('--console-height', `${consolePanel.offsetHeight}px`)
+    const observer = new ResizeObserver(measure)
+    observer.observe(consolePanel)
+    measure()
+    return () => observer.disconnect()
+  }, [open, release])
   const close = useCallback(
     () => setPanel((current) => (current === id ? null : current)),
     [id, setPanel],
@@ -60,16 +75,18 @@ function Disclosure({
     }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('keydown', escape, true)
-    const unsubscribe = window.irodori.onWindowBlur(close)
+    // Switching apps doesn't acknowledge the one-time release notes.
+    const unsubscribe = id === 'notes' ? undefined : window.irodori.onWindowBlur(close)
     return () => {
-      unsubscribe()
+      unsubscribe?.()
       document.removeEventListener('pointerdown', outside)
       document.removeEventListener('keydown', escape, true)
     }
-  }, [open, close])
+  }, [open, close, id])
   return (
     <div
       ref={root}
+      id={id === 'update' ? 'update-control' : undefined}
       className={styles.anchor}
       onPointerEnter={hover ? () => setPanel((current) => current ?? id) : undefined}
       onPointerLeave={
@@ -80,13 +97,16 @@ function Disclosure({
           : undefined
       }
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) close()
+        if ((!release || event.relatedTarget) && !event.currentTarget.contains(event.relatedTarget))
+          close()
       }}
     >
+      {leadingAction}
       <Button
         ref={button}
+        id={id === 'about' || id === 'notes' ? 'app-version' : undefined}
         variant="quiet"
-        className={styles.trigger}
+        className={id === 'update' ? styles.update : styles.trigger}
         aria-label={label}
         aria-expanded={open}
         aria-controls={open ? `status-${id}` : undefined}
@@ -97,9 +117,29 @@ function Disclosure({
         {trigger}
       </Button>
       {open && (
-        <div className={`${styles.position} ${id === 'saves' ? styles.alignLeft : ''}`}>
-          <section id={`status-${id}`} className={styles.sheet} aria-label={label}>
-            <h2>{label}</h2>
+        <div
+          className={
+            release
+              ? `${styles.release} ${id === 'update' ? styles.below : ''}`
+              : `${styles.position} ${id === 'saves' ? styles.alignLeft : ''}`
+          }
+        >
+          <section id={`status-${id}`} className={styles.sheet} aria-label={title}>
+            {release ? (
+              <div className={styles.title}>
+                <h2>{title}</h2>
+                <IconButton
+                  icon={X}
+                  label="Close"
+                  onClick={() => {
+                    button.current?.focus()
+                    close()
+                  }}
+                />
+              </div>
+            ) : (
+              <h2>{label}</h2>
+            )}
             {children}
           </section>
         </div>
@@ -163,28 +203,6 @@ export function PerformanceControl(owner: PanelOwner) {
       trigger={<Activity size={14} aria-hidden="true" />}
     >
       <PerformanceReadings />
-    </Disclosure>
-  )
-}
-
-export function AboutControl({ info, ...owner }: PanelOwner & { info: AppInfo }) {
-  const platform = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' }[info.platform]
-  return (
-    <Disclosure
-      {...owner}
-      id="about"
-      label={`About ${APP_NAME}`}
-      trigger={`v${info.version}`}
-      testId="app-version"
-    >
-      <dl className={styles.readings}>
-        <dt>Version</dt>
-        <dd data-selectable-text tabIndex={0} aria-label="App version">
-          {info.version}
-        </dd>
-        <dt>Platform</dt>
-        <dd>{platform}</dd>
-      </dl>
     </Disclosure>
   )
 }

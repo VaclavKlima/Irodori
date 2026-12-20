@@ -1,5 +1,14 @@
 import type { ElectronApplication } from '@playwright/test'
 import type { ChildProcess } from 'node:child_process'
+import type { DesktopUpdateConfig } from '../src/main/desktop-update-source'
+export interface DesktopUpdateFixture {
+  version: string
+  highlights: string
+  config: DesktopUpdateConfig | null
+  signed: string | null
+  hostRuntime?: boolean
+  managed?: true | 'activation' | 'health-failure'
+}
 export interface WindowPolicyEvidence {
   mode: 'background' | 'foreground'
   pid: number
@@ -10,6 +19,7 @@ export interface WindowPolicyEvidence {
 export function prepareTestElectron(options: {
   userDataDir: string
   artifacts: string
+  desktopUpdates?: DesktopUpdateFixture
   entry?: 'index' | 'hdr-diagnostic'
   compiledRoot?: string
   env?: NodeJS.ProcessEnv
@@ -23,6 +33,7 @@ export function prepareTestElectron(options: {
 export function launchTestElectron(options: {
   userDataDir: string
   artifacts: string
+  desktopUpdates?: DesktopUpdateFixture
   entry?: 'index' | 'hdr-diagnostic'
   compiledRoot?: string
   args?: string[]

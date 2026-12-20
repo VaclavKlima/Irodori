@@ -3,7 +3,53 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { BrowseCatalogChangedError } from '../shared/browse'
 import { CollectionChangedError } from '../shared/collections'
 import type { AppInfo, IrodoriApi, LibraryEvent } from '../shared/contracts'
+import { canUpdateNow, type UpdateView } from '../shared/desktop-updates'
 import { MergeError, type MergeFailure } from '../shared/merge'
+
+// Require the corresponding trusted click (including keyboard activation) in
+// the isolated world. A renderer call or a synthetic click is not consent.
+let updateClick: {
+  event: MouseEvent
+  button: HTMLButtonElement
+  action?: string
+  id?: string
+} | null = null
+let updateView: UpdateView | undefined
+window.addEventListener(
+  'click',
+  (event) => {
+    const button =
+      event.target instanceof Element
+        ? event.target.closest<HTMLButtonElement>(
+            '#status-update button, #update-control > button[data-update-action="update-now"]',
+          )
+        : null
+    updateClick =
+      event.isTrusted && button && !button.disabled
+        ? { event, button, action: button.dataset.updateAction, id: button.dataset.offer }
+        : null
+  },
+  true,
+)
+window.addEventListener('click', () => {
+  updateClick = null
+})
+
+// Watch only the lifetime of this trusted action. Input can start a draft
+// before any edit reaches main. Never swallow events or infer consent from
+// inactivity; the only additional message this observer can send is a veto.
+function updateNow(id: string) {
+  const watch = new AbortController()
+  const interrupt = (event: Event) => {
+    if (!event.isTrusted) return
+    watch.abort()
+    // A changed document, expired offer or finished shutdown can retire it first.
+    void ipcRenderer.invoke('updates:action', id, 'keep-editing').catch(() => {})
+  }
+  for (const type of ['pointerdown', 'keydown', 'click', 'beforeinput', 'wheel', 'drop'])
+    window.addEventListener(type, interrupt, { capture: true, passive: true, signal: watch.signal })
+  return ipcRenderer.invoke('updates:action', id, 'update-now').finally(() => watch.abort())
+}
 
 async function editTransferResult<T>(response: Promise<{ result: T; error?: string }>): Promise<T> {
   const value = await response
@@ -403,6 +449,73 @@ const api: IrodoriApi = {
   updateLensSettings: (id, kind, enabled) =>
     editTransferResult(ipcRenderer.invoke('lens:update', id, kind, enabled)),
   getAppInfo: (): Promise<AppInfo> => ipcRenderer.invoke('app:get-info'),
+  startDesktopUpdates: async () => {
+    const result = await ipcRenderer.invoke('updates:start')
+    updateView = result.view
+    return result
+  },
+  onDesktopUpdates: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, view: UpdateView) => {
+      updateView = view
+      listener(view)
+    }
+    ipcRenderer.on('updates:changed', handler)
+    return () => ipcRenderer.removeListener('updates:changed', handler)
+  },
+  checkForUpdates: () => ipcRenderer.invoke('updates:check'),
+  setAutomaticUpdates: (enabled) => ipcRenderer.invoke('updates:automatic', enabled),
+  dismissUpdate: (id, choice) => ipcRenderer.invoke('updates:dismiss', id, choice),
+  openUpdateLink: (id, link) => {
+    const click = updateClick
+    updateClick = null
+    if (
+      !click?.event.eventPhase ||
+      click.button.dataset.updateLink !== link ||
+      updateView?.offer?.id !== id
+    )
+      return Promise.reject(new Error('Choose an update link to open it.'))
+    return ipcRenderer.invoke('updates:link', id, link)
+  },
+  actOnUpdate: (id, action) => {
+    const click = updateClick
+    updateClick = null
+    const offer = updateView?.offer
+    if (
+      !click?.event.eventPhase ||
+      click.action !== action ||
+      click.id !== id ||
+      !offer?.install ||
+      offer.id !== id ||
+      !click.button.isConnected
+    )
+      return Promise.reject(new Error('Choose an action on the current update.'))
+    if (action === 'update-now') {
+      if (
+        !canUpdateNow(offer) ||
+        !click.button.matches('#update-control > button') ||
+        !click.button.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
+        click.button.textContent !== 'Update & restart'
+      )
+        return Promise.reject(new Error('Choose Update & restart for a routine release.'))
+      return updateNow(id)
+    }
+    if (action === 'download' || action === 'restart') {
+      const sheet = click.button.closest('#status-update')
+      const warnings = sheet?.querySelectorAll<HTMLElement>('[data-migration-warning]')
+      const expected = offer.changes.filter((entry) => entry.migrationWarning)
+      if (
+        !warnings ||
+        expected.length !== warnings.length ||
+        expected.some(
+          (entry, i) =>
+            !warnings[i].checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
+            warnings[i].textContent !== `${entry.version} · ${entry.migrationWarning}`,
+        )
+      )
+        return Promise.reject(new Error('Review the update warnings first.'))
+    }
+    return ipcRenderer.invoke('updates:action', id, action)
+  },
   getPerformanceSample: () => ipcRenderer.invoke('app:performance-sample'),
   getEditSaveStatus: () => ipcRenderer.invoke('edits:save-status'),
   dismissEditSaveFailure: (attempt) => ipcRenderer.invoke('edits:dismiss-save-failure', attempt),

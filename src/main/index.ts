@@ -21,6 +21,7 @@ import { APP_NAME, APP_TITLE } from '../shared/app-identity'
 import { BrowseCatalogChangedError } from '../shared/browse'
 import { CollectionChangedError } from '../shared/collections'
 import type { AppInfo } from '../shared/contracts'
+import type { UpdateAction } from '../shared/desktop-updates'
 import { SDR_TARGET } from '../shared/hdr'
 import { mergeFailure } from '../shared/merge'
 import {
@@ -31,6 +32,7 @@ import {
 import { validatePhotoDiagnosticsRequest } from '../shared/photo-diagnostics'
 import { configureAppIdentity } from './app-identity'
 import { configureDesktopIdentity, desktopIcon } from './desktop-identity'
+import { appUpdates } from './desktop-update-app'
 import { DisplayState } from './display-state'
 import { MutterOutputModes, usesMutterOutputModes } from './mutter-output-mode'
 import { connectDevelopmentSupervisor } from './development-lifecycle'
@@ -77,6 +79,8 @@ const sdrCompatibility = configureWaylandGraphics(
 let displayState: DisplayState
 
 let mainWindow: BrowserWindow | null = null
+let workspaceDocument: Electron.WebFrameMain | null = null
+let updates: ReturnType<typeof appUpdates> | undefined
 let library: PhotoLibrary | undefined
 let resourceService: ResourceService | undefined
 let nativeCpu: NativeMaskController | undefined
@@ -236,6 +240,7 @@ async function navigateAgentPhoto(target: AgentNavigation, signal: AbortSignal) 
 async function captureAgentContext(): Promise<EditorContextSnapshot> {
   if (quitPending)
     throw new Error('Finish closing the application before submitting another request.')
+  updates?.interruptRestart()
   const contents = mainWindow?.webContents
   if (!contents || contents.isDestroyed()) throw new Error('The editor context is unavailable.')
   const snapshot = await new Promise<EditorContextSnapshot>((resolve, reject) => {
@@ -366,15 +371,18 @@ const shutdown = new ShutdownCoordinator({
     return choice === 'Quit anyway' ? 'quit' : choice === 'Retry saving' ? 'retry' : 'keep'
   },
   sealAdmission() {
+    void updates?.stop()
     library?.stopAdmission()
   },
   async flushWorkspace() {
-    // This is a best-effort checkpoint; a missing document retains its last durable state.
+    // Best effort on ordinary quit; an update requires a positive acknowledgement.
     const result = await flushRenderer(mainWindow?.webContents, ipcMain, 'workspace')
     if (result.status !== 'saved') console.warn('Workspace checkpoint retained:', result.reason)
+    return result
   },
   async cleanup() {
     await closeServices([
+      () => updates?.stop(),
       () => agentSessions?.close(),
       () => editorEndpoint?.close(),
       () => library?.drainAcceptedWork(),
@@ -404,6 +412,7 @@ function showShutdownDialog(options: Electron.MessageBoxOptions) {
 }
 
 function requestQuit(reason: import('./shutdown').ShutdownReason = 'quit') {
+  updates?.interruptRestart()
   const request = () => shutdown.request(reason)
   if (reason === 'development-lost') return (developmentRecovery ??= startupReady.then(request))
   return startupReady.then(request)
@@ -458,18 +467,31 @@ function createWindow(): void {
   })
   mainWindow = window
   installWaylandDisplayRefresh(window, app.commandLine.getSwitchValue('ozone-platform'))
+  const contents = window.webContents
+  const leave = () => {
+    // A real interruption during either save must still veto restart. Only
+    // our own final cleanup is expected to destroy the original document.
+    if (closingRenderer !== contents) updates?.interruptRestart()
+  }
   const releasePreview = () => {
+    leave()
+    workspaceDocument = null
     void library?.outputProofs?.disposeOwner('dialog').catch(() => undefined)
     void nativeCpu?.reset().catch((error: unknown) => console.warn('CPU preview cleanup:', error))
     library?.releaseForegroundActivities()
     library?.retouch?.setPhoto(null)
     void library?.fullPreviews.release().catch(() => undefined)
   }
-  window.webContents.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => {
-    if (isMainFrame && !inPlace) releasePreview()
+  window.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) releasePreview()
   })
   window.webContents.on('render-process-gone', releasePreview)
   window.webContents.on('destroyed', releasePreview)
+  if (updates?.managed) {
+    window.on('blur', leave)
+    window.on('hide', leave)
+    window.on('minimize', leave)
+  }
   window.on('blur', () => {
     library?.releaseForegroundActivities()
     if (!window.webContents.isDestroyed()) window.webContents.send('window:blur')
@@ -541,6 +563,72 @@ app
 
     resourceService = new ResourceService(app.getPath('userData'))
     await resourceService.open()
+
+    const service = appUpdates((view) => {
+      if (mainWindow && !mainWindow.webContents.isDestroyed())
+        mainWindow.webContents.send('updates:changed', view)
+    })
+    updates = service
+    handleLibraryRequest('updates:start', (event) => {
+      trusted(event)
+      return service.start(async () => {
+        const encoder = await library?.getExportCapabilities()
+        trusted(event)
+        if (
+          !workspaceDocument ||
+          workspaceDocument !== event.senderFrame ||
+          !encoder?.hdrAvailable ||
+          !nativeCpu ||
+          quitPending
+        )
+          throw new Error('The restored editor is not ready to acknowledge an update.')
+      })
+    })
+    if (service.managed) {
+      handleLibraryRequest('updates:action', (event, id: string, action: UpdateAction) => {
+        trusted(event)
+        const frame = event.senderFrame
+        if (!frame || frame !== workspaceDocument || (quitPending && action !== 'keep-editing'))
+          throw new Error('No active update document.')
+        const idle = () => {
+          if (!library || picking || library.hasActiveTask() || agentSessions?.hasActiveRequest())
+            return false
+          const saves = library.editSaves.snapshot()
+          return !saves.saving && !saves.failures.length
+        }
+        const current = () => idle() && frame === workspaceDocument && !quitPending
+        return service.act(id, action, {
+          idle: current,
+          shutdown: (drained, authorized) =>
+            shutdown.requestUpdate(() => authorized() && idle(), drained),
+          retrySave: async () => {
+            if (quitPending || !library || library.hasActiveTask()) return false
+            const result = await flushRenderer(mainWindow?.webContents, ipcMain, 'edits', {
+              kind: 'all',
+            })
+            if (result.status !== 'saved' || !current()) return false
+            const workspace = await flushRenderer(mainWindow?.webContents, ipcMain, 'workspace')
+            return workspace.status === 'saved' && current()
+          },
+        })
+      })
+    }
+    handleLibraryRequest('updates:check', (event) => {
+      trusted(event)
+      if (!quitPending) return service.check()
+    })
+    handleLibraryRequest('updates:automatic', (event, enabled) => {
+      trusted(event)
+      return service.setAutomatic(enabled)
+    })
+    handleLibraryRequest('updates:dismiss', (event, id, choice) => {
+      trusted(event)
+      return service.dismiss(id, choice)
+    })
+    handleLibraryRequest('updates:link', (event, id, link) => {
+      trusted(event)
+      if (!quitPending) return service.openLink(id, link)
+    })
 
     const performanceSampler = new PerformanceSampler()
     handleLibraryRequest('app:performance-sample', (event) => {
@@ -674,8 +762,12 @@ app
       })
       readModes()
     }
-    powerMonitor.on('suspend', () => library?.releaseForegroundActivities())
+    powerMonitor.on('suspend', () => {
+      updates?.interruptRestart()
+      library?.releaseForegroundActivities()
+    })
     powerMonitor.on('resume', () => {
+      updates?.resume()
       displayState.invalidate('Rechecking display after resume.')
       refreshDisplay()
     })
@@ -802,6 +894,11 @@ app
       folderLibraryRoot,
       new PreviewProcess(),
       (event) => {
+        if (
+          (event.tasksChanged && library?.hasActiveTask()) ||
+          (!quitPending && (event.editSaveStatus || event.editsChanged || event.depthDraft))
+        )
+          updates?.interruptRestart()
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('library:event', event)
           if (event.folderDiscoveryMessage && !quitPending)
@@ -1646,9 +1743,12 @@ app
       trusted(event)
       return library!.getCollectionPolicy()
     })
-    handleLibraryRequest('workspace:get', (event) => {
+    handleLibraryRequest('workspace:get', async (event) => {
       trusted(event)
-      return library!.getWorkspaceState()
+      const state = await library!.getWorkspaceState()
+      trusted(event)
+      workspaceDocument = event.senderFrame
+      return state
     })
     handleLibraryRequest(
       'workspace:save',

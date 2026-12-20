@@ -1,4 +1,5 @@
 .app {
+  --editor-gap: 10px;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -19,6 +20,9 @@
   z-index: 1;
   box-shadow: 0 1px var(--line);
   -webkit-app-region: drag;
+}
+.appHeader:has([aria-controls='status-update']) {
+  z-index: 20;
 }
 .brand {
   display: flex;
@@ -118,7 +122,6 @@
   font-size: 12px;
 }
 .editor {
-  --editor-gap: 10px;
   display: grid;
   grid-template-columns: var(--photos-width) minmax(0, 1fr) var(--inspector-width);
   grid-template-rows: minmax(0, 1fr);
@@ -875,7 +878,7 @@
   padding: 2px;
 }
 @media (max-width: 1199px) {
-  .editor {
+  .app {
     --editor-gap: 8px;
   }
 }

@@ -1,17 +1,24 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'electron-vite'
 import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { cp, mkdir } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import { desktopUpdateSource } from './src/main/desktop-update-source'
 import { nativeEncoderPath } from './src/main/export/encoder'
 import { nativeCpuExecutable } from './src/main/native-cpu-executable'
 import { prepareNativeRawExecutable } from './src/main/native-raw-executable'
 
 export default defineConfig(({ command }) => {
   const nonce = command === 'serve' ? randomBytes(18).toString('base64') : undefined
+  // Release engineering supplies only a reviewed public configuration at build time.
+  const input = command === 'build' && process.env.IRODORI_DESKTOP_UPDATE_CONFIG
+  const updateConfig = input ? JSON.parse(readFileSync(input, 'utf8')) : null
+  if (input) desktopUpdateSource(updateConfig)
 
   return {
     main: {
+      define: { __IRODORI_DESKTOP_UPDATE_CONFIG__: JSON.stringify(updateConfig) },
       plugins: [
         {
           name: 'irodori-opencv-runtime',

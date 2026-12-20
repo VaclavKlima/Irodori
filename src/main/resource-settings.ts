@@ -251,7 +251,7 @@ export interface ResourceSettingsFiles {
   remove: (path: string) => Promise<void>
 }
 
-const settingsFiles: ResourceSettingsFiles = {
+export const settingsFiles: ResourceSettingsFiles = {
   read: readBounded,
   prepareDirectory: async (path) => {
     await mkdir(path, { recursive: true, mode: 0o700 })

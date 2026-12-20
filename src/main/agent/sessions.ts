@@ -81,6 +81,9 @@ export class AgentSessions {
   get() {
     return { ...this.state, output: this.output.map((value) => ({ ...value })) }
   }
+  hasActiveRequest() {
+    return !!this.transition || !!this.gate?.active
+  }
   private update(status: AgentSessionState['status'], message: string) {
     this.state = { ...this.state, status, message, resumable: !!this.conversation }
     this.options.onState({ ...this.state })
