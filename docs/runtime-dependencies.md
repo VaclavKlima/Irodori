@@ -18,6 +18,23 @@ The main process owns a versioned, 2 GiB LRU cache under `library/cache/previews
 
 These PNGs are disposable SDR display assets, not high-bit-depth editing intermediates. Future editing must decode originals and version its rendering policy. The Sony fixture's decoded visible image is 5496 × 3672, slightly smaller than its metadata dimensions.
 
+## HEIC stills
+
+The bundled sharp binaries read HEIF headers but do not include an HEVC decoder.
+The [Node worker](../src/main/processing/heic-codec.ts) exchanges bounded
+byte streams with a [checksummed helper](../assets/app/heic/README.md), never
+loading a second library into sharp or Electron. Only capability discovery
+runs from main. The helper uses [ImageIO/Core Image](../native/heic/macos.m)
+on Apple Silicon or [system libheif](../native/heic/linux.c) on Linux.
+Container inspection, gain reconstruction and output metadata are shared.
+No HEVC encoder or decoder, intermediary JPEG or download is required in
+the application package. The system needs a decoder for import and both
+directions for HEIC export. Missing support never selects a different format.
+
+The [`heic` verification target](../tests/heic.spec.ts) uses
+[generated charts](../assets/tests/images/raster/heic/README.md), not a
+camera compatibility certification.
+
 ## Packaging contract
 
 The [host-native desktop package](desktop-integration.md) is an unpacked, unsigned application, not a public installer:

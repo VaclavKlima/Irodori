@@ -1,20 +1,20 @@
 # Final-output-size proof — TODO #47
 
-Custom JPEG export includes **Output preview**, with independently scrolling
+Custom JPEG and HEIC export includes **Output preview**, with independently scrolling
 settings beside a neutral photograph canvas and fixed Back, Cancel and Export
 actions. Quick export retains its existing chooser. This feature previews an
-actual temporary JPEG, including compression, at its effective export dimensions.
+actual temporary file, including compression, at its effective export dimensions.
 It requires no destination and changes neither photo history nor Last custom.
 
 ## Interaction
 
 Choose **Preview output** to generate the first proof. Pixel-affecting changes
-(effective SDR/HDR output, quality, size or output sharpening) cancel obsolete work, retain the
+(file format, effective SDR/HDR output, quality, size or output sharpening) cancel obsolete work, retain the
 previous image with **Preview out of date**, and require **Update preview**.
 Names, metadata, collision handling and destination do not invalidate pixels.
 Export remains available with valid settings, including without a proof.
 
-The caption identifies the output filename, SDR/HDR, JPEG quality, dimensions and
+The caption identifies the output filename, SDR/HDR, format, quality, dimensions and
 Original size or Lanczos3. Fit never enlarges. At 100%, one output pixel equals
 one CSS pixel, independent of device density. The shared geometry, wheel and pan
 controllers support pointer anchoring, middle/primary drag, Ctrl-wheel, ordinary
@@ -22,7 +22,7 @@ wheel panning, a native zoom select and keyboard F/0 (Fit), 1 (100%), +/− and 
 panning (Shift for larger steps). These keys stay inside the focused proof region.
 
 The caption also reports the [output-sharpening strength](output-sharpening.md)
-baked into the displayed JPEG. A stale proof retains its own strength caption.
+baked into the displayed image. A stale proof retains its own format and strength caption.
 
 Previous/Next traverse the frozen export set without changing library selection.
 The initial proof photograph is the Editor active or Library focused target when
@@ -32,7 +32,7 @@ Local Auto/HDR/SDR display choice persists through batch proof navigation and
 starts from the current workspace display preference. It writes no preference.
 The proof uses the Editor's monitor capability rules: on GNOME Wayland, an SDR
 or unconfirmed output shows the embedded SDR primary even if the screen reports
-positive headroom. Switching the display does not re-encode the JPEG.
+positive headroom. Switching the display does not re-encode the file.
 
 The underlying Editor stays mounted. The existing suspension path stops its
 processing and presentation while Custom proofing is open and preserves its view.
@@ -48,8 +48,8 @@ Expired, changed or disposed preparations require reopening Export. Proof identi
 includes these fields and canonical pixel options; it excludes naming/metadata.
 
 The existing `ExportProcess` runs the normal crop, detail, point rendering,
-Lanczos3 and JPEG encoder stages. It resolves only after the exporter exits.
-An independently owned bundled-Node `PreviewProcess` then decodes the JPEG; decoder
+Lanczos3 and selected encoder stages. It resolves only after the exporter exits.
+An independently owned bundled-Node `PreviewProcess` then decodes the output; proof decoder
 and encoder heaps never coexist. SDR frames have validated dimensions, length and
 SHA-256. HDR decoding retains authored Rec.2020 content and the independently
 decoded SDR primary. The viewers use neutral controls, with no repeated crop,
@@ -62,7 +62,7 @@ its candidate; Console requests cannot cancel dialog work. At most two completed
 descriptors coexist while a displayed proof is replaced or a Console overview is
 returned. Requests are bounded and carry distinct tokens. The normal scheduler,
 export source protection, working-source leases, RAM/VRAM admission and 2 GiB
-preview storage budget apply. Decoder admission accounts for JPEG/codec, primary,
+preview storage budget apply. Decoder admission accounts for compressed input, codec, primary,
 HDR and overview allocations in addition to existing image owners. Oversized work
 is refused without changing the requested dimensions or quality.
 
@@ -78,7 +78,7 @@ persistent proof cache, catalog migration or alternative rendering backend is ad
 
 Optional [detail inspection](detail-inspection.md) adds photo-grid regions mapped
 to export-native pixels, independent transfer encoding and matched neutral
-Before/After proofs. Each complete JPEG is encoded/decoded before extraction;
+Before/After proofs. Each complete export is encoded/decoded before extraction;
 the legacy overview below remains available when inspection options are omitted.
 
 `irodori_get_output_proof` takes `preparationId`, `photoId`, validated full export
@@ -88,10 +88,10 @@ photo target. It uses exactly the same proof service as the dialog.
 
 The response includes source revision, pixel identity, output dimensions, quality,
 resize method and pipeline versions plus a clearly labelled **SDR overview of the
-decoded JPEG primary**. Overview dimensions are separate from output dimensions;
+decoded JPEG or HEIC primary**. Overview dimensions are separate from output dimensions;
 the overview has a longest edge of at most 1024 pixels and a JPEG payload of at
 most 1 MiB. Only the overview can use a smaller edge for high-entropy images;
-the actual JPEG and full decoded planes keep the requested dimensions/quality.
+the actual export and full decoded planes keep the requested dimensions/quality.
 Full-resolution/HDR inspection belongs to the dialog. Full assets are
 released before the response returns. The existing compact edited-photo preview
 tool retains its separate role and unchanged limits.

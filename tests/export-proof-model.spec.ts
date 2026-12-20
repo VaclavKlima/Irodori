@@ -25,6 +25,8 @@ test('proof pixel identity ignores destination-independent naming/metadata and c
   ] as Partial<ExportOptions>[])
     expect(outputProofPixelKey({ ...options, ...patch }, true)).toBe(key)
   expect(outputProofPixelKey({ ...options, output: 'hdr' }, true)).toBe(key)
+  expect(outputProofPixelKey({ ...options, format: 'jpeg' }, true)).toBe(key)
+  expect(outputProofPixelKey({ ...options, format: 'heic' }, true)).not.toBe(key)
   expect(outputProofPixelKey({ ...options, output: 'sdr' }, true)).not.toBe(key)
   expect(outputProofPixelKey({ ...options, quality: 80 }, true)).not.toBe(key)
   for (const outputSharpening of ['low', 'standard', 'high'] as const)

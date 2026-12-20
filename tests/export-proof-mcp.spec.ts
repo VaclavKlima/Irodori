@@ -81,6 +81,10 @@ for (const managed of [false, true])
             : (properties.exportRequest as { properties: Record<string, unknown> }).properties
                 .options
         ) as { properties: Record<string, unknown>; required: string[] }
+        expect(optionsSchema.properties.format).toMatchObject({
+          enum: ['jpeg', 'heic'],
+          default: 'jpeg',
+        })
         expect(optionsSchema.properties.outputSharpening).toMatchObject({
           enum: ['off', 'low', 'standard', 'high'],
           default: 'off',
@@ -100,6 +104,8 @@ for (const managed of [false, true])
       const capabilities = await call('irodori_get_export_capabilities', {})
       expect(capabilities.isError, JSON.stringify(capabilities.content)).not.toBe(true)
       expect(capabilities.structuredContent).toMatchObject({
+        formats: ['jpeg', 'heic'],
+        heic: { available: true, hdr: 'iso-21496-1' },
         outputSharpening: {
           modes: ['off', 'low', 'standard', 'high'],
           defaultMode: 'off',

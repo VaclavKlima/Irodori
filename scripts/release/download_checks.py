@@ -35,6 +35,9 @@ def audit_tree(root):
             if not path.is_file():
                 failures.append(f"Unexpected special file: {relative}")
                 continue
+            if name.startswith(("libx265.", "libde265.", "libheif.", "libheif-")) and (
+                    ".so" in name or name.endswith((".a", ".dylib", ".wasm"))):
+                failures.append(f"Unexpected bundled system HEIF library: {relative}")
             count += 1
             suffix = b""
             with path.open("rb") as stream:
@@ -56,6 +59,16 @@ def check_native_checksum(directory):
     expected, name = records[0]
     if sha256(directory / name) != expected:
         raise ValueError(f"Native executable changed: {name}")
+
+
+def check_system_heic(app):
+    directory = app / "out/main/heic"
+    expected = {"irodori-heic", "LICENSE-MIT", "SHA256SUMS"}
+    if {p.name for p in directory.iterdir()} != expected or any(
+            p.is_symlink() or not p.is_file() for p in directory.iterdir()):
+        raise ValueError("Only the system HEIC adapter, checksum and notice may ship.")
+    if (directory / "SHA256SUMS").read_text() != f"{sha256(directory / 'irodori-heic')}  irodori-heic\n":
+        raise ValueError("Unexpected system HEIC adapter checksum.")
 
 
 def audit_sky_edition(app, notice, original_notice, edition):

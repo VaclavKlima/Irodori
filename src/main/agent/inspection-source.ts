@@ -1,4 +1,5 @@
 import { isUpscaled, workingGeometry } from '../../shared/upscaling'
+import { authoredGainMap } from '../../shared/lens'
 import { createHash } from 'node:crypto'
 import { croppedMaskGeometry, identityMaskGeometry } from '../../shared/mask-geometry'
 import { neutralAdjustments } from '../../shared/adjustments'
@@ -54,7 +55,7 @@ export function inspectionContext(
       }),
     )
     .digest('hex')
-  const authored = source.processing.metadata.hdrJpeg
+  const authored = authoredGainMap(source.processing.metadata)
   const baseGeometry =
     size.maskGeometry ?? size.hdr?.maskGeometry ?? identityMaskGeometry(size.width, size.height)
   return {

@@ -133,6 +133,8 @@ Before exporting the valley, compare the fine branches rather than the empty sky
 
 Open JPEG, PNG, TIFF and supported Sony ARW captures (tested on ZV-1 and ZV-1A). Export individual photos or a batch as SDR or gain-map HDR JPEG. [Sony RAW HDR preview](docs/hdr-processing.md) and [bracket merging](docs/merge-processing.md) are experimental; broader HDR formats are [planned](docs/features/hdr-file-support.md).
 
+The development version opens [HEIC and HEIF stills](docs/using-irodori.md#open-your-photos), including supported Apple and ISO HDR gain maps. Choose **Export → Custom… → File format → HEIC** for SDR or ISO gain-map HEIC output. This uses built-in macOS support or system libheif and HEVC plugins on Linux. It is not in the 0.3.11 downloads.
+
 See the [photo guide](docs/using-irodori.md) for browsing, comparing, moving edits between devices and using the optional online Console.
 
 ## Contribute

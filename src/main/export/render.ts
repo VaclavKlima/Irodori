@@ -1,24 +1,26 @@
 import { ExifTool } from 'exiftool-vendored'
 import { createHash } from 'node:crypto'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import type { ExportWorkerPhase } from '../../shared/export'
 import {
   ExportResourceError,
+  exportHeicEncodePlan,
   exportSdrEncodePlan,
   requireExportAllocation,
 } from '../../shared/export-resources'
 import type { ManagedImageBytes } from '../../shared/resource-policy'
 import { encodeExportHdr } from './encoder'
+import { encodeHeic, openHeic } from '../processing/heic-codec'
 import { validatePrimary } from './jpeg'
 import { exportRenditions } from './renditions'
 import type { ExportDiagnostics, ExportRenderJob, ExportRenderResult } from './types'
 
-/** Construct a small EXIF allowlist before HDR packaging; never copy source metadata wholesale. */
+/** Construct a small EXIF allowlist before packaging; never copy source metadata wholesale. */
 async function metadata(
   job: ExportRenderJob,
-): Promise<Record<string, Record<string, string>> | undefined> {
+): Promise<{ jpeg?: Record<string, Record<string, string>>; heic?: Buffer } | undefined> {
   if (job.options.metadata === 'none' || job.source.photo.assetKind === 'derived') return undefined
   const tool = new ExifTool({ maxProcs: 1 })
   try {
@@ -57,7 +59,20 @@ async function metadata(
         copy(name, ifd2)
       copy('ISO', ifd2, 'ISOSpeedRatings')
     }
-    return { IFD0: ifd0, IFD2: ifd2 }
+    if (job.options.format === 'heic') {
+      const tags = Object.entries({ ...ifd0, ...ifd2 })
+      if (!tags.length) return undefined
+      // Serialize only the selected tags into a new TIFF block. Never rewrite a gain-map container.
+      const path = join(job.directory, 'allowed.exif')
+      await tool.write(
+        path,
+        Object.fromEntries(
+          tags.map(([key, value]) => [`EXIF:${key === 'ISOSpeedRatings' ? 'ISO' : key}`, value]),
+        ),
+      )
+      return { heic: await readFile(path) }
+    }
+    return { jpeg: { IFD0: ifd0, IFD2: ifd2 } }
   } finally {
     await tool.end()
   }
@@ -74,12 +89,15 @@ export async function renderExport(
   let metadataMs = 0,
     sdrEncodeMs = 0
   const admission =
+    job.codecAdmission ??
     job.outputSharpeningAdmission ??
     job.detailAdmission ??
     job.cropAdmission ??
     job.resizeAdmission ??
     job.preparedMaskStack?.admission ??
     job.primaryPreparedMaskStack?.admission
+  const heic = job.options.format === 'heic'
+  if (heic && (!admission || job.inspection)) throw new Error('Invalid HEIC export admission.')
   let sdrMemory: ReturnType<typeof exportSdrEncodePlan> | undefined
   const pendingTags = metadata(job).finally(() => {
     metadataMs = performance.now() - metadataStarted
@@ -106,7 +124,7 @@ export async function renderExport(
     if (plan) requireExportAllocation(plan)
     sdrMemory = plan
     let encoder = sharp(rgb, { raw: { ...geometry, channels: 3 } }).withIccProfile('srgb')
-    if (exif) encoder = encoder.withExif(exif)
+    if (exif?.jpeg) encoder = encoder.withExif(exif.jpeg)
     try {
       const output = await (
         job.inspection?.encoding === 'png'
@@ -126,8 +144,13 @@ export async function renderExport(
     }
   }
   const [rendered, tags] = await Promise.allSettled([
-    exportRenditions(job, undefined, (rgb, geometry, concurrent) =>
-      pendingTags.then((exif) => encodeSdr(rgb, geometry, exif, concurrent)),
+    exportRenditions(
+      job,
+      undefined,
+      heic
+        ? undefined
+        : (rgb, geometry, concurrent) =>
+            pendingTags.then((exif) => encodeSdr(rgb, geometry, exif, concurrent)),
     ).then((rendition) => {
       onProgress?.('rendition-rendered')
       return rendition
@@ -166,6 +189,46 @@ export async function renderExport(
       gpuPackingMs: rendition.diagnostics.gpuPackingMs,
       metadataMs,
     },
+  }
+  if (heic && admission) {
+    const { width, height } = geometry
+    const plan = exportHeicEncodePlan(width, height, job.hdr, admission)
+    requireExportAllocation(plan)
+    const started = performance.now()
+    const bytes = await encodeHeic(
+      rgb,
+      width,
+      height,
+      job.options.quality,
+      tags.value?.heic,
+      half,
+      contentHeadroom,
+    )
+    diagnostics.encoder = 'heic-system'
+    diagnostics.memory!.heic = plan
+    diagnostics.stages.heicEncodeMs = performance.now() - started
+    onProgress?.('heic-encoded')
+    const validation = performance.now()
+    if (bytes.length > plan.outputLimitBytes)
+      throw new ExportResourceError('The HEIC exceeded its admitted output storage.')
+    const { heic: info } = await openHeic(bytes, true)
+    if (
+      info.width !== width ||
+      info.height !== height ||
+      (job.hdr
+        ? info.gainMap?.state !== 'supported' ||
+          info.gainMap.encoding !== 'iso-21496-1-heic' ||
+          Math.abs(info.gainMap.headroom - contentHeadroom) > 0.0001
+        : info.gainMap !== undefined)
+    )
+      throw new Error('The HEIC encoder did not preserve the requested geometry or gain map.')
+    const path = join(job.directory, 'output.heic')
+    await writeFile(path, bytes, { flag: 'wx' })
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    diagnostics.stages.validationAndWriteMs = performance.now() - validation
+    diagnostics.stages.workerMs = performance.now() - start
+    onProgress?.('output-validated-written')
+    return { path, sha256, diagnostics, sourceGeometry: rendition.sourceGeometry, geometry }
   }
   const sdr = await (rendition.earlyPrimary ?? encodeSdr(rgb, geometry, tags.value))
   onProgress?.('sdr-jpeg-obtained')

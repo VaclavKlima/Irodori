@@ -74,6 +74,15 @@ npm run setup:electron
 
 ### Native prerequisites
 
+For builds from the HEIC-enabled checkout, use Rust 1.88 or later and Cargo.
+The [system HEIC adapter](../assets/app/heic/README.md) builds automatically.
+On macOS use Xcode Command Line Tools with the macOS 26+ SDK. On Linux
+install `libheif` development headers (1.20+; `libheif-devel` on Fedora)
+and binutils (`readelf`). These are build prerequisites, not libraries to
+copy into the portable app. For HEIC at runtime, the Linux host needs
+`libheif.so.1` with HEVC decoder support (e.g. libde265) and an HEVC encoder
+(e.g. x265) for export. Plugin availability depends on the distribution.
+
 On **both platforms**, build the HDR clipping-mask helper before development or packaging:
 
 ```sh

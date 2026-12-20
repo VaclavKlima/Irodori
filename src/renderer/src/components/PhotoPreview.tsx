@@ -117,7 +117,7 @@ interface Props {
   comparison?: EditComparisonSession | null
   onEndComparison?: () => void
   previewPolicy: EditorPreviewPolicy
-  hdrJpeg?: boolean
+  authoredHdr?: boolean
   suspended?: boolean
   initialView?: PreviewViewState | null
   onViewChange?: (view: PreviewViewState) => void
@@ -234,7 +234,7 @@ export function PhotoPreview(props: Props) {
 
 function CurrentPhotoPreview({
   previewPolicy,
-  hdrJpeg = false,
+  authoredHdr = false,
   suspended = false,
   initialView = null,
   onViewChange,
@@ -458,7 +458,7 @@ function CurrentPhotoPreview({
     'canvas-unsupported',
   ].includes(displayTarget.capabilities?.failure ?? '')
   const holdAuthoredHdrSource = Boolean(
-    hdrJpeg &&
+    authoredHdr &&
     authoredHdrDemand &&
     authoredHdrDemand.monitor === monitorIdentity &&
     authoredHdrDemand.headroomStops > 0 &&
@@ -471,7 +471,7 @@ function CurrentPhotoPreview({
   useEffect(() => {
     if (
       !authoredHdrDemand ||
-      (hdrJpeg &&
+      (authoredHdr &&
         displayTarget.requested !== 'sdr' &&
         !compositorSdr &&
         monitorIdentity === authoredHdrDemand.monitor &&
@@ -486,7 +486,7 @@ function CurrentPhotoPreview({
     // A real display/source choice releases the interrupted HDR demand.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setAuthoredHdrDemand(null)
-  }, [authoredHdrDemand, hdrJpeg, displayTarget, monitorIdentity, headroomStops, compositorSdr])
+  }, [authoredHdrDemand, authoredHdr, displayTarget, monitorIdentity, headroomStops, compositorSdr])
   const firstSurfaceRequest = useMemo<HdrFirstSurfaceRequest | undefined>(() => {
     if (
       !photo ||
@@ -633,7 +633,7 @@ function CurrentPhotoPreview({
     const target = currentTarget.current,
       caps = target.capabilities
     if (
-      hdrJpeg &&
+      authoredHdr &&
       target.mode === 'hdr' &&
       target.requested !== 'sdr' &&
       caps?.monitor &&
@@ -656,7 +656,7 @@ function CurrentPhotoPreview({
       maskPublication.current = key
       setAnalysisPresentationSerial((value) => value + 1)
     }
-  }, [hdrJpeg, publishMaskPresentation])
+  }, [authoredHdr, publishMaskPresentation])
   const [cachedDisplayReady, setCachedDisplayReady] = useState(false)
   const [firstSurfaceReady, setFirstSurfaceReady] = useState(false)
   const [firstSurfacePainted, setFirstSurfacePainted] = useState(false)
@@ -2663,7 +2663,7 @@ function CurrentPhotoPreview({
               <button className={layout.secondaryButton} onClick={onImport}>
                 Import your first photos
               </button>
-              <span>JPEG · PNG · TIFF · Sony ARW</span>
+              <span>JPEG · PNG · TIFF · HEIC/HEIF · Sony ARW</span>
             </div>
           )}
         </div>

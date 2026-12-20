@@ -59,7 +59,6 @@ import { detailProofMemoryPlan, type DetailAdmission } from '../shared/detail-re
 import { validatePatch } from '../shared/edits'
 import {
   HDR_ADJUSTMENT_VERSION,
-  HDR_JPEG_SOURCE_VERSION,
   HDR_OUTPUT_VERSION,
   HDR_RAW_SOURCE_VERSION,
   HDR_SOURCE_VERSION,
@@ -81,7 +80,7 @@ import {
 import type { HdrPhotoPixel } from '../shared/hdr-pixel'
 import { HDR_RENDERING_TABLE_HASHES } from '../shared/hdr-rendering-tables'
 import type { HdrAnalysisDomain, HdrPhotoStatistics } from '../shared/hdr-statistics'
-import type { LensSettings, ProcessingOptions } from '../shared/lens'
+import { authoredGainMap, type LensSettings, type ProcessingOptions } from '../shared/lens'
 import { retouchPixelIdentity, type RetouchRenderRepair } from '../shared/retouch-render'
 import { retouchSourceKind, retouchSourceRequirement } from './retouch/eligibility'
 import { NATIVE_HDR_MASK_VERSION, type NativeHdrMaskRequest } from '../shared/native-hdr-mask'
@@ -157,6 +156,7 @@ import { maskEdgeMemoryPlan, maskEdgePixelIdentity } from '../shared/mask-edges'
 import { spatialExecutionBackend } from './processing/spatial-backend'
 import type { WorkScheduler } from './work-scheduler'
 import {
+  rasterSourceVersion,
   validateWorkingAsset,
   workingSourceIdentity,
   type WorkingAssetLease,
@@ -857,7 +857,7 @@ export class FullPreviews {
         true,
         !prepareSdrPixels &&
           options.processing === 'hdr-v1' &&
-          !(rendition === 'sdr' && options.metadata.hdrJpeg),
+          !(rendition === 'sdr' && authoredGainMap(options.metadata)),
         rendition === 'sdr',
         undefined,
         rendererReservation,
@@ -1306,7 +1306,7 @@ export class FullPreviews {
     const maskedTexture = hasMaskedTexture({ localMasks: masks })
     if (
       (resources.layers || maskedTexture || isUpscaled(prepared.options.upscaling)) &&
-      (prepared.options.processing !== 'hdr-v1' || prepared.options.metadata.hdrJpeg)
+      (prepared.options.processing !== 'hdr-v1' || authoredGainMap(prepared.options.metadata))
     ) {
       await this.admitRasterPresentation(crop, resources.bytes, maskedTexture, signal)
     }
@@ -1526,7 +1526,7 @@ export class FullPreviews {
               }
             }
             if (workingOnly && options?.processing !== 'hdr-v1') return null
-            if (workingOnly && preferPrimary && options?.metadata.hdrJpeg) return null
+            if (workingOnly && preferPrimary && authoredGainMap(options?.metadata)) return null
             if (
               options &&
               (isUpscaled(options.upscaling) ||
@@ -1582,7 +1582,7 @@ export class FullPreviews {
               else if (options.depthBlur) request.firstDecline = 'unsupported-first-surface-view'
               else if (options.retouch?.length)
                 request.firstDecline = 'retouch-requires-complete-working-source'
-              else if (options.metadata.mergeMaster || options.metadata.hdrJpeg)
+              else if (options.metadata.mergeMaster || authoredGainMap(options.metadata))
                 request.firstDecline = 'unsupported-first-surface-source'
               else if (workingOnly) options.firstSurface = request.first
             } else if (firstSurface) request.firstDecline = 'first-surface-unavailable'
@@ -1615,11 +1615,7 @@ export class FullPreviews {
                     .update(
                       JSON.stringify([
                         id,
-                        options.metadata.hdrJpeg
-                          ? workingOnly
-                            ? HDR_JPEG_SOURCE_VERSION
-                            : 'jpeg-sdr-primary-v1'
-                          : null,
+                        rasterSourceVersion(options.metadata, workingOnly),
                         options.processing ?? 'display-referred-v1',
                         options.processing === 'hdr-v1'
                           ? options.metadata.mergeMaster
@@ -1694,7 +1690,7 @@ export class FullPreviews {
                   options.metadata.hdrEligible &&
                   !options.workingAsset &&
                   !options.metadata.mergeMaster &&
-                  !options.metadata.hdrJpeg &&
+                  !authoredGainMap(options.metadata) &&
                   rendererReservation &&
                   this.firstConfiguration &&
                   cameraProfile(options.metadata.make ?? '', options.metadata.model ?? '')?.gpu
@@ -2030,7 +2026,8 @@ export class FullPreviews {
     const { id, token, abort } = request,
       signal = abort.signal,
       hdrSource =
-        options.processing === 'hdr-v1' && (!options.metadata.hdrJpeg || flags.workingOnly),
+        options.processing === 'hdr-v1' &&
+        (!authoredGainMap(options.metadata) || flags.workingOnly),
       upstreamKey = workingSourceIdentity(id, options, hdrSource),
       detail = resolveDetailSettings(options),
       gridControls = workingGridControls(options),
@@ -2129,7 +2126,7 @@ export class FullPreviews {
           options.metadata.hdrEligible &&
           !options.workingAsset &&
           !options.metadata.mergeMaster &&
-          !options.metadata.hdrJpeg &&
+          !authoredGainMap(options.metadata) &&
           flags.rendererReservation &&
           this.firstConfiguration &&
           cameraProfile(options.metadata.make ?? '', options.metadata.model ?? '')?.gpu
@@ -3134,7 +3131,7 @@ export class FullPreviews {
       throw new Error('HDR working data unavailable.')
     if (domain === 'output' && target.mode === 'sdr' && preview.linear.hdr.source.display)
       throw new Error(
-        'SDR output analysis of imported HDR JPEGs is unavailable. Use content-hdr or the SDR image histogram.',
+        'SDR output analysis of imported gain maps is unavailable. Use content-hdr or the SDR image histogram.',
       )
     const lease = this.acquire(new URL(preview.linear.url))
     if (!lease) throw new Error('HDR working data unavailable.')
@@ -3516,7 +3513,9 @@ export class FullPreviews {
       this.closed ||
       this.blocked.has(id) ||
       !this.original(id) ||
-      (rendition === 'primary' && options.processing === 'hdr-v1' && !options.metadata.hdrJpeg) ||
+      (rendition === 'primary' &&
+        options.processing === 'hdr-v1' &&
+        !authoredGainMap(options.metadata)) ||
       (options.metadata.mergeMaster && !isUpscaled(options.upscaling))
     )
       return

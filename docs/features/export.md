@@ -1,10 +1,12 @@
-# SDR and HDR JPEG export
+# SDR and HDR JPEG and HEIC export
 
 ## Status and scope
 
 Individual and batch **JPEG export** is implemented for the current managed-library sources. Quick presets produce ISO 21496-1 HDR JPEG for verified HDR Sony RAWs and durable merge masters and supported ISO HDR JPEGs, and SDR JPEG for ordinary raster photographs. Platform and reader evidence is recorded in [testing](../testing.md#jpeg-export). This bounded delivery does not complete the [full HDR roadmap](README.md#full-hdr-completion-checklist).
 
-Additional formats, broader HDR file import, watermarks and named export presets remain planned. [Output sharpening](output-sharpening.md) adds export-only Off/Low/Standard/High choices; its acceptance status is recorded separately.
+Custom also exports [SDR or ISO gain-map HEIC](hdr-file-support.md#heic-gain-maps). Quick presets remain JPEG, including for HEIC inputs. Last custom retains the chosen format. Additional formats, broader HDR file import, watermarks and named export presets remain planned. [Output sharpening](output-sharpening.md) adds export-only Off/Low/Standard/High choices; its acceptance status is recorded separately.
+
+HEIC export and output preview require a system encoder **and** decoder. Check `heic.available` in export capabilities and report `heic.reason` if unavailable. A saved HEIC preset stays disabled until support returns; it never silently writes a JPEG.
 
 ## User workflow
 
@@ -22,7 +24,7 @@ The chooser displays the photo count, expected HDR/SDR counts and remembered des
 
 JPEG quality 100 is lossy. Quick presets retain original basenames, rename collisions automatically, and keep camera/copyright metadata without location or private camera identifiers. Last custom is saved atomically with acceptance of a Custom job; cancelling the dialog or picker and using quick presets do not replace it.
 
-Custom offers Auto, SDR JPEG, or HDR JPEG (gain map). **Full working size** uses each photo's committed dimensions. **Longest edge** and **Fit within** reduce larger working images and preserve the aspect ratio. Set the working resolution in **Editor → Upscaling**. Last custom retains its sizing maxima and other preferences when opening settings from an older release. The accepted manifest freezes each photo's working settings and final size policy. Names, metadata and collision options apply to the entire selection. Explicit HDR reports how many selected sources are unsupported.
+Custom offers Auto, SDR, or HDR (gain map) in the selected file format. API and MCP requests may set `format: "heic"` or `format: "jpeg"`; omitted means JPEG. **Full working size** uses each photo's committed dimensions. **Longest edge** and **Fit within** reduce larger working images and preserve the aspect ratio. Set the working resolution in **Editor → Upscaling**. Last custom retains its sizing maxima and other preferences when opening settings from an older release. The accepted manifest freezes each photo's working settings and final size policy. Names, metadata and collision options apply to the entire selection. Explicit HDR reports how many selected sources are unsupported.
 
 Progress and retained results use Background tasks: exported, skipped, failed and cancelled counts, per-file errors, cancellation, dismissal and **Show in folder**. Accepted jobs protect their sources from Trash until each file finishes. Editing, browsing, organization and background import remain available. Cancelling preserves completed output and waits for publication in progress. Quit uses the existing task confirmation and cleanup.
 
@@ -35,7 +37,7 @@ the optional FSR decision remains separate backlog work. [Final-size proof](outp
 is implemented as Output preview in Custom export and through the shared Console API.
 
 Custom export expands into settings beside an independently scrolling proof
-canvas. **Preview output** encodes and decodes a temporary JPEG without choosing
+canvas. **Preview output** encodes and decodes a temporary JPEG or HEIC without choosing
 a destination. Pixel changes require **Update preview**; the previous proof stays
 visible with an out-of-date label. Native output-pixel inspection, frozen batch
 navigation, local HDR/SDR choice, ownership and limits are documented in the

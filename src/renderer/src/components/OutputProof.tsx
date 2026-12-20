@@ -11,7 +11,7 @@ import {
 } from 'react'
 import { neutralAdjustments } from '../../../shared/adjustments'
 import type { ExportOptions, ExportPreparation, ExportTarget } from '../../../shared/export'
-import { exportFilename } from '../../../shared/export'
+import { exportFilename, exportFormatLabel } from '../../../shared/export'
 import { outputSharpeningLabels } from '../../../shared/output-sharpening'
 import {
   outputProofDisplayTarget,
@@ -222,10 +222,10 @@ function ProofPhoto({
     <>
       <div className={styles.caption}>
         <span
-          title={exportFilename(target.filename, options.names, index)}
+          title={exportFilename(target.filename, options.names, index, options.format)}
           data-testid="output-proof-filename"
         >
-          {exportFilename(target.filename, options.names, index)}
+          {exportFilename(target.filename, options.names, index, options.format)}
         </span>
         <label>
           Display
@@ -251,8 +251,8 @@ function ProofPhoto({
         <div aria-live="polite">
           {proof && (
             <p data-testid="output-proof-metadata">
-              {proof.output === 'hdr' ? 'HDR JPEG' : 'SDR JPEG'} · Quality {proof.quality} ·{' '}
-              {proof.width} × {proof.height} ·{' '}
+              {proof.output.toUpperCase()} {exportFormatLabel(proof.format)} · Quality{' '}
+              {proof.quality} · {proof.width} × {proof.height} ·{' '}
               {proof.resizeMethod === 'original' ? 'Full working size' : 'Lanczos3'} · Output
               sharpening: {outputSharpeningLabels[proof.outputSharpening]}
             </p>
@@ -263,7 +263,7 @@ function ProofPhoto({
               : stale
                 ? 'Preview out of date'
                 : proof
-                  ? 'Decoded JPEG output'
+                  ? `Decoded ${exportFormatLabel(proof.format)} output`
                   : 'Generate a preview at the export dimensions.'}
           </p>
         </div>
@@ -398,7 +398,7 @@ function ProofCanvas({
   )
   const loaded = useCallback(() => setReady(true), [])
   useLayoutEffect(() => {
-    // A new JPEG, rendition or retry owns its own error and ready receipt.
+    // A new encode, rendition or retry owns its own error and ready receipt.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setReady(false)
     setFailure('')
@@ -646,5 +646,11 @@ function ProofPixels({
         })
     }
   }, [proof, hdr, previewPolicy, presenterRef, retirementRef, draw, failed, loaded])
-  return <canvas ref={canvas} className={styles.canvas} aria-label="Decoded JPEG output" />
+  return (
+    <canvas
+      ref={canvas}
+      className={styles.canvas}
+      aria-label={`Decoded ${exportFormatLabel(proof.format)} output`}
+    />
+  )
 }

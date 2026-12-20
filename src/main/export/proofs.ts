@@ -6,9 +6,13 @@ import { join } from 'node:path'
 import { retouchExportPolicy } from './retouch-policy'
 import { AGENT_PREVIEW_LIMIT } from '../../shared/agent'
 import { cropGeometry, identityCrop } from '../../shared/crop'
-import { exportGeometry } from '../../shared/export'
+import { exportFormatLabel, exportGeometry } from '../../shared/export'
+import { authoredGainMap } from '../../shared/lens'
+import { verifyHeicCodec } from '../processing/heic-codec'
+import { pipelineForFormat } from './pipeline'
 import { exportProofDecodePlan, requireExportAllocation } from '../../shared/export-resources'
 import {
+  HEIC_PROOF_VERSION,
   OUTPUT_PROOF_VERSION,
   outputProofPixelKey,
   validateOutputProofRequest,
@@ -181,7 +185,9 @@ export class OutputProofs {
     if (this.entries.size >= 2)
       throw new Error('Release the previous output preview before generating another.')
     const sourceLease = this.exports.acquireProofSource(request.preparationId, request.photoId)
-    const { pipeline } = sourceLease,
+    const pipeline = pipelineForFormat(sourceLease.pipeline, request.options.format),
+      heic = request.options.format === 'heic',
+      version = heic ? HEIC_PROOF_VERSION : OUTPUT_PROOF_VERSION,
       source =
         inspection?.label === 'before'
           ? neutralInspectionSource(sourceLease.source)
@@ -194,6 +200,7 @@ export class OutputProofs {
       directory = join(this.root, 'cache', 'output-proofs', id)
     let retained = false
     try {
+      if (heic) await verifyHeicCodec()
       await sourceLease.validate()
       signal.throwIfAborted()
       const pixelKey = outputProofPixelKey(request.options, source.hdr),
@@ -205,7 +212,7 @@ export class OutputProofs {
         throw new Error('The output preview original is damaged.')
       if (isUpscaled(source.processing.upscaling) || !source.processing.metadata.mergeMaster) {
         working = await this.acquireWorking(source, signal)
-        if (source.hdr && source.processing.metadata.hdrJpeg)
+        if (source.hdr && authoredGainMap(source.processing.metadata))
           primary = await this.acquireWorking(source, signal, 'primary')
       }
       const dimensions =
@@ -262,10 +269,12 @@ export class OutputProofs {
       primary = undefined
       signal.throwIfAborted()
       await sourceLease.validate()
-      const outputPaths = [
-        join(directory, 'render', 'output.jpg'),
-        ...(hdr ? [join(directory, 'render', 'encoder-output.jpg')] : []),
-      ]
+      const outputPaths = heic
+        ? [join(directory, 'render', 'output.heic')]
+        : [
+            join(directory, 'render', 'output.jpg'),
+            ...(hdr ? [join(directory, 'render', 'encoder-output.jpg')] : []),
+          ]
       if (!outputPaths.includes(result.path) || !result.geometry)
         throw new Error('Invalid encoded output preview.')
       const info = await lstat(result.path)
@@ -286,6 +295,7 @@ export class OutputProofs {
             : undefined
       const decodeJob = {
         ...result.geometry,
+        heic,
         hdr,
         admission: await this.admission(signal),
         ...(resolved ? { inspection: resolved } : {}),
@@ -297,6 +307,7 @@ export class OutputProofs {
           hdr,
           info.size,
           decodeJob.admission,
+          heic,
         ),
       )
       const decoded = await this.decode(result.path, join(directory, 'decoded'), decodeJob, signal)
@@ -317,7 +328,7 @@ export class OutputProofs {
       const identity = createHash('sha256')
         .update(
           JSON.stringify({
-            version: OUTPUT_PROOF_VERSION,
+            version,
             source: source.photo.id,
             revision: source.processing.revision,
             processing: source.processing,
@@ -366,12 +377,13 @@ export class OutputProofs {
       }
       const url = (name: string) => `irodori-photo://output-proof/${id}/${name}`
       const proof: OutputProof = {
-        version: OUTPUT_PROOF_VERSION,
+        version,
         id,
         identity,
         photoId: source.photo.id,
         revision: source.processing.revision,
         filename: source.photo.filename,
+        format: request.options.format ?? 'jpeg',
         output: hdr ? 'hdr' : 'sdr',
         quality: request.options.quality,
         outputSharpening: outputSharpeningMode(request.options),
@@ -570,10 +582,20 @@ export class OutputProofs {
           const image = this.entries.get(proof.id)?.inspection
           if (!image) throw new Error('Output inspection did not produce an image.')
           members.push(structuredClone(image))
-          const { version, output, quality, outputSharpening, width, height, pixelKey, pipeline } =
-            proof
+          const {
+            version,
+            format,
+            output,
+            quality,
+            outputSharpening,
+            width,
+            height,
+            pixelKey,
+            pipeline,
+          } = proof
           exportMetadata = {
             version,
+            format,
             output,
             quality,
             outputSharpening,
@@ -586,7 +608,7 @@ export class OutputProofs {
           this.overviewBytes += bytes
           retainedBytes += bytes
         } finally {
-          // Release full decoded planes before encoding/decoding the next complete JPEG.
+          // Release full decoded planes before encoding/decoding the next complete file.
           await this.release(owner, proof.id)
         }
       }
@@ -637,8 +659,7 @@ export class OutputProofs {
           overview: {
             width: entry.decoded.overview.width,
             height: entry.decoded.overview.height,
-            rendition:
-              'SDR overview of decoded JPEG primary; inspect full resolution in Output preview',
+            rendition: `SDR overview of decoded ${exportFormatLabel(proof.format)} primary; inspect full resolution in Output preview`,
             mimeType: 'image/jpeg',
             byteLength: bytes.byteLength,
           },

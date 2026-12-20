@@ -6,6 +6,7 @@ import {
   type EditTransferGroup,
 } from '../../../shared/edit-transfer'
 import type { EditingPreset } from '../../../shared/presets'
+import { authoredGainMap } from '../../../shared/lens'
 import styles from './ExportDialog.module.css'
 import dialogStyles from './PresetDialog.module.css'
 import { DEFAULT_PRESET_APPEARANCE, type PresetAppearance } from '../../../shared/preset-appearance'
@@ -58,7 +59,9 @@ export function PresetDialog({
         const allowed = editTransferGroups
           .filter((g) =>
             g.id === 'white-balance'
-              ? !!edits.whiteBalanceProfile && !edits.referenceWhiteBalance && !edits.hdrJpeg
+              ? !!edits.whiteBalanceProfile &&
+                !edits.referenceWhiteBalance &&
+                !authoredGainMap(edits)
               : g.id === 'lens'
                 ? !lens.fixed && Object.values(lens.profile).some(Boolean)
                 : true,

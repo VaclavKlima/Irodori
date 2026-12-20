@@ -626,7 +626,7 @@ export function ImportDialog({
         <div className={styles.importEmpty}>
           <FolderOpen size={38} strokeWidth={1} />
           <h2>{deviceId ? 'Finding photographs…' : 'Start with a photo or a folder'}</h2>
-          <p>JPEG, PNG, TIFF, and Sony ARW files are supported.</p>
+          <p>JPEG, PNG, TIFF, HEIC/HEIF, and Sony ARW files are supported.</p>
           <p>
             Discovered photographs are selected by default. Duplicate and validity checks run during
             import.

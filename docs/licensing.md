@@ -151,6 +151,17 @@ original source archives and both modification recipes in the package.
 The [desktop runtime notices](../assets/app/licenses/desktop-runtime/README.md)
 supplement the historical inventory above.
 
+**HEIC:** the [system adapter](../assets/app/heic/README.md) uses Heifer with
+its codecs disabled and heifer-isobmff 1.7.0 for container and EXIF operations.
+Preserve the [MIT notice](../assets/app/heic/LICENSE-MIT). The helper calls
+Apple frameworks on macOS and links dynamically to the user's system libheif
+on Linux. Do not copy HEVC libraries, plugins or a WASM codec into the source
+tree or desktop downloads. The [build](../scripts/build-heic.mjs) checks the
+[Cargo lock](../native/heic/Cargo.lock) and host linkage. The libheif sources
+in the existing libvips companion are separate from this integration.
+Using system components avoids redistributing this codec implementation;
+it does not establish patent clearance. [HEVC licensing FAQ](https://accessadvance.com/faq/).
+
 **Select Sky is not MIT-only.** Meta explicitly lists **CC BY-NC 4.0** for its
 [pretrained models](https://github.com/facebookresearch/Mask2Former/blob/9b0651c6c1d5b3af2e6da0589b719c514ec0d69a/MODEL_ZOO.md#license).
 The downstream ONNX export calls itself MIT, but does not confer broader

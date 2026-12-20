@@ -31,6 +31,12 @@ see native/irodori-cpu-render/upstream/electron-llvm/.
 The standalone merge preparation kernels retain their MIT license; see
 vendor/merge-kernels/LICENSE.
 
+The HEIF container adapter uses Heifer and heifer-isobmff 1.7.0,
+Copyright (c) 2026 heifer contributors, under the MIT license. HEVC
+encoding and decoding use system components. Keep the complete notice in
+assets/app/heic/LICENSE-MIT (out/main/heic/LICENSE-MIT in the app).
+Software copyright licenses do not establish HEVC patent clearance.
+
 OpenCV, Ultra HDR, libjpeg-turbo, the Adobe gain-map notice, Electron/Chromium,
 Node.js, Dawn/Tint, sharp/libvips, ExifTool, interface dependencies, and their
 bundled components retain their own licenses and notices. Preserve the complete

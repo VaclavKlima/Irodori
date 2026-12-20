@@ -3,7 +3,7 @@ import { isUpscaled } from '../../shared/upscaling'
 import { composeDepth } from '../depth-blur/gpu'
 import { open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import sharp from 'sharp'
+import { rasterInput } from '../processing/raster'
 import { neutralAdjustments, srgbTransform } from '../../shared/adjustments'
 import { creativeColorActive, prepareCreativeColor } from '../../shared/creative-color'
 import { preparedToneCurves } from '../../shared/tone-curves'
@@ -119,6 +119,7 @@ export async function exportRenditions(
     ),
     cropAdmission = job.cropAdmission ? structuredClone(job.cropAdmission) : undefined,
     admission =
+      job.codecAdmission ??
       job.outputSharpeningAdmission ??
       job.detailAdmission ??
       cropAdmission ??
@@ -169,11 +170,10 @@ export async function exportRenditions(
         info: { width: frame.width, height: frame.height },
       }
     }
-    const decoder = sharp(job.source.path, {
-      limitInputPixels: (512 * 1024 ** 2) / 16,
-    }).autoOrient()
+    const { input, heic } = await rasterInput(job.source.path, 'export', admission)
+    const decoder = input.autoOrient()
     let checkOpacity = false
-    if (admission || repairs?.length) {
+    if ((admission && !heic) || repairs?.length) {
       const info = await decoder.metadata()
       if (repairs?.length) {
         validateRetouchRaster(info)
@@ -215,7 +215,7 @@ export async function exportRenditions(
     input &&
     (input.info.width !== sourceWidth || input.info.height !== sourceHeight)
   )
-    throw new Error('HDR JPEG primary geometry mismatch.')
+    throw new Error('HDR primary geometry mismatch.')
   if (
     cachedPrimary &&
     (cachedPrimary.asset.width !== sourceWidth || cachedPrimary.asset.height !== sourceHeight)
@@ -665,7 +665,7 @@ export async function exportRenditions(
         for await (const strip of asset ? exportStrips(workingPath!, asset) : primary!.strips) {
           const authored = asset && primary ? await primary.strips.next() : undefined
           if (authored && (authored.done || authored.value.length !== strip.length))
-            throw new Error('HDR JPEG cropped primary geometry mismatch.')
+            throw new Error('HDR cropped primary geometry mismatch.')
           const tileStarted = performance.now()
           if (
             !(strip.buffer instanceof ArrayBuffer) ||
@@ -806,7 +806,7 @@ export async function exportRenditions(
           }
         }
         if (asset && primary && !(await primary.strips.next()).done)
-          throw new Error('Unexpected HDR JPEG primary rows.')
+          throw new Error('Unexpected HDR primary rows.')
         preparedReader?.finish()
         primaryPreparedReader?.finish()
       } catch (error) {

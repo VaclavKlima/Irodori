@@ -9,7 +9,7 @@ python3.12 scripts/release/linux-sources.py artifacts/desktop-distribution-input
 npm run package:desktop -- --mac-candidate artifacts/macos-build
 python3.12 scripts/release/package-macos.py artifacts/macos-build/Irodori-darwin-arm64 artifacts/desktop-distribution-inputs artifacts/macos-download
 IRODORI_PACKAGED_EXECUTABLE="$PWD/artifacts/macos-download/unpacked/Irodori.app/Contents/MacOS/Irodori" \
-  npm run verify -- --target desktop-package --target import-pipeline --target export-encoder-selection --target native-hdr-mask-capability --foreground
+  npm run verify -- --target desktop-package --target import-pipeline --target export-encoder-selection --target native-hdr-mask-capability --target heic --foreground
 ```
 
 Both output directories must be new; packaging leaves the local `dist/` alone.
@@ -20,6 +20,11 @@ deployment targets across the Mach-O payload, including Dawn, against the bundle
 minimum. It verifies the nested signatures, native helper checksums, portable paths,
 file modes, Select Sky model and notices before writing the ZIP’s SHA-256 file.
 None of these commands installs, notarizes or publishes the app.
+
+For both platforms, audit `out/main/heic` inside the extracted application.
+Only the system adapter, its checksum and MIT notice may ship. Check the
+[adapter dependencies](../../assets/app/heic/README.md) and test the actual
+HEIC export and restart. Do not copy codec libraries or plugins into the app.
 
 The [source and replacement guide](MACOS-README.md) stays inside the installed bundle. The [Mac libvips build](https://github.com/lovell/sharp-libvips/actions/runs/46152652527/job/141002614073) uses the same upstream archives, patches and librsvg lock as Linux, with `./build.sh darwin-arm64v8`. The library companion and FFmpeg asset on the matching release serve both builds. Keep the verified input cache available for the lifetime of the download. If a primary URL is unavailable, an exact mirror is usable only if the byte size and SHA-256 match the lock.
 
@@ -70,6 +75,9 @@ Normal local packaging still uses `npm run package:desktop`.
    Keep the bundled Linux ONNX runtime. The install flag skips the separate CUDA and TensorRT
    provider download, which is not part of this desktop distribution.
    Prepare the two codec archives from the [native prerequisites](../../docs/install.md#native-prerequisites).
+   Install the system libheif headers and HEVC decoder and encoder plugins for qualification.
+   Verify `readelf -d resources/app/out/main/heic/irodori-heic` needs `libheif.so.1`;
+   also check that a decoder-only installation permits import but disables HEIC export.
 2. With the documented compilers and `patch` on `PATH`, run
    `sh scripts/release/build-linux-helpers.sh /absolute/path/to/codec-archives`.
    This uses bubblewrap and a neutral build path without network access.

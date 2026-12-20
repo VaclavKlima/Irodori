@@ -1,16 +1,8 @@
-import { depthHdrFile } from '../depth-blur/hdr'
-import { createHash } from 'node:crypto'
 import { open, readFile, stat } from 'node:fs/promises'
-import { extname, join } from 'node:path'
+import { extname } from 'node:path'
 import { loadUltraHdr } from '../export/codec'
-import { neutralAdjustments, srgbTransform } from '../../shared/adjustments'
-import {
-  HDR_JPEG_SOURCE_VERSION,
-  SRGB_TO_2020,
-  matrixRgb,
-  validateHdrSource,
-  type HdrWorkingAsset,
-} from '../../shared/hdr'
+import { writeAuthoredHdr } from './authored-hdr'
+import { HDR_JPEG_SOURCE_VERSION, SRGB_TO_2020, matrixRgb } from '../../shared/hdr'
 import { frameByteLength } from '../../shared/preview-frame'
 import type { ProcessingMetadata, ProcessingOptions } from '../../shared/lens'
 import type { FullPreviewResult } from '../preview-types'
@@ -118,13 +110,20 @@ export async function renderHdrJpeg(
     ![0, 1, 2].includes(result.gamut!)
   )
     throw new Error('Unsupported HDR JPEG decoder output.')
-  const digest = createHash('sha256'),
-    strips: HdrWorkingAsset['strips'] = []
-  const file = await open(join(output, 'linear.f32'), 'wx')
-  try {
-    for (let top = 0; top < height; top += 64) {
-      const data = new Float32Array(width * Math.min(64, height - top) * 4)
-      for (let y = top; y < Math.min(top + 64, height); y++)
+  const { pixels, stride } = result
+  return writeAuthoredHdr(
+    output,
+    options,
+    width,
+    height,
+    {
+      version: HDR_JPEG_SOURCE_VERSION,
+      decoder: 'libultrahdr-2.0.2',
+      display: { encoding: 'iso-21496-1-jpeg', headroom: result.info[16], referenceWhiteNits: 203 },
+    },
+    (top, rows) => {
+      const data = new Float32Array(width * rows * 4)
+      for (let y = top; y < top + rows; y++)
         for (let x = 0; x < width; x++) {
           const sx =
             orientation === 2 || orientation === 3
@@ -142,67 +141,15 @@ export async function renderHdrJpeg(
                 : orientation === 5 || orientation === 8
                   ? x
                   : y
-          const index = (sy * result.stride + sx) * 4
-          let rgb = [0, 1, 2].map((c) => fromHalf(result.pixels![index + c])) as [
-            number,
-            number,
-            number,
-          ]
+          const index = (sy * stride + sx) * 4
+          let rgb = [0, 1, 2].map((c) => fromHalf(pixels[index + c])) as [number, number, number]
           if (result.gamut === 0) rgb = matrixRgb(SRGB_TO_2020, rgb)
           else if (result.gamut === 1) rgb = matrixRgb(p3To2020, rgb)
           if (!rgb.every((v) => Number.isFinite(v) && Math.abs(v) <= 100))
             throw new Error('Invalid HDR JPEG pixels.')
           data.set([...rgb, 1], ((y - top) * width + x) * 4)
         }
-      const strip = Buffer.from(data.buffer)
-      digest.update(strip)
-      strips.push({
-        byteLength: strip.byteLength,
-        sha256: createHash('sha256').update(strip).digest('hex'),
-      })
-      await file.writeFile(strip)
-    }
-  } finally {
-    await file.close()
-  }
-  let asset: HdrWorkingAsset = {
-    kind: 'hdr-working-v1',
-    width,
-    height,
-    byteLength,
-    sha256: digest.digest('hex'),
-    strips,
-    source: {
-      version: HDR_JPEG_SOURCE_VERSION,
-      processing: 'hdr-v1',
-      colorSpace: 'rec2020',
-      whitePoint: 'D65',
-      transfer: 'linear',
-      alpha: 'straight',
-      orientation: 'applied-once',
-      decoder: 'libultrahdr-2.0.2',
-      display: { encoding: 'iso-21496-1-jpeg', headroom: result.info[16], referenceWhiteNits: 203 },
-      normalization: { referenceWhite: 1, sourceSaturation: null },
+      return Buffer.from(data.buffer)
     },
-  }
-  if (options.depthBlur)
-    asset = await depthHdrFile(
-      join(output, 'linear.f32'),
-      join(output, 'linear.f32'),
-      asset,
-      options,
-    )
-  validateHdrSource(asset.source)
-  return {
-    width,
-    height,
-    byteLength: 0,
-    format: 'hdr-working',
-    sha256: asset.sha256,
-    placeholderBytes: 0,
-    linear: { byteLength, sha256: asset.sha256, transform: srgbTransform, hdr: asset },
-    adjustments: options.adjustments ?? neutralAdjustments,
-    settingsRevision: options.revision,
-    renderId: `${HDR_JPEG_SOURCE_VERSION}-${asset.sha256}`,
-  }
+  )
 }

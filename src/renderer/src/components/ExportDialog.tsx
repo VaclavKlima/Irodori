@@ -4,6 +4,7 @@ import { X } from 'lucide-react'
 import {
   defaultExportOptions,
   exportCounts,
+  exportFormatLabel,
   exportPresets,
   validateCurrentExportOptions,
   type ExportAction,
@@ -40,7 +41,9 @@ export function ExportDialog({
   const life = useRef<{
     mounted: boolean
     loading?: Promise<[ExportPreparation, ExportPreferences]>
+    heic?: Promise<string>
   }>({ mounted: false })
+  const [heicIssue, setHeicIssue] = useState('Checking system HEIC support…')
   const [preparation, setPreparation] = useState<ExportPreparation | null>(null)
   const [prefs, setPrefs] = useState<ExportPreferences | null>(null)
   const [destination, setDestination] = useState<ExportDestination | null>(null)
@@ -89,6 +92,14 @@ export function ExportDialog({
     const state = life.current
     state.mounted = true
     dialog.current?.showModal()
+    // Missing HEVC plugins must never delay or disable JPEG exports.
+    state.heic ??= window.irodori.getExportCapabilities().then(
+      ({ heic }) => (heic.available ? '' : heic.reason || 'System HEIC export is unavailable.'),
+      () => 'Could not check system HEIC support.',
+    )
+    void state.heic.then((reason) => {
+      if (state.mounted) setHeicIssue(reason)
+    })
     state.loading ??= Promise.all([
       window.irodori.prepareExport(ids),
       window.irodori.getExportPreferences(),
@@ -115,7 +126,7 @@ export function ExportDialog({
       })
     }
   }, [ids])
-  let validation = ''
+  let validation = options.format === 'heic' ? heicIssue : ''
   try {
     validateCurrentExportOptions(options)
   } catch (error) {
@@ -126,6 +137,9 @@ export function ExportDialog({
   const lastCounts =
     preparation && prefs?.lastCustom ? exportCounts(preparation, prefs.lastCustom.output) : null
   const lastUnsupported = prefs?.lastCustom?.output === 'hdr' ? (preparation?.sdr ?? 0) : 0
+  const lastHeicIssue = prefs?.lastCustom?.format === 'heic' && heicIssue
+  const format = exportFormatLabel(options.format)
+  const lastFormat = exportFormatLabel(prefs?.lastCustom?.format)
   async function changeFolder() {
     setBusy(true)
     setError('')
@@ -179,7 +193,7 @@ export function ExportDialog({
       }}
     >
       <header>
-        <h2 id="export-heading">{custom ? 'Custom JPEG export' : 'Export JPEG'}</h2>
+        <h2 id="export-heading">{custom ? `Custom ${format} export` : 'Export photos'}</h2>
         <IconButton icon={X} label="Close export" disabled={busy} onClick={onClose} />
       </header>
       <div className={custom ? styles.expandedBody : styles.chooserBody}>
@@ -210,7 +224,7 @@ export function ExportDialog({
           )}
           {!custom ? (
             <>
-              <div className={styles.presets} aria-label="JPEG export presets">
+              <div className={styles.presets} aria-label="Export presets">
                 {exportPresets.map((preset) => (
                   <Button
                     key={preset.id}
@@ -222,16 +236,23 @@ export function ExportDialog({
                   </Button>
                 ))}
                 <Button
-                  disabled={busy || !preparation || !prefs?.lastCustom || lastUnsupported > 0}
+                  disabled={
+                    busy ||
+                    !preparation ||
+                    !prefs?.lastCustom ||
+                    lastUnsupported > 0 ||
+                    !!lastHeicIssue
+                  }
                   onClick={() => void start('last-custom')}
                 >
                   <strong>Last custom</strong>
                   <span>
-                    {prefs?.lastCustom
-                      ? lastUnsupported
-                        ? `${lastUnsupported} unsupported for HDR JPEG`
-                        : `JPEG quality ${prefs.lastCustom.quality} · ${lastCounts?.hdr} HDR · ${lastCounts?.sdr} SDR · Saved settings`
-                      : 'No custom export saved yet'}
+                    {lastHeicIssue ||
+                      (prefs?.lastCustom
+                        ? lastUnsupported
+                          ? `${lastUnsupported} unsupported for HDR ${lastFormat}`
+                          : `${lastFormat} quality ${prefs.lastCustom.quality} · ${lastCounts?.hdr} HDR · ${lastCounts?.sdr} SDR · Saved settings`
+                        : 'No custom export saved yet')}
                   </span>
                 </Button>
                 <Button
@@ -240,12 +261,12 @@ export function ExportDialog({
                   onClick={() => setCustom(true)}
                 >
                   <strong>Custom…</strong>
-                  <span>Output, size, sharpening, names and metadata</span>
+                  <span>JPEG or HEIC, size, sharpening, names and metadata</span>
                 </Button>
               </div>
               <p>
-                Auto uses HDR JPEG for supported RAWs, merges and HDR JPEGs. Other photos use SDR
-                JPEG. JPEG quality 100 still uses lossy compression.
+                Auto uses HDR for supported RAWs, merges and gain-map photos. Other photos use SDR.
+                Quality 100 still uses lossy compression.
               </p>
               <p>
                 Quick exports keep camera and copyright metadata, exclude location and private
@@ -262,6 +283,23 @@ export function ExportDialog({
               }}
             >
               <label>
+                File format
+                <select
+                  value={options.format ?? 'jpeg'}
+                  disabled={busy}
+                  onChange={(event) => {
+                    const format = event.target.value as ExportOptions['format']
+                    setOptions((o) => ({ ...o, format }))
+                  }}
+                >
+                  <option value="jpeg">JPEG</option>
+                  <option value="heic" disabled={!!heicIssue}>
+                    HEIC
+                  </option>
+                </select>
+              </label>
+              {heicIssue && <p role="status">{heicIssue}</p>}
+              <label>
                 Output
                 <select
                   value={options.output}
@@ -274,19 +312,19 @@ export function ExportDialog({
                   }
                 >
                   <option value="auto">Auto</option>
-                  <option value="sdr">SDR JPEG</option>
-                  <option value="hdr">HDR JPEG (gain map)</option>
+                  <option value="sdr">SDR {format}</option>
+                  <option value="hdr">HDR {format} (gain map)</option>
                 </select>
               </label>
               {unsupported > 0 && (
                 <p role="alert">
-                  {unsupported} {unsupported === 1 ? 'photo does' : 'photos do'} not support HDR
-                  JPEG. Choose Auto or SDR JPEG.
+                  {unsupported} {unsupported === 1 ? 'photo does' : 'photos do'} not support HDR{' '}
+                  {format}. Choose Auto or SDR {format}.
                 </p>
               )}
               <div className={styles.quality}>
                 <AdjustmentInput
-                  label="JPEG quality"
+                  label={`${format} quality`}
                   value={options.quality}
                   min={1}
                   max={100}
@@ -473,7 +511,7 @@ export function ExportDialog({
                 Location, serial numbers, source thumbnails and internal paths are excluded.
                 Required color and gain-map information is retained.
               </p>
-              {validation && <p role="alert">{validation}</p>}
+              {validation && validation !== heicIssue && <p role="alert">{validation}</p>}
             </form>
           )}
           {error && (

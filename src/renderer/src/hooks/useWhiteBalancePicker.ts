@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EditController } from './useEdits'
+import { authoredGainMap } from '../../../shared/lens'
 import type {
   PhotoWhiteBalanceProposal,
   WhiteBalanceSample,
@@ -34,7 +35,7 @@ export function useWhiteBalancePicker(
     edits.state?.photoId === photoId &&
     !!edits.state?.whiteBalanceProfile &&
     !edits.state?.referenceWhiteBalance &&
-    !edits.state?.hdrJpeg
+    !authoredGainMap(edits.state)
   const supported = enabled && previewReady && edits.confirmed && capable
   // Source readiness may briefly change while a pending numeric edit is flushed.
   // Only the photo/workspace scope owns this transient tool session.

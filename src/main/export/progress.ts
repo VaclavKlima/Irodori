@@ -8,12 +8,18 @@ export interface ExportProgressOwner {
   settingsRevision: number
   attemptId: string
   hdr: boolean
+  format?: ExportRenderJob['options']['format']
   startedAtEpochMs: number
 }
-export const exportWorkerPhases = (hdr: boolean): readonly ExportWorkerPhase[] =>
-  hdr
-    ? ['rendition-rendered', 'sdr-jpeg-obtained', 'hdr-encoded', 'output-validated-written']
-    : ['rendition-rendered', 'sdr-jpeg-obtained', 'output-validated-written']
+export const exportWorkerPhases = (
+  hdr: boolean,
+  format?: ExportProgressOwner['format'],
+): readonly ExportWorkerPhase[] =>
+  format === 'heic'
+    ? ['rendition-rendered', 'heic-encoded', 'output-validated-written']
+    : hdr
+      ? ['rendition-rendered', 'sdr-jpeg-obtained', 'hdr-encoded', 'output-validated-written']
+      : ['rendition-rendered', 'sdr-jpeg-obtained', 'output-validated-written']
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 export function exportProgressOwner(
   job: ExportRenderJob,
@@ -36,6 +42,7 @@ export function exportProgressOwner(
     photoId: job.source.photo.id,
     settingsRevision: job.source.processing.revision,
     hdr: job.hdr,
+    format: job.options.format,
     startedAtEpochMs,
   }
 }
@@ -67,7 +74,7 @@ export function acceptExportWorkerProgress(
     Object.keys(value).some((key) => !fields.includes(key))
   )
     return undefined
-  const phases = exportWorkerPhases(owner.hdr)
+  const phases = exportWorkerPhases(owner.hdr, owner.format)
   if (
     event.version !== 'export-worker-progress-v1' ||
     event.exportId !== owner.exportId ||

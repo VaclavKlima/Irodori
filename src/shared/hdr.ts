@@ -1,4 +1,5 @@
 import type { AdjustmentParameters } from './adjustments'
+import { HEIC_CODEC_VERSION } from './photo-formats'
 import { whiteBalanceMatrix, type WhiteBalanceProfile } from './white-balance'
 import type { PreviewPreference } from './hdr-display'
 import { renderDisplay, renderHdrContent, DISPLAY_RENDERING_VERSION } from './display-rendering'
@@ -15,6 +16,7 @@ import {
 export type ProcessingIdentity = 'display-referred-v1' | 'hdr-v1'
 export const HDR_SOURCE_VERSION = 'hdr-source-v2-capture-scale-1'
 export const HDR_JPEG_SOURCE_VERSION = 'hdr-jpeg-v2-exact-gain-relative-white'
+export const HDR_HEIC_SOURCE_VERSION = `${HEIC_CODEC_VERSION}-hdr-rec2020` as const
 export const SENSOR_BLEND_VERSION = 'sensor-blend-v1'
 export const HDR_RAW_SOURCE_VERSION = `${HDR_SOURCE_VERSION}-${SENSOR_BLEND_VERSION}`
 export const HDR_ADJUSTMENT_VERSION = `hdr-adjustments-v3-${CREATIVE_COLOR_VERSION}-${TONE_CURVE_VERSION}`
@@ -62,8 +64,12 @@ interface CaptureHdrSource extends HdrSourceBase {
   display?: never
 }
 interface DisplayHdrSource extends HdrSourceBase {
-  version: typeof HDR_JPEG_SOURCE_VERSION
-  display: { encoding: 'iso-21496-1-jpeg'; headroom: number; referenceWhiteNits: 203 }
+  version: typeof HDR_JPEG_SOURCE_VERSION | typeof HDR_HEIC_SOURCE_VERSION
+  display: {
+    encoding: 'iso-21496-1-jpeg' | 'iso-21496-1-heic' | 'apple-heic'
+    headroom: number
+    referenceWhiteNits: 203
+  }
   normalization: { referenceWhite: 1; sourceSaturation: null }
   cameraProfile?: never
   highlightBlend?: never
@@ -72,7 +78,7 @@ interface DisplayHdrSource extends HdrSourceBase {
 export type HdrSource = CaptureHdrSource | DisplayHdrSource
 export function hdrSourceVersion(source: HdrSource) {
   return source.display
-    ? HDR_JPEG_SOURCE_VERSION
+    ? source.version
     : source.highlightBlend
       ? HDR_RAW_SOURCE_VERSION
       : HDR_SOURCE_VERSION
@@ -317,8 +323,10 @@ export class UnsupportedHdrSourceVersionError extends Error {
 /** Validate provenance before a working asset can enter any HDR processing stage. */
 export function validateHdrSource(source: HdrSource): void {
   if (source?.display) {
+    const heic =
+      source.display.encoding === 'iso-21496-1-heic' || source.display.encoding === 'apple-heic'
     if (
-      source.version !== HDR_JPEG_SOURCE_VERSION ||
+      source.version !== (heic ? HDR_HEIC_SOURCE_VERSION : HDR_JPEG_SOURCE_VERSION) ||
       source.processing !== 'hdr-v1' ||
       source.colorSpace !== 'rec2020' ||
       source.whitePoint !== 'D65' ||
@@ -326,7 +334,9 @@ export function validateHdrSource(source: HdrSource): void {
       source.alpha !== 'straight' ||
       source.orientation !== 'applied-once' ||
       !source.decoder ||
-      source.display.encoding !== 'iso-21496-1-jpeg' ||
+      (heic
+        ? source.decoder !== HEIC_CODEC_VERSION || source.display.headroom > 10.0001
+        : source.display.encoding !== 'iso-21496-1-jpeg') ||
       source.display.referenceWhiteNits !== 203 ||
       !Number.isFinite(source.display.headroom) ||
       source.display.headroom < 1 ||
@@ -334,7 +344,7 @@ export function validateHdrSource(source: HdrSource): void {
       source.normalization?.referenceWhite !== 1 ||
       source.normalization.sourceSaturation !== null
     )
-      throw new Error('Invalid HDR JPEG provenance.')
+      throw new Error(heic ? 'Invalid HDR HEIC provenance.' : 'Invalid HDR JPEG provenance.')
     return
   }
   if (

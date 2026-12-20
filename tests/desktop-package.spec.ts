@@ -54,7 +54,7 @@ function productionModules(directory: string) {
 }
 
 test(
-  'unsigned packaged application starts offline, imports RAW, exports mask edits and reopens its Maximum quality HDR JPEG after restart',
+  'packaged application starts offline, imports RAW, exports mask edits and reopens its HDR JPEG and HEIC after restart',
   foregroundTest(
     'Actual host-native packaged startup and desktop identity require the original packaged main entry in the foreground.',
   ),
@@ -128,6 +128,17 @@ test(
       )
       for (const name of ['LICENSE', 'NOTICE'])
         expect(await readFile(join(runtime.root, name), 'utf8')).toBe(await readFile(name, 'utf8'))
+      expect((await readdir(join(runtime.root, 'out/main/heic'))).sort()).toEqual([
+        'LICENSE-MIT',
+        'SHA256SUMS',
+        'irodori-heic',
+      ])
+      expect(
+        (await page.evaluate(() => window.irodori.getExportCapabilities())).heic,
+      ).toMatchObject({
+        available: true,
+        codec: 'heic-system-v1',
+      })
       for (const path of [
         'out/main/preview-worker.js',
         'out/main/catalog-worker.js',
@@ -262,7 +273,7 @@ test(
           )
         const previous = new Set(await exportIds())
         await page.getByRole('button', { name: 'Export photo', exact: true }).click()
-        const chooser = page.getByRole('dialog', { name: 'Export JPEG', exact: true })
+        const chooser = page.getByRole('dialog', { name: 'Export photos', exact: true })
         if (action === 'maximum')
           await chooser.getByRole('button', { name: /Maximum quality/ }).click()
         else {
@@ -288,6 +299,19 @@ test(
       )
       const directSdr = await publish({ ...defaultExportOptions, output: 'sdr', quality: 100 })
       validatePrimary(maximumBytes, await readFile(directSdr))
+      const heic = await publish({
+        ...defaultExportOptions,
+        format: 'heic',
+        output: 'hdr',
+        size: { mode: 'longest', edge: 1201 },
+      })
+      expect(heic).toMatch(/\.heic$/)
+      expect(await sharp(heic).metadata()).toMatchObject({
+        format: 'heif',
+        compression: 'hevc',
+        width: 1201,
+        height: 802,
+      })
       const { metadata, gain } = readGainJpeg(maximumBytes)
       expect(metadata.sdrOffset).toEqual([1 / 64, 1 / 64, 1 / 64])
       expect(metadata.hdrOffset).toEqual(metadata.sdrOffset)
@@ -547,44 +571,55 @@ test(
         await restarted.evaluate((id) => window.irodori.getEditHistory(id), photo.id),
       ).toMatchObject(savedHistory)
       expect((await readdir(join(runtime.root, 'node_modules'))).includes('@electron')).toBe(false)
-      await session.app.evaluate(({ dialog }, path) => {
-        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
-      }, maximum)
-      await restarted.getByRole('button', { name: 'More open options' }).click()
-      await restarted.getByRole('menuitem', { name: 'Open Files…' }).click()
-      await expect
-        .poll(() =>
-          restarted.evaluate(
-            async (hash) =>
-              (await window.irodori.listPhotos()).photos.some((p) => p.sourceSha256 === hash),
-            fingerprint,
-          ),
-        )
-        .toBe(true)
-      const reopened = (await restarted.evaluate(() => window.irodori.listPhotos())).photos.find(
-        (p) => p.sourceSha256 === fingerprint,
-      )
-      expect(reopened).toBeDefined()
-      expect(registeredFixtureSource(join(profile, 'folder-library-v1'), reopened!.id)).toBe(
-        maximum,
-      )
-      // Registration precedes the Editor's source switch. Do not start a
-      // competing cold statistics request until this exact photo is presented.
-      await expect
-        .poll(
-          () =>
+      const restartedApp = session.app
+      async function reopenHdr(file: string, fingerprint: string) {
+        await restartedApp.evaluate(({ dialog }, path) => {
+          dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+        }, file)
+        await restarted.getByRole('button', { name: 'More open options' }).click()
+        await restarted.getByRole('menuitem', { name: 'Open Files…' }).click()
+        await expect
+          .poll(() =>
             restarted.evaluate(
-              async () => (await window.irodori.getPreviewDiagnostics()).presentation,
+              async (hash) =>
+                (await window.irodori.listPhotos()).photos.some((p) => p.sourceSha256 === hash),
+              fingerprint,
             ),
-          { timeout: 60000 },
+          )
+          .toBe(true)
+        const reopened = (await restarted.evaluate(() => window.irodori.listPhotos())).photos.find(
+          (p) => p.sourceSha256 === fingerprint,
         )
-        .toMatchObject({ photoId: reopened!.id, revision: 0, stage: 'presented' })
-      const stats = await restarted.evaluate(
-        (id) => window.irodori.getPhotoStatistics(id, 0, { domain: 'content-hdr' }),
-        reopened!.id,
+        expect(reopened).toBeDefined()
+        expect(registeredFixtureSource(join(profile, 'folder-library-v1'), reopened!.id)).toBe(file)
+        // Opening another file in the same folder keeps the JPEG active.
+        if (file === heic) await restarted.getByTestId(`photo-card-${reopened!.id}`).click()
+        // Registration precedes the Editor's source switch. Do not start a
+        // competing cold statistics request until this exact photo is presented.
+        await expect
+          .poll(
+            () =>
+              restarted.evaluate(
+                async () => (await window.irodori.getPreviewDiagnostics()).presentation,
+              ),
+            { timeout: 60000 },
+          )
+          .toMatchObject({ photoId: reopened!.id, revision: 0, stage: 'presented' })
+        const stats = await restarted.evaluate(
+          (id) => window.irodori.getPhotoStatistics(id, 0, { domain: 'content-hdr' }),
+          reopened!.id,
+        )
+        expect(stats.content).toMatchObject({ rendering: 'authored', referenceWhiteNits: 203 })
+        expect(stats.aboveWhite).toBeGreaterThan(0)
+        return stats
+      }
+      const stats = await reopenHdr(maximum, fingerprint)
+      const heicStats = await reopenHdr(
+        heic,
+        createHash('sha256')
+          .update(await readFile(heic))
+          .digest('hex'),
       )
-      expect(stats.content).toMatchObject({ rendering: 'authored', referenceWhiteNits: 203 })
-      expect(stats.aboveWhite).toBeGreaterThan(0)
       expect((await readFile(source)).equals(original)).toBe(true)
       // Exercise the shipped stdio server with its bundled Node, not the checkout's MCP script.
       const client = new Client({ name: 'packaged-editor-test', version: '1' })
@@ -624,6 +659,7 @@ test(
           fingerprint,
           metadata,
           aboveWhite: stats.aboveWhite,
+          heicAboveWhite: heicStats.aboveWhite,
           exportPolicy: beforeSelection.policy,
           selectionGpuMiB: needsSelectionBudget ? 4096 : beforeSelection.settings.vramMiB,
         }),

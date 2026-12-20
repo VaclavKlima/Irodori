@@ -12,6 +12,7 @@ import { sameCropFraming } from '../../shared/crop'
 import { spatialControlsKey } from '../../shared/detail-controls'
 import { supportsEditingSettings } from './editing-migration'
 import {
+  authoredGainMap,
   automaticLensSettings,
   PROCESSING_METADATA_VERSION,
   type ProcessingOptions,
@@ -153,7 +154,7 @@ export class CatalogMutations {
           const history = this.seedEdits(id, data, createdAt)
           // A portable record already has an authored processing identity and complete history.
           if (
-            data.metadata.hdrJpeg?.state === 'supported' &&
+            authoredGainMap(data.metadata)?.state === 'supported' &&
             !this.db.prepare('SELECT 1 FROM portable_bindings WHERE local_id=?').get(id)
           ) {
             this.db.prepare("UPDATE photos SET processing_identity = 'hdr-v1' WHERE id = ?").run(id)

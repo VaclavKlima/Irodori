@@ -114,11 +114,14 @@ import {
   validateExportPhotoIds,
 } from '../shared/export'
 import { outputSharpeningCapabilities } from '../shared/output-sharpening'
+import { HEIC_CODEC_VERSION } from '../shared/photo-formats'
+import { verifyHeicCodec } from './processing/heic-codec'
 import { SDR_TARGET, validateHdrSource, type DisplayTarget } from '../shared/hdr'
 import type { HdrPhotoPixel } from '../shared/hdr-pixel'
 import type { HdrAnalysisRequest, HdrPhotoStatistics } from '../shared/hdr-statistics'
 import {
   PROCESSING_METADATA_VERSION,
+  authoredGainMap,
   automaticLensSettings,
   correctionKinds,
   type CorrectionKind,
@@ -1748,7 +1751,7 @@ export class PhotoLibrary {
             source: known ? undefined : sourceBinding,
           },
           processingIdentity:
-            processing.hdrEligible || processing.hdrJpeg?.state === 'supported'
+            processing.hdrEligible || authoredGainMap(processing)?.state === 'supported'
               ? 'hdr-v1'
               : 'display-referred-v1',
           metadata: processing,
@@ -2281,7 +2284,7 @@ export class PhotoLibrary {
     const state = await this.getEdits(id)
     if (!Number.isSafeInteger(expectedRevision) || state.revision !== expectedRevision)
       throw new Error('White-balance sample revision conflict. Reload the confirmed settings.')
-    if (!state.whiteBalanceProfile || state.referenceWhiteBalance || state.hdrJpeg)
+    if (!state.whiteBalanceProfile || state.referenceWhiteBalance || authoredGainMap(state))
       throw new Error(
         'Neutral white-balance picking requires a supported single RAW capture with verified source limits.',
       )
@@ -2379,6 +2382,7 @@ export class PhotoLibrary {
       maskContent: this.maskContent(photoId, settings.maskStack),
       maskBases: this.maskBases(photoId, settings.maskStack),
       hdrEligible: metadata?.hdrEligible,
+      heic: metadata?.heic,
       hdrJpeg: metadata?.hdrJpeg,
       whiteBalanceProfile: metadata?.whiteBalance,
       referenceWhiteBalance: !!metadata?.mergeMaster,
@@ -2843,7 +2847,7 @@ export class PhotoLibrary {
     const options = this.readProcessing(id, next, revision)!
     const renditions: ('hdr' | 'sdr')[] =
       options.processing === 'hdr-v1'
-        ? options.metadata.hdrJpeg
+        ? authoredGainMap(options.metadata)
           ? ['hdr', 'sdr']
           : ['hdr']
         : ['sdr']
@@ -2986,12 +2990,20 @@ export class PhotoLibrary {
     return this.workspace.read()
   }
   async getExportCapabilities() {
+    const heicError = await verifyHeicCodec().then(() => undefined, errorMessage)
     const unavailable = await verifyExportEncoder().then(
       () => undefined,
       (error) => errorMessage(error),
     )
     return {
       format: 'jpeg' as const,
+      formats: heicError ? (['jpeg'] as const) : (['jpeg', 'heic'] as const),
+      heic: {
+        codec: HEIC_CODEC_VERSION,
+        hdr: 'iso-21496-1' as const,
+        available: !heicError,
+        reason: heicError,
+      },
       hdr: 'iso-21496-1' as const,
       codec: EXPORT_CODEC_VERSION,
       rendering: EXPORT_RENDERING_VERSION,
@@ -3746,6 +3758,7 @@ export class PhotoLibrary {
           const candidate = session.candidatesById.get(id)
           if (!candidate) return
           candidate.thumbnailState = value.state
+          candidate.heic = value.heic
           candidate.thumbnailMessage = value.error
           if (value.state === 'ready')
             candidate.thumbnailUrl = `irodori-photo://review/${session.id}/${id}/thumb`
@@ -3953,7 +3966,11 @@ export class PhotoLibrary {
         }
         if (!isPhotoFilename(canonical)) {
           if (explicit)
-            this.addError(session, path, 'Unsupported format. Choose JPEG, PNG, TIFF, or Sony ARW.')
+            this.addError(
+              session,
+              path,
+              'Unsupported format. Choose JPEG, PNG, TIFF, HEIC/HEIF, or Sony ARW.',
+            )
           else session.skipped++
           return
         }
@@ -4312,6 +4329,7 @@ export class PhotoLibrary {
       thumbnailUrl,
       thumbnailState,
       thumbnailMessage,
+      heic,
       message,
     } = c
     return {
@@ -4325,6 +4343,7 @@ export class PhotoLibrary {
       thumbnailUrl,
       thumbnailState,
       thumbnailMessage,
+      heic,
       message,
     }
   }
