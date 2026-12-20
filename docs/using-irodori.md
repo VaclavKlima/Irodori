@@ -65,3 +65,37 @@ Close Irodori and copy the **whole photo folder**, including `Irodori.settings.s
 Select one or more photos and choose **Export**. Quick presets write JPEGs at full working size; **Custom…** lets you choose output dimensions, names and metadata and [preview the encoded result](features/output-proof.md). Existing files are renamed or skipped, not overwritten. HDR JPEGs include an SDR image for ordinary viewers and a gain map for compatible HDR viewers. See [JPEG export](features/export.md) for supported inputs and outputs.
 
 For an **experimental** workflow with compatible Sony RAW captures, select the originals and choose **Actions → Merge selected photos to HDR…** or **Stack selected photos for noise reduction…**. Review the alignment and crop before merging. The result is a separate editable photo; the sources remain in place. Read the [merge guide](merge-processing.md) for camera and sequence limits.
+
+## Check for updates and read release notes
+
+Open the version at the right of the status bar for **About Irodori**. In packages
+with bundled notes, **What’s new** works offline. On the first successful workspace
+launch after an upgrade, it shows the changes since the last recorded version,
+including intermediate releases. You can switch apps without losing the notes.
+Dismiss with **Done** or Escape and reopen them from About. A first launch
+without a previous version record (including older apps that never kept one)
+establishes a baseline; it does not report an upgrade.
+
+The currently published downloads predate this feature. **No production verification
+key or live feed is provisioned yet.** Unconfigured builds cannot check and say so
+in About. In a [configured release](desktop-integration.md#optional-update-discovery):
+
+- Leave **Check for updates automatically** on for quiet checks after startup,
+  normally daily, or turn it off on this device. **Check for updates** still works
+  manually. Checks request only a signed release list, never a package, photo,
+  catalog, account or device ID. If verification or the connection fails, About
+  explains the problem and editing stays available.
+- A compatible release adds **Update** immediately before Settings in Editor and
+  Library. Review its size, highlights, terms and shared-folder warnings. Closing
+  keeps the button. **Later** hides it until the next check. **Skip version**
+  suppresses that version across restarts. A successful manual check brings it
+  back if it is still the newest compatible release.
+- **View instructions** shows the exact filename and SHA-256. **Release & sources**
+  opens the matching release in your browser. **Download in browser** opens only
+  the matching archive. Irodori does not manage, verify or install that download.
+  Compare the checksum before opening the archive. If it differs, stop. Finish saving
+  and quit before replacing the app or unpacking a new portable copy. See the
+  [installation guide](install.md) for platform details.
+
+If a release changes the edit format, older apps may not open upgraded edits.
+Back up the **whole photo folder** or wait until every device can upgrade.

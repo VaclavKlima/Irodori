@@ -68,8 +68,9 @@ import { OpenPhotoActions } from './components/OpenPhotoActions'
 import { usePhotoFolders, type PhotoOpenMode } from './hooks/usePhotoFolders'
 import { ImportDialog } from './components/ImportDialog'
 import { TaskCenter } from './components/TaskCenter'
+import { AboutControl, UpdateControl } from './components/DesktopUpdates'
+import { useDesktopUpdates } from './hooks/useDesktopUpdates'
 import {
-  AboutControl,
   PerformanceControl,
   PhotoSaveControl,
   type StatusPanel,
@@ -177,6 +178,7 @@ export function App() {
   const [preparingExport, setPreparingExport] = useState(false)
   const [tasks, setTasks] = useState<BackgroundTask[]>([])
   const [statusPanel, setStatusPanel] = useState<StatusPanel>(null)
+  const updates = useDesktopUpdates(hydrated, setStatusPanel)
   const tasksOpen = statusPanel === 'tasks'
   const setTasksOpen = useCallback((open: boolean) => {
     setStatusPanel((current) => (open ? 'tasks' : current === 'tasks' ? null : current))
@@ -1465,6 +1467,24 @@ export function App() {
           </button>
         </nav>
         <div className={styles.headerActions}>
+          {updates?.offer && (
+            <UpdateControl
+              panel={statusPanel}
+              setPanel={setStatusPanel}
+              offer={updates.offer}
+              notice={updates.notice}
+              busy={
+                edits.saving ||
+                crop.active ||
+                crop.pending ||
+                !!retouch.session ||
+                !!depth.draft ||
+                depth.busy ||
+                preparingExport ||
+                tasks.some((task) => task.status === 'running' || task.status === 'cancelling')
+              }
+            />
+          )}
           <button
             className={styles.headerButton}
             aria-label="Settings"
@@ -1965,7 +1985,14 @@ export function App() {
             onDismiss={dismissTask}
             getErrors={window.irodori.getTaskErrors}
           />
-          {appInfo && <AboutControl panel={statusPanel} setPanel={setStatusPanel} info={appInfo} />}
+          {appInfo && (
+            <AboutControl
+              panel={statusPanel}
+              setPanel={setStatusPanel}
+              info={appInfo}
+              updates={updates}
+            />
+          )}
         </div>
       </footer>
       {contextMenu && (

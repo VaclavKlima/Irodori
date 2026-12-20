@@ -30,6 +30,61 @@ LibRaw WASM, Dawn, the bundled Node binary and native helpers remain ordinary fi
 outside ASAR. Existing userData/sessionData/library paths, sandboxing and the typed
 renderer bridge are preserved. The temporary packaging stage is removed afterwards.
 
+## Optional update discovery
+
+[Discovery #222](https://github.com/VaclavKlima/Irodori/issues/222) consumes the
+[signed v1 contract](../scripts/release/README.md#signed-desktop-metadata-v1).
+See [About and Update](using-irodori.md#check-for-updates-and-read-release-notes)
+for the manual workflow. No production pin or Pages deployment is supplied here.
+Unconfigured builds stay offline. No runtime environment variable, preference or
+renderer request can choose a feed, file or key.
+
+**Provision only an approved release build.** Verify the SPKI public key fingerprints
+out of band, independently of the feed. Generate a reviewed JSON file outside the
+checkout with the [release config command](../scripts/release/README.md#provision-a-release-build).
+It contains exactly these fields:
+
+- `publicKeys`: one to four distinct, standard base64-encoded **public** Ed25519
+  SPKI DER keys, without line breaks (`openssl base64 -A -in release-public.der`).
+  Use multiple pins only during reviewed rotation. Never pass a private key.
+- `minimumRevision`: a positive integer no lower than the approved revision floor.
+- `installation`: `"manual"` for the v1 ZIP or portable tar.zst.
+
+Set `IRODORI_DESKTOP_UPDATE_CONFIG=/absolute/path/to/reviewed-public.json` for
+`npm run package:desktop` (or its platform candidate variant) **at build time only**.
+The [build](../electron.vite.config.ts) validates the file and embeds the public
+configuration in main. Only a packaged launch without an explicit isolated
+`--user-data-dir` can use it. Ordinary development and automated launches do not
+check. The dedicated hidden fixture injects an in-memory response, ephemeral pin
+and inert browser adapter in the unpackaged test entry only.
+
+Main starts after workspace restoration. It checks locally for Apple Silicon macOS
+using Electron’s product version, or Bazzite x86-64 using `ID=bazzite` and the
+version definitions of the mapped system `libc` and `libstdc++` providers. Linux
+requires readable `/proc/self/maps`, providers under `/usr/lib64` or `/lib64` and
+`/usr/bin/readelf`. Missing, ambiguous or unknown evidence disables the offer;
+a kernel number or tested distro version never supplies an ABI floor. Measure
+the actual package requirements separately as described in the release contract.
+
+Checks fetch only `https://vaclavklima.github.io/Irodori/updates/desktop-v1.signed`
+without redirects, cookies or personalization (ordinary network addressing still
+applies). The total timeout is 15 seconds and the body cap is 256 KiB. Verification
+precedes parsing. `desktop-updates.json` in Electron user data is a bounded local
+record of preference, skip, last check attempt, highest authenticated revision,
+SHA-256 and expiry, plus successful launch and notes range. Unreadable state
+fails closed. No offer or package is loaded from that file. Resetting the entire
+profile loses that history; the embedded revision floor still applies.
+
+Automatic checks wait at least eight seconds after restoration and normally run
+daily. They can refresh earlier near expiry, at most hourly. Manual checks do not
+change the automatic preference. A new check retires the previous offer; expiry,
+resume and link use recheck freshness. Only a trusted button click can ask main
+to open a verified release or archive in the external browser. **Public
+packages** have no in-app transfer, replacement, restart or service after
+quit. Only the isolated, unpackaged test launcher supplies an inert installer.
+See the [managed update decision](desktop-update-research.md) and
+[verification runbook](testing.md#desktop-updates).
+
 ## Bazzite user-local launcher
 
 ```sh

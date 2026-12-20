@@ -26,6 +26,55 @@ separate from the physical foreground pass. Automatic code restarts, OS forced
 termination and the historical incident's root-cause diagnosis remain outside
 these targets.
 
+## Desktop updates
+
+Use the [native prerequisites](install.md#native-prerequisites) and isolated
+profiles. These checks do not install a release or use a live update service:
+
+```sh
+npm run verify -- --target desktop-releases --target desktop-updates --target desktop-updates-ui --target desktop-update-helper --target desktop-update-brew --target desktop-update-brew-ui --target shutdown-model --target shutdown-ui
+```
+
+`desktop-releases` and `desktop-updates` cover the signed feed, cumulative
+notes, compatibility, preferences and consent. `desktop-updates-ui` uses
+the hidden launcher with signed fixtures and an inert installer. The
+explicit `desktop-update-brew-ui` test checks the actual editor, originals
+and closed stores through two simulated managed restarts on Apple Silicon.
+The harness supplies the next version, not Homebrew or LaunchServices.
+`desktop-update-brew` checks transfer and cache refusals with local inputs.
+
+The explicit Node target `desktop-update-helper` builds the [offline Rust
+prototype](../native/irodori-update-helper/README.md) with locked, cached Cargo
+dependencies. It uses disposable packages, simulated process and launch evidence
+and no desktop, user profile or photo library. It does not qualify a real updater.
+
+For the **manual** release path, use the [Mac rehearsal](../scripts/release/README.md#rehearse-a-manual-mac-upgrade)
+and explicit `desktop-update-mac-manual --foreground` target alongside `desktop-package`.
+It checks the public entry, native product version, local signed offer, legacy
+catalog migration, original and backup hashes, checkpoint, Undo/Redo, display
+preference and offline notes. No test-account enrollment, private helper,
+production key or real browser download is involved.
+
+### Homebrew download only
+
+This explicit **network** check needs the active non-root desktop user on
+Apple Silicon macOS 27, Gatekeeper enabled, Homebrew 7.0.18 with portable Ruby
+4.0.10, Node 24, Python 3.12, a private `DELTA_SCRATCH_DIR` and free space
+for the archive plus 1 GiB. No editor launch or account switch is required.
+
+```sh
+node scripts/release/mac-brew-download.ts /private/desktop-v1.signed /trusted/desktop.json 0.3.11
+```
+
+Supply a local [signed inventory and independently provisioned public config](../scripts/release/README.md#signed-desktop-metadata-v1).
+The version is an explicit **transport sample**, not an update selection.
+The command verifies the feed, streams the exact Mac ZIP into a fresh private
+cache, checks size and SHA-256, then runs `brew fetch --cask` there. It
+expects a quarantined cache hit on the same file and no installation. It
+also downloads the signed Homebrew OS catalog. The temporary prefix and
+archive are removed on exit. This is not permission to publish the fixture
+or use the legacy app with a current library.
+
 ## Processing consolidation targets — 2026-11-03
 
 Use the [stage inventory](processing-stages.md) for current backend ownership and

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- In builds set up for update checks, **Update** appears beside Settings when a compatible version is available. Review the changes, choose **Later** or skip a version. Open the version in the status bar for **What’s new**, even offline.
+- Checking does not download the app, restart the editor or send your photos. Turn off automatic checks at any time in **About Irodori**. [Installation remains manual](docs/install.md#before-upgrading).
+
 ## 0.3.11 — Work through a folder with Codex
 
 - Choose a specific **Photo folder** before sending a Console prompt. Codex can now list its photos, move forward or back, and edit requested photos without preselection. Try “Go back three photos” or “Brighten the next five photos individually.” **All Photos** still limits access to the active photo and selection.

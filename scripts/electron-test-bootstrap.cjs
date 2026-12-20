@@ -100,7 +100,80 @@ exports.install = ({ profile, evidenceFile, mode }) => {
   save()
 }
 
-exports.start = async ({ entry, ...policy }) => {
+exports.start = async ({ entry, desktopUpdates, ...policy }) => {
   exports.install(policy)
+  // Only an explicit fixture in the generated test package. Never make a real
+  // network request or open a browser, even when exercising a valid signature.
+  if (desktopUpdates) {
+    const fixture = {
+      config: desktopUpdates.config,
+      signed: desktopUpdates.signed,
+      requests: 0,
+      links: [],
+      request: async () => {
+        fixture.requests++
+        if (!fixture.signed) throw new Error('Offline test')
+        return new Response(Buffer.from(fixture.signed, 'base64'))
+      },
+      // The release rehearsal measures the real host, unlike cross-platform UI fixtures.
+      ...(desktopUpdates.hostRuntime
+        ? {}
+        : {
+            runtime: async () => ({ platform: 'darwin', arch: 'arm64', productVersion: '27.2.1' }),
+          }),
+      openExternal: async (url) => {
+        fixture.links.push(url)
+      },
+    }
+    if (desktopUpdates.managed) {
+      // Only for the hidden editor tests: no executable, filesystem
+      // replacement or native launcher. Main still owns the actual shutdown.
+      fixture.actions = []
+      fixture.installer = {
+        healthy:
+          desktopUpdates.managed !== true
+            ? async () => {
+                fixture.actions.push('health')
+                if (desktopUpdates.managed === 'health-failure') throw Error('Receipt lost.')
+              }
+            : undefined,
+        async inspect(build) {
+          return {
+            ready: false,
+            issuedAt: Date.now(),
+            expiresAt: Date.now() + 60_000,
+            async download(signal, progress) {
+              fixture.actions.push('download')
+              progress(Math.floor(build.size * 0.42))
+              await new Promise((resolve) => {
+                fixture.finishDownload = resolve
+                signal.addEventListener('abort', resolve, { once: true })
+              })
+              if (signal.aborted) {
+                fixture.actions.push('cancel')
+                return false
+              }
+              progress(build.size)
+              return true
+            },
+            async discard() {
+              fixture.actions.push('discard')
+            },
+            async restart(idle, shutdown) {
+              if (!idle()) throw Error('Editor busy.')
+              fixture.actions.push('restart')
+              return shutdown(async () => {
+                writeFileSync(
+                  `${policy.profile}/test-update-receipt`,
+                  JSON.stringify(fixture.actions),
+                )
+              })
+            },
+          }
+        },
+      }
+    }
+    Object.defineProperty(globalThis, '__irodoriTestUpdates', { value: fixture })
+  }
   await import(pathToFileURL(entry).href)
 }

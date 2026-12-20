@@ -1,8 +1,11 @@
-# Sources for the Linux desktop runtime
+# Sources for the desktop runtime
 
 On the [v0.3.11 release page](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.11),
 the Linux app, `Irodori-0.3.11-linux-x64-sources.tar.zst`, `ffmpeg-2b68d2ba.tar.gz`
 and `SHA256SUMS` are separate downloads. No source download is required to run the app.
+The two source archives serve both the Mac and Linux builds. For Mac-specific
+paths, targets and replacement instructions see `Contents/Resources/READ-ME-FIRST.md`
+inside `Irodori.app`. The examples below use Linux paths.
 
 The source companion includes `libraries/` (libvips and its copyleft library
 sources), the exact sharp-libvips recipe and build patches in `archives/`, and

@@ -9,6 +9,7 @@ import {
   clearFault,
   type ShutdownFixture,
 } from './shutdown.helpers'
+import { registeredFixtureSource } from './folder-storage.helpers'
 import { importPhotos } from './import.helpers'
 
 test('missing acknowledgement uses the real 10-second deadline; Retry saves afresh and Electron actually exits', async ({}, info) => {
@@ -103,7 +104,7 @@ test('Quit anyway waits for an accepted catalog publication, preserves original 
   try {
     await importPhotos(f.app, f.page)
     const photo = (await f.page.evaluate(() => window.irodori.listPhotos())).photos[0]
-    const originalPath = join(f.root, 'library/originals', photo.id, 'original.jpg')
+    const originalPath = registeredFixtureSource(join(f.root, 'folder-library-v1'), photo.id)
     const original = await readFile(originalPath)
     await f.app.evaluate(() => {
       const Worker = process.getBuiltinModule('worker_threads').Worker
@@ -197,6 +198,9 @@ test('Quit anyway waits for an accepted catalog publication, preserves original 
     await f.exited()
     expect(await readFile(originalPath)).toEqual(original)
     reopened = await launchShutdown(info, f.root)
+    expect(registeredFixtureSource(join(reopened.root, 'folder-library-v1'), photo.id)).toBe(
+      originalPath,
+    )
     const edits = await reopened.page.evaluate((id) => window.irodori.getEdits(id), photo.id)
     expect(edits).toMatchObject({ revision: 1, settings: { exposureEv: 1.5 }, canUndo: true })
     expect(await readFile(originalPath)).toEqual(original)

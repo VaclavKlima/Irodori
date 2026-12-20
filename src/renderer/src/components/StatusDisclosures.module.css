@@ -89,3 +89,130 @@
 .failure button {
   margin-top: 6px;
 }
+
+/* Design A: fixed to the inspector column, independent of title bar insets. */
+.anchor .update {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  font-size: 11px;
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.update[aria-expanded='true'] {
+  background: var(--surface-raised);
+}
+.anchor .quick {
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+.quick + .update {
+  border-radius: 0 var(--radius) var(--radius) 0;
+  border-left: 0;
+  padding-inline: 5px;
+}
+.release {
+  --bottom-gap: calc(27px + var(--console-height, 0px) + var(--editor-gap));
+  --top-gap: calc(var(--app-header-height) + var(--editor-gap));
+  position: fixed;
+  z-index: 20;
+  right: var(--editor-gap);
+  bottom: var(--bottom-gap);
+  -webkit-app-region: no-drag;
+}
+.below {
+  bottom: auto;
+  top: var(--top-gap);
+}
+.release .sheet {
+  display: flex;
+  flex-direction: column;
+  width: var(--inspector-width);
+  max-height: calc(100dvh - var(--top-gap) - var(--bottom-gap));
+  border-radius: 5px;
+  padding: 0;
+  line-height: 1.45;
+}
+.title,
+.actions,
+.links {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.title,
+.actions {
+  padding: 10px 12px;
+}
+.title {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line-subtle);
+}
+.title h2 {
+  margin: 0;
+  font-size: 14px;
+}
+.copy {
+  overflow: auto;
+  padding: 0 13px;
+  color: var(--muted);
+}
+.copy:focus-visible {
+  outline-offset: -2px;
+}
+.copy p,
+.copy dl,
+.copy label,
+.links {
+  margin: 10px 0;
+  font-size: 12px;
+}
+.copy label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.copy input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.copy progress {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  accent-color: var(--accent);
+}
+.copy strong,
+.copy dd,
+.copy code {
+  color: var(--text);
+}
+.copy code {
+  display: block;
+  font-size: 11px;
+}
+.copy .migration,
+.copy [role='alert'] {
+  padding: 8px;
+  border-radius: var(--radius);
+  color: var(--warning);
+  background: var(--surface-raised);
+}
+.copy [role='alert'] {
+  color: var(--error);
+  background: var(--error-surface);
+}
+.actions {
+  border-top: 1px solid var(--line-subtle);
+}
+.actions button,
+.links button {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+.actions button:first-child:not(:only-child) {
+  margin-right: auto;
+  color: var(--muted);
+}

@@ -35,6 +35,27 @@ checkpoint is attempted while its renderer document is available. If it cannot
 respond, the latest durable workspace checkpoint is retained; this cannot recover
 uncommitted local renderer drafts.
 
+`ShutdownCoordinator.requestUpdate` is a separate, main-only admission path
+for [managed updates](desktop-update-research.md#consent-and-recovery). It
+does not join an ordinary attempt or open a task/cancellation or recovery
+dialog. An overlapping quit interrupts authorization. An update checks both
+edits and the workspace while task admission is **paused but reversible**.
+An unconfirmed save or interruption here restores admission and keeps the
+editor open. **Retry saving** checks both again without requesting a restart.
+Only after both saves succeed on the first attempt does shutdown seal
+admission and drain services. Only a successful drain with valid consent
+permits the one-shot handoff callback. The return value `closing` alone never
+permits replacement. Public packages do not request this path.
+
+The [update coordinator](../src/main/desktop-updates.ts) also invalidates a
+restart on a quit request during verification. It checks the original editor
+document, active work (including a Console request) and the attempt deadlines.
+Stopping discovery during the service drain must not await the restart
+operation itself: the final receipt can be sent only **after** this drain.
+If the replacement's health acknowledgement fails, leave the editor open to
+save work and report the need for manual recovery in About. Do not retry
+installation, force quit or record a successful launch.
+
 ## Library ownership and cleanup
 
 The library owns an entry-to-completion admission barrier for edits, Undo/Redo,

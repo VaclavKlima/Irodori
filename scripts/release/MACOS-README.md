@@ -1,6 +1,12 @@
 # Irodori for Apple Silicon
 
-This ZIP contains the photo editor for Macs with an Apple M-series chip running **macOS 26 or later**. No Node.js installation or build is needed. Quit any running copy of Irodori, move `Irodori.app` to Applications and double-click it. The app has an ad-hoc signature, not an Apple Developer ID signature or notarization. See [Apple’s first-launch guidance](https://support.apple.com/en-us/102445). No automatic updater is installed.
+This ZIP contains the photo editor for Macs with an Apple M-series chip running **macOS 26 or later**. No Node.js installation or build is needed.
+
+**Before upgrading from a version older than 0.3.9 (including Mac 0.3.6):** Quit Irodori and back up the entire photo folder. Opening the new app upgrades the catalog and writable folder settings, saving a backup of the folder database. Older builds cannot read the upgraded edits. Wait if you still need to share edits with an older device. Originals are unchanged.
+
+Verify the ZIP before expanding it. Move the entire `Irodori.app` to Applications in your home folder (`~/Applications`) and keep the previous copy until the new one opens normally. The app has an ad-hoc signature, not an Apple Developer ID signature or notarization. See [Apple’s first-launch guidance](https://support.apple.com/en-us/102445). Stop if macOS refuses to open it. Do not remove quarantine or disable Gatekeeper.
+
+Open the version in the status bar for **What’s new**, even offline. In builds configured for update checks, **Update** appears beside Settings for a compatible download. Choose **View instructions** to check the archive against the displayed SHA-256. You can turn automatic checks off in **About Irodori**. Installation is always manual.
 
 **Select Sky model: noncommercial use only (CC BY-NC 4.0).** Meta and the Mask2Former authors trained the Swin-T ADE20K weights; ShaderError converted them to ONNX and Irodori adapted the graph for native WebGPU. The [credits and changes](app/out/main/object-selection-model/automatic/NOTICE) and [full model license](app/out/main/object-selection-model/automatic/LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt) are included offline. This restriction does not apply to Select Background, manual editing, or [Irodori’s Apache-2.0 code](app/LICENSE).
 

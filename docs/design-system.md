@@ -92,6 +92,19 @@ the native overlay, not inside it where the buttons would cover it. The empty
 center drags the window; both button groups opt out of dragging. Keep command
 menus and modal dialogs below the header.
 
+[Update design A](design/update-placement.md) adds an outlined **Update** just
+before Settings in both workspaces, only for a verified compatible offer. Keep
+the native insets and drag area. The scrollable panel uses the inspector width
+and stays clear of the Editor photograph and Console. Keep update actions out of
+task and save warnings. V1 offers manual instructions, not installation.
+In the [managed update fixtures](desktop-update-research.md#consent-and-recovery),
+routine offers split the outline into **Update & restart** and **Update
+details** (chevron). A migration keeps the single **Update** disclosure.
+Use that same space for progress and **Update ready**. Keep the migration
+warning in the scrollable body and **Discard download**, **Later** and
+**Restart & update** in the fixed action row. At 1100 × 700 with Console open,
+the ready panel fits the 344px inspector column without covering the photo.
+
 ### Editor geometry
 
 | Element                             | Final geometry                                                 |
@@ -265,7 +278,8 @@ and any save warning stay on the left. One flexible gap separates them from
 **Performance → Background tasks → version** on the right. With no retained or
 active tasks, omit the task button; do not reserve an empty slot. Task details
 open above the button, aligned to its right edge. The version opens **About
-Irodori**, with the installed version (selectable) and platform.
+Irodori**, with the installed version (selectable), platform, manual check,
+automatic-check preference and bundled **What’s new** when available.
 
 - **Performance** opens on hover or keyboard focus without moving focus out of
   the workspace. Sample only while open, about every two seconds. CPU is the

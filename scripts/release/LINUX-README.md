@@ -1,6 +1,6 @@
 # Irodori 0.3.11 for Linux x86-64
 
-This is the unsigned portable photo editor, tested on Bazzite. Extract the whole
+This is the unsigned portable photo editor for Bazzite. Extract the whole
 directory, keep it somewhere you own, then run `./irodori` from that directory.
 No root access, Node.js installation or build is needed. Choose **Open Folder**
 to work on your own photos. Do not copy just the executable.
@@ -16,6 +16,10 @@ Codex list, navigate and edit photos in that folder, including unselected ones.
 Try “Go forward three photos” or “Adjust the next five photos individually.”
 **All Photos** limits access to your active photo and selection. Turn off
 **Follow edits** in Console to browse without following each saved change.
+
+Open the version in the status bar for **What’s new** offline. In builds with
+update checks, **Update** appears beside Settings for a compatible download.
+Choose **View instructions** to verify the archive. Installation is manual.
 
 The window controls now share the toolbar. Drag its empty center to move the
 window. The yellow underline shows whether **Editor** or **Library** is active.

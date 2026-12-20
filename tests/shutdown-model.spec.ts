@@ -147,8 +147,9 @@ function coordinator() {
     sealAdmission: () => {
       log.push('seal')
     },
-    flushWorkspace: async () => {
+    flushWorkspace: async (): Promise<SaveResult> => {
       log.push('workspace')
+      return { status: 'saved' }
     },
     cleanup: async () => {
       log.push('cleanup')
@@ -162,6 +163,76 @@ function coordinator() {
   }
   return { actions, log, create: () => new ShutdownCoordinator(actions) }
 }
+
+test('update confirmation requires a fresh idle start, both saves and a successful full drain', async () => {
+  for (const reason of [
+    'busy',
+    'unknown',
+    'failed',
+    'workspace',
+    'interrupted checkpoint',
+    'cleanup',
+    'joined quit',
+    'active during save',
+    'active during drain',
+    'healthy',
+  ]) {
+    const f = coordinator()
+    let active = reason === 'busy'
+    const events: string[] = []
+    const shutdown = new ShutdownCoordinator({
+      ...f.actions,
+      async flushEdits() {
+        events.push('edits')
+        if (reason === 'active during save') active = true
+        if (reason === 'unknown') return { status: 'unknown', reason }
+        if (reason === 'failed') return { status: 'error', reason }
+        return { status: 'saved' }
+      },
+      async recover() {
+        throw Error('Must not offer Retry or Quit anyway during an update')
+      },
+      async flushWorkspace() {
+        events.push('workspace')
+        if (reason === 'interrupted checkpoint') active = true
+        return reason === 'workspace' ? { status: 'unknown', reason } : { status: 'saved' }
+      },
+      async cleanup() {
+        events.push('cleanup')
+        if (reason === 'active during drain') active = true
+        if (reason === 'cleanup') throw Error('Failed to close')
+      },
+      exit(code) {
+        events.push(`exit ${code}`)
+      },
+    })
+    const start = () =>
+      shutdown.requestUpdate(
+        () => !active,
+        async () => {
+          events.push('handoff')
+        },
+      )
+    const attempt = start()
+    if (reason === 'joined quit') void shutdown.request('quit')
+    if (reason === 'healthy') expect(await start()).toBe('kept-open')
+    await attempt
+    active = false // A task finishing must not enqueue another attempt.
+    if (reason === 'healthy')
+      expect(events).toEqual(['edits', 'workspace', 'cleanup', 'handoff', 'exit 0'])
+    else {
+      expect(events).not.toContain('handoff')
+      if (reason === 'cleanup') expect(events.at(-1)).toBe('exit 1')
+      else if (reason === 'active during drain')
+        expect(events).toEqual(['edits', 'workspace', 'cleanup', 'exit 0'])
+      else {
+        expect(events).not.toContain('cleanup')
+        expect(f.log).not.toContain('seal')
+        if (reason !== 'busy') expect(f.log.at(-1)).toEqual(['pause', false])
+      }
+    }
+  }
+})
 
 test('repeated Close, Quit and development-stop join the recovery attempt; Keep open restores admission', async () => {
   const f = coordinator(),

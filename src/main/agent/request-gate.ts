@@ -69,11 +69,15 @@ export const isLiveAgentCall = () => executingTurn.getStore()?.aborted === false
 export class AgentRequestGate {
   private current?: FrozenRequest
   private beginning: Promise<unknown> = Promise.resolve()
+  private starting = 0
   private pending = new Set<Promise<unknown>>()
   private tasks = new Set<string>()
   private controller = new AbortController()
   get signal() {
     return this.controller.signal
+  }
+  get active() {
+    return this.starting > 0 || !!this.current || this.pending.size > 0
   }
   private accepting = true
   private turn?: { sessionId: string; turnId: string }
@@ -86,7 +90,12 @@ export class AgentRequestGate {
   ) {}
 
   begin(sessionId: unknown, turnId: unknown): Promise<EditorContext> {
-    const work = this.beginning.then(() => this.beginNow(sessionId, turnId))
+    this.starting++
+    const work = this.beginning
+      .then(() => this.beginNow(sessionId, turnId))
+      .finally(() => {
+        this.starting--
+      })
     this.beginning = work.catch(() => {})
     return work
   }

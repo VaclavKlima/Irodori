@@ -6,6 +6,10 @@ Quit Irodori on all devices that share a photo folder. On both Mac and Linux, 0.
 
 **Versions before 0.3.9 cannot read upgraded edits.** Update all devices before reopening a shared folder, or keep a separate copy of the whole folder for older versions.
 
+Back up the whole photo folder first, including `Irodori.settings.sqlite` and any `.irodori` directories. Keep the working app until the new copy opens normally. Restoring an older app does not undo a database migration.
+
+The published Mac and Linux 0.3.11 downloads predate [optional update checks](using-irodori.md#check-for-updates-and-read-release-notes). The first upgrade is manual. Use the download for your platform, not the newest tag on GitHub.
+
 ## macOS download
 
 Use the [Irodori 0.3.11 Apple Silicon app](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.11/Irodori-0.3.11-macos-arm64.zip) on a Mac with an **Apple M-series chip and macOS 26 or later**. Check **Apple menu → About This Mac** if you’re unsure. The bundled GPU runtime sets the OS minimum. There is no Intel Mac download.

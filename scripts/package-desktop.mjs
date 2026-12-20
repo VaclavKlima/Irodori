@@ -6,25 +6,39 @@ import { createRequire } from 'node:module'
 import { installLauncher } from './desktop-launcher.mjs'
 import { stageRawSources } from './desktop-raw-sources.mjs'
 import { hostRuntimeFile, stageRuntimeNotices } from './desktop-runtime.mjs'
+import { highlightsFile } from '../src/main/desktop-releases.ts'
+import { stageDesktopHighlights } from './release/desktop-highlights.ts'
 
 const root = resolve('.'),
   require = createRequire(import.meta.url)
 if (!['darwin', 'linux'].includes(process.platform))
   throw new Error('Local packaging currently supports macOS and Linux hosts.')
-const options = process.argv.slice(2)
-const candidate = options.includes('--linux-candidate')
+const [option, directory, ...extra] = process.argv.slice(2)
+const linuxCandidate = option === '--linux-candidate'
+const macCandidate = option === '--mac-candidate'
 if (
-  options.length > 1 ||
-  options.some((arg) => !['--install-launcher', '--linux-candidate'].includes(arg))
+  extra.length ||
+  (macCandidate ? !directory || directory.startsWith('--') : directory !== undefined) ||
+  (option !== undefined && !macCandidate && !linuxCandidate && option !== '--install-launcher')
 )
-  throw new Error('Usage: npm run package:desktop -- [--install-launcher | --linux-candidate]')
-if (candidate && (process.platform !== 'linux' || process.arch !== 'x64'))
+  throw new Error(
+    'Usage: npm run package:desktop -- [--install-launcher | --linux-candidate | --mac-candidate NEW_DIRECTORY]',
+  )
+if (macCandidate && (process.platform !== 'darwin' || process.arch !== 'arm64'))
+  throw new Error('The Mac download candidate requires an Apple Silicon Mac.')
+if (linuxCandidate && (process.platform !== 'linux' || process.arch !== 'x64'))
   throw new Error('The Linux download candidate requires a Linux x86-64 build.')
-if (options.includes('--install-launcher') && process.platform !== 'linux')
+if (option === '--install-launcher' && process.platform !== 'linux')
   throw new Error('Launcher installation requires Linux.')
 await access(join(root, 'out/main/index.js'))
 const stageRoot = join(root, 'artifacts/packaging')
 await mkdir(stageRoot, { recursive: true })
+let output = join(root, 'dist')
+if (linuxCandidate) output = await mkdtemp(join(stageRoot, 'linux-candidate-'))
+if (macCandidate) {
+  output = resolve(directory)
+  await mkdir(output, { mode: 0o700 })
+}
 const stage = await mkdtemp(join(stageRoot, 'stage-'))
 try {
   const pkg = JSON.parse(await readFile('package.json', 'utf8'))
@@ -56,9 +70,10 @@ try {
   await cp('out', join(stage, 'out'), { recursive: true })
   await cp('LICENSE', join(stage, 'LICENSE'))
   await cp('NOTICE', join(stage, 'NOTICE'))
+  const highlights = await stageDesktopHighlights(root, stage, pkg.version)
   await stageRawSources(root, stage)
   await stageRuntimeNotices(root, stage, lock)
-  if (candidate) {
+  if (linuxCandidate) {
     const tools = join(root, 'scripts/release')
     const sources = join(stage, 'sources/linux')
     await mkdir(sources, { recursive: true })
@@ -117,7 +132,7 @@ try {
   const paths = await packager({
     dir: stage,
     // Keep an installed/local dist intact. A candidate is not a public release.
-    out: candidate ? await mkdtemp(join(stageRoot, 'linux-candidate-')) : join(root, 'dist'),
+    out: output,
     name: 'Irodori',
     executableName: process.platform === 'darwin' ? 'Irodori' : 'irodori',
     appBundleId: 'io.github.vaclavklima.Irodori',
@@ -132,12 +147,17 @@ try {
     ),
     asar: false,
     prune: false,
-    overwrite: !candidate,
+    overwrite: !linuxCandidate && !macCandidate,
     osxSign: false,
     osxNotarize: false,
     darwinDarkModeSupport: true,
   })
-  if (candidate) {
+  for (const path of paths) {
+    const resources = process.platform === 'darwin' ? 'Irodori.app/Contents/Resources' : 'resources'
+    if ((await readFile(join(path, resources, 'app', highlightsFile), 'utf8')) !== highlights)
+      throw new Error('Packaged desktop highlights do not match the changelog.')
+  }
+  if (linuxCandidate) {
     // Some upstream Linux provider .so files are 0666. A relocated application
     // must not allow other users to replace code or rely on the extractor's umask.
     for (const path of paths) {
@@ -145,11 +165,13 @@ try {
       execFileSync('chmod', ['-R', 'go-w,a-s', '--', path])
     }
   }
-  if (options.includes('--install-launcher'))
-    console.log(`Launcher: ${await installLauncher(paths[0])}`)
-  console.log(
-    `${candidate ? 'Private Linux candidate' : 'Unsigned local application'}: ${paths.join(', ')}`,
-  )
+  if (option === '--install-launcher') console.log(`Launcher: ${await installLauncher(paths[0])}`)
+  const label = linuxCandidate
+    ? 'Private Linux candidate'
+    : macCandidate
+      ? 'Private Mac candidate'
+      : 'Unsigned local application'
+  console.log(`${label}: ${paths.join(', ')}`)
 } finally {
   await rm(stage, { recursive: true, force: true })
 }
