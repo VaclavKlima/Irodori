@@ -123,6 +123,12 @@ function useEditedCanvas(
     let owner: ReturnType<typeof editedViewOwners.register> | undefined
     let stopObserving: (() => void) | undefined
     let ramLimit: number | undefined
+    // getContext returns the same object to successive effects on this slot.
+    // Only the active effect may unconfigure it, never a retired fence.
+    const detach = () => {
+      context?.unconfigure()
+      context = null
+    }
     const matches = (offer: InteractiveFit) =>
       active &&
       matchingFit(
@@ -151,15 +157,25 @@ function useEditedCanvas(
         : null
     inbox.current = lookup
     if (lookup) fitLookupRef.current = lookup.progress
+    const retire = () => {
+      if (!active) return
+      active = false
+      stopObserving?.()
+      lookup?.close(false)
+      inbox.current = null
+      if (fitLookupRef.current === lookup?.progress) fitLookupRef.current = null
+      detach()
+      owner?.retire(work)
+      owner = undefined
+    }
     const restore = async () => {
       const { width, height, key } = view
       const bytes = width * height * 8
       const device = await hdrDevice()
       if (!active || Math.max(width, height) > device.limits.maxTextureDimension2D) return
       stopObserving = observeHdrDeviceLoss(device, () => {
-        active = false
-        lookup?.close(false)
-        owner?.retire(work)
+        if (!active) return
+        retire()
         setShown(undefined)
       })
       const { vendor, architecture, description, device: name } = device.adapterInfo
@@ -244,9 +260,9 @@ function useEditedCanvas(
         pass.end()
         device.queue.submit([encoder.finish()])
         await device.queue.onSubmittedWorkDone()
-        if (!active || (fit && !matches(fit))) {
-          context.unconfigure()
-          context = null
+        if (!active) return
+        if (fit && !matches(fit)) {
+          detach()
           return
         }
         reservation.ramBytes = 0
@@ -267,24 +283,22 @@ function useEditedCanvas(
           // even when the much slower native request is cancelled.
           void saveEditedView(pending.ref, pending.pixels, histogram, true).catch(() => undefined)
         }
+      } catch (error) {
+        if (active) detach()
+        throw error
       } finally {
         upload?.destroy()
         lease?.release()
-        if (!context) owner?.release()
+        if (!context) {
+          owner?.release()
+          owner = undefined
+        }
       }
     }
     const work = restore()
       .catch(() => undefined)
       .finally(() => lookup?.close(false))
-    return () => {
-      active = false
-      stopObserving?.()
-      lookup?.close(false)
-      inbox.current = null
-      if (fitLookupRef.current === lookup?.progress) fitLookupRef.current = null
-      context?.unconfigure()
-      owner?.retire(work)
-    }
+    return retire
     // The key includes physical geometry and every display property used by the
     // blit. A new native model object for the same Fit must not blank this view.
     // eslint-disable-next-line react-hooks/exhaustive-deps

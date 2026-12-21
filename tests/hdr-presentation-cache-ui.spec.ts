@@ -1,4 +1,5 @@
 import { holdNormalOffscreenFence } from './hdr-presentation-gate.helpers'
+import { build } from 'esbuild'
 import type { ElectronApplication, Page, TestInfo } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
@@ -17,6 +18,119 @@ test.use({ hdrDisplay: true })
 const foreground = foregroundTest(
   'Exact HDR snapshot restoration requires a native compositor capture and post-paint observation.',
 )
+
+test('a retired Fit fence cannot unconfigure a reused hook canvas, even on loss', async ({
+  irodori: { page },
+}) => {
+  await page.evaluate(() => document.body.append(document.createElement('iframe')))
+  const frame = page.frames().find((f) => f.parentFrame() === page.mainFrame())!
+  await frame.setContent('<div id="fixture"></div>')
+  const bundle = await build({
+    stdin: {
+      resolveDir: process.cwd(),
+      loader: 'tsx',
+      contents: `
+import {createRoot} from 'react-dom/client'
+import {flushSync} from 'react-dom'
+import {useRef} from 'react'
+import {useEditedView} from './src/renderer/src/hooks/useEditedView'
+const fail=message=>{throw Error(message)}
+const tick=()=>new Promise(resolve=>setTimeout(resolve,0))
+window.run=async mode=>{
+  const frames=[],releases=[],owners=[],unconfigured=[],published=[],listeners=new Set()
+  let configured,loss,surface,offer
+  const context={unconfigure(){unconfigured.push(configured);configured=null},
+    getCurrentTexture:()=>({createView(){return {}}})}
+  const pass={setPipeline(){},setBindGroup(){},draw(){},end(){}}
+  const device={limits:{maxTextureDimension2D:4096},adapterInfo:{},
+    createTexture:()=>({destroy(){},createView(){}}),createBindGroup(){},
+    createCommandEncoder:()=>({beginRenderPass:()=>pass,finish(){}}),
+    queue:{writeTexture(){},submit(){},onSubmittedWorkDone:()=>new Promise(resolve=>frames.push(resolve))}}
+  HTMLCanvasElement.prototype.getContext=function(){
+    if(surface&&surface!==this)fail('not the same slot')
+    surface=this;return context
+  }
+  window.gpu={device,configure(){configured=frames.length+1},observe(fn){loss=fn;return ()=>{loss=null}},
+    cache:{acquireEdited(_,key){if(mode==='stale')return
+      return {surface:{createView(){}},identity:{},release(){releases.push(key)}}}},
+    owners:{register(){const owner=[];owners.push(owner);return {retire(){owner.push('retire')},release(){owner.push('release')}}}}}
+  window.irodori={
+    onInteractiveFit(fn){listeners.add(fn);return ()=>listeners.delete(fn)},
+    getResourcePolicy:async()=>({ram:{effectiveBytes:1e6},vram:{effectiveBytes:1e6}}),
+    getEditedView:async()=>undefined}
+  function Fixture({revision,token}){
+    const dpr=devicePixelRatio,viewport={width:4,height:4},target={generation:1}
+    const view={key:String(revision),photoId:'photo',width:Math.round(4*dpr),height:Math.round(4*dpr),fit:true,dpr,viewport}
+    const input={view,confirmed:true,requestId:token,revision,target,sourceSha256:'x'}
+    offer={...input,photoId:'photo',dpr,viewport,pixels:new Uint8Array(view.width*view.height*8)}
+    const result=useEditedView(input,useRef(null),undefined,false,undefined)
+    if(result.shown)published.push([revision,configured])
+    return <><canvas ref={result.canvases[0]}/><canvas ref={result.canvases[1]}/></>
+  }
+  const root=createRoot(document.getElementById('fixture'))
+  const draw=(revision,token='live')=>flushSync(()=>root.render(<Fixture revision={revision} token={token}/>))
+  const wait=async n=>{for(let i=0;i<100&&frames.length<n;i++)await tick()
+    if(frames.length!==n)fail('missing submission '+n)}
+  draw(1)
+  if(mode==='stale')for(const receive of listeners)receive(offer)
+  await wait(1)
+  if(mode==='stale')draw(1,'revoked')
+  else {
+    if(mode==='loss')loss()
+    draw(2);await wait(2)
+  }
+  frames[0]();await tick()
+  if(frames[1]){frames[1]();await tick();await new Promise(requestAnimationFrame);await tick()}
+  const beforeUnmount=configured
+  flushSync(()=>root.unmount());await tick()
+  return {beforeUnmount,published,unconfigured,releases,owners,listeners:listeners.size}
+}`,
+    },
+    plugins: [
+      {
+        name: 'deferred-fit',
+        setup(b) {
+          b.onResolve(
+            { filter: /\/preview\/(hdr-device|hdr-pipelines|hdr-preview-resources|edited-view)$/ },
+            () => ({ path: 'gpu', namespace: 'fixture' }),
+          )
+          b.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
+            contents: `
+export const hdrDevice=async()=>window.gpu.device,configureHdrCanvas=()=>window.gpu.configure(),
+ observeHdrDeviceLoss=(_,fn)=>window.gpu.observe(fn),presentationBlit=async()=>({getBindGroupLayout(){}}),
+ editedViewOwners={register:()=>window.gpu.owners.register()},presentationCache={acquireEdited:(...a)=>window.gpu.cache.acquireEdited(...a)},
+ liveRendererImageBytes=()=>({ramBytes:0,vramBytes:0}),diskViewRef=async()=>({}),restoredHistogram=()=>undefined,
+ saveEditedView=async()=>{throw Error('unauthorized save')}`,
+          }))
+        },
+      },
+    ],
+    bundle: true,
+    jsx: 'automatic',
+    write: false,
+    format: 'iife',
+  })
+  await frame.evaluate(bundle.outputFiles[0].text)
+  for (const mode of ['reuse', 'loss', 'stale']) {
+    const result = await frame.evaluate(
+      (mode) =>
+        (window as unknown as { run: (mode: string) => Promise<{ owners: string[][] }> }).run(mode),
+      mode,
+    )
+    expect(result, mode).toMatchObject(
+      mode === 'stale'
+        ? { beforeUnmount: null, published: [], unconfigured: [1], listeners: 0 }
+        : {
+            beforeUnmount: 2,
+            published: [[2, 2]],
+            unconfigured: [1, 2],
+            releases: ['1', '2'],
+            listeners: 0,
+          },
+    )
+    for (const events of result.owners) expect(events, mode).toHaveLength(1)
+  }
+})
 
 async function setup(app: ElectronApplication, page: Page) {
   const nativeWindow = await app.browserWindow(page)
