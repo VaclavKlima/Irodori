@@ -1,20 +1,38 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { editedViewBytes, MAX_EDITED_VIEW_BYTES, type EditedViewRef } from '../shared/edited-view'
+import {
+  EDITED_HISTOGRAM_BYTES,
+  editedHistogramCount,
+  editedViewBytes,
+  MAX_EDITED_VIEW_BYTES,
+  type EditedViewRef,
+  type StoredEditedView,
+} from '../shared/edited-view'
 
-const filename = /^([a-f0-9]{64})-([a-f0-9]{64})-([a-f0-9]{64})\.rgba16$/
-const digest = (ref: EditedViewRef, bytes: Uint8Array) =>
-  createHash('sha256')
+const filename = /^([a-f0-9]{64})-([a-f0-9]{64})-([a-f0-9]{64})\.(rgba16|fit16)$/
+const digest = (
+  ref: EditedViewRef,
+  bytes: Uint8Array,
+  provisional: boolean,
+  bins?: Uint32Array,
+) => {
+  const hash = createHash('sha256')
+    .update(provisional ? 'navigation-fit-v1:' : '')
     .update(`${ref.photoId}:${ref.key}:${ref.width}:${ref.height}:`)
     .update(bytes)
-    .digest('hex')
+  if (bins) hash.update(bins)
+  return hash.digest('hex')
+}
 
 /** FullPreviews serializes disk operations, including removal and shutdown. No
  * working-file leases: a read returns a fully verified, independently owned copy. */
 export class EditedViewCache {
-  private entries = new Map<string, { path: string; hash: string; bytes: number }>()
+  private entries = new Map<
+    string,
+    { path: string; hash: string; bytes: number; provisional: boolean }
+  >()
   bytes = 0
   constructor(
     private directory: string,
@@ -34,13 +52,24 @@ export class EditedViewCache {
         continue
       }
       const { size, mtimeMs } = await lstat(path)
-      if (!size || size > MAX_EDITED_VIEW_BYTES || size % 8) {
+      if (!size || size > MAX_EDITED_VIEW_BYTES + EDITED_HISTOGRAM_BYTES || size % 8) {
         await rm(path, { force: true })
         continue
       }
-      records.push({ id: `${match[1]}-${match[2]}`, path, hash: match[3], bytes: size, mtimeMs })
+      records.push({
+        id: `${match[1]}-${match[2]}`,
+        path,
+        hash: match[3],
+        bytes: size,
+        mtimeMs,
+        provisional: match[4] === 'fit16',
+      })
     }
     for (const item of records.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
+      if (item.provisional && this.entries.get(item.id)?.provisional === false) {
+        await rm(item.path, { force: true })
+        continue
+      }
       if (this.entries.has(item.id)) await this.remove(item.id)
       this.entries.set(item.id, item)
       this.bytes += item.bytes
@@ -57,33 +86,57 @@ export class EditedViewCache {
   async forget(photoId: string) {
     for (const id of this.entries.keys()) if (id.startsWith(photoId + '-')) await this.remove(id)
   }
-  async trim(limit: number) {
+  async trim(limit: number, incomingPhoto?: string) {
+    if (this.bytes <= limit) return
+    // Keep a useful browsing set: evict spare revisions/eye states before
+    // evicting the only view of another photo. Both passes are oldest first.
+    const newest = new Map<string, string>()
+    for (const id of this.entries.keys()) newest.set(id.slice(0, 64), id)
+    // The incoming view will be the newest for this photo even if there
+    // was only one previous version when the cache filled up.
+    if (incomingPhoto) newest.delete(incomingPhoto)
+    for (const id of this.entries.keys()) {
+      if (this.bytes <= limit) return
+      if (newest.get(id.slice(0, 64)) !== id) await this.remove(id)
+    }
     for (const id of this.entries.keys()) {
       if (this.bytes <= limit) break
       await this.remove(id)
     }
   }
-  async get(ref: EditedViewRef): Promise<Uint8Array | null> {
-    const size = editedViewBytes(ref)
+  async get(ref: EditedViewRef): Promise<StoredEditedView | null> {
+    const pixelBytes = editedViewBytes(ref)
     const id = `${ref.photoId}-${ref.key}`
     const entry = this.entries.get(id)
-    if (!entry || entry.bytes !== size) return null
+    if (
+      !entry ||
+      (entry.bytes !== pixelBytes && entry.bytes !== pixelBytes + EDITED_HISTOGRAM_BYTES)
+    )
+      return null
+    const size = entry.bytes
     try {
       const handle = await open(entry.path, constants.O_RDONLY | constants.O_NOFOLLOW)
       try {
         const info = await handle.stat()
         if (!info.isFile() || info.size !== size) throw new Error('Invalid edited preview file.')
-        const pixels = Buffer.alloc(size)
+        const body = Buffer.alloc(size)
         let offset = 0
         while (offset < size) {
-          const { bytesRead } = await handle.read(pixels, offset, size - offset, offset)
+          const { bytesRead } = await handle.read(body, offset, size - offset, offset)
           if (!bytesRead) throw new Error('Incomplete edited preview.')
           offset += bytesRead
         }
-        if (digest(ref, pixels) !== entry.hash) throw new Error('Edited preview checksum mismatch.')
+        if (digest(ref, body, entry.provisional) !== entry.hash)
+          throw new Error('Edited preview checksum mismatch.')
+        const pixels = body.subarray(0, pixelBytes)
+        // Old pixel-only entries are still valid. The optional fixed-size
+        // trailer shares the pixels' hash, atomic publication and LRU charge.
+        const bins =
+          size === pixelBytes ? undefined : new Uint32Array(body.buffer.slice(pixelBytes))
+        if (bins) editedHistogramCount(bins)
         this.entries.delete(id)
         this.entries.set(id, entry)
-        return pixels
+        return { pixels, bins, ...(entry.provisional ? { provisional: true as const } : {}) }
       } finally {
         await handle.close()
       }
@@ -92,23 +145,47 @@ export class EditedViewCache {
       return null
     }
   }
-  async put(ref: EditedViewRef, pixels: Uint8Array, available: number) {
-    const size = editedViewBytes(ref)
-    if (!(pixels instanceof Uint8Array) || pixels.byteLength !== size)
+  async put(
+    ref: EditedViewRef,
+    pixels: Uint8Array,
+    available: number,
+    bins?: Uint32Array,
+    provisional = false,
+  ) {
+    const pixelBytes = editedViewBytes(ref)
+    if (!(pixels instanceof Uint8Array) || pixels.byteLength !== pixelBytes)
       throw new Error('Invalid edited preview pixels.')
+    if (bins !== undefined) editedHistogramCount(bins)
+    const size = pixelBytes + (bins?.byteLength ?? 0)
     const id = `${ref.photoId}-${ref.key}`
     const limit = Math.min(available, this.budget)
-    if (this.entries.has(id) || size > limit) return
-    await this.trim(limit - size)
+    const previous = this.entries.get(id)
+    if (
+      size > limit ||
+      (previous && (provisional || (!previous.provisional && previous.bytes >= size)))
+    )
+      return
+    // Include the temporary file in admission. Keep the old frame until
+    // publication when it fits, but don't evict a neighbour just to upgrade.
+    if (previous && this.bytes + size > limit) await this.remove(id)
+    await this.trim(limit - size, ref.photoId)
     await mkdir(this.directory, { recursive: true })
     if (!(await lstat(this.directory)).isDirectory()) return
-    const hash = digest(ref, pixels)
-    const path = join(this.directory, `${id}-${hash}.rgba16`)
+    const hash = digest(ref, pixels, provisional, bins)
+    const path = join(this.directory, `${id}-${hash}.${provisional ? 'fit16' : 'rgba16'}`)
     const temp = join(this.directory, `.tmp-${randomUUID()}`)
     try {
-      await writeFile(temp, pixels, { flag: 'wx', mode: 0o600 })
+      const handle = await open(temp, 'wx', 0o600)
+      try {
+        await handle.writeFile(pixels)
+        if (bins)
+          await handle.writeFile(new Uint8Array(bins.buffer, bins.byteOffset, bins.byteLength))
+      } finally {
+        await handle.close()
+      }
       await rename(temp, path)
-      this.entries.set(id, { path, hash, bytes: size })
+      await this.remove(id)
+      this.entries.set(id, { path, hash, bytes: size, provisional })
       this.bytes += size
     } finally {
       await rm(temp, { force: true })

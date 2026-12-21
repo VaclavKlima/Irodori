@@ -1,7 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import type { InteractiveFit } from '../../../shared/edited-view'
+import type { EditedViewRef, InteractiveFit } from '../../../shared/edited-view'
 import type { DisplayTarget } from '../../../shared/hdr'
-import { diskViewRef, type EditedView } from '../preview/edited-view'
+import {
+  diskViewRef,
+  restoredHistogram,
+  saveEditedView,
+  type EditedView,
+} from '../preview/edited-view'
 import { hdrDevice, configureHdrCanvas } from '../preview/hdr-device'
 import { presentationBlit } from '../preview/hdr-pipelines'
 import {
@@ -20,21 +25,33 @@ export function useEditedView(
   confirmed: boolean,
   requestId: string,
   sourceSha256: string | undefined,
+  fitLookupRef: RefObject<Promise<boolean> | null>,
 ) {
   const key = view?.key
   const request = useMemo(() => ({ key, revision }), [key, revision])
-  const activeToken = useRef(requestId)
+  // An anticipated eye change may probe a known cache key, but it may not
+  // publish or persist a worker offer until the actual edit is confirmed.
+  const activeToken = useRef(confirmed ? requestId : undefined)
   useLayoutEffect(() => {
-    activeToken.current = requestId
-  }, [requestId])
+    activeToken.current = confirmed ? requestId : undefined
+  }, [confirmed, requestId])
   const [shown, setShown] = useState<{
     request: typeof request
-    source: 'gpu' | 'disk' | 'interactive-fit'
+    source: 'gpu' | 'disk' | 'interactive-fit' | 'fit-cache'
     token?: string
+    histogram?: InteractiveFit['histogram']
   }>()
   useLayoutEffect(() => {
     const surface = canvas.current
     if (!surface || !view || revision === undefined) return
+    // The source request can skip optional Fit work only for this lookup.
+    // A slow cache must not hold up native preparation.
+    let finishLookup!: (hit: boolean) => void
+    const lookup = new Promise<boolean>((resolve) => {
+      finishLookup = resolve
+    })
+    if (view.fit) fitLookupRef.current = lookup
+    const deadline = view.fit ? setTimeout(() => finishLookup(false), 120) : undefined
     let active = true
     let context: GPUCanvasContext | null = null
     let owner: ReturnType<typeof editedViewOwners.register> | undefined
@@ -87,6 +104,9 @@ export function useEditedView(
       const lease = presentationCache.acquireEdited(device, key)
       let upload: GPUTexture | undefined
       let token: string | undefined
+      let histogram = lease?.identity.editedView?.histogram
+      let cachedFit = false
+      let pending: { ref: EditedViewRef; pixels: Uint8Array<ArrayBuffer> } | undefined
       try {
         const reservation = { ramBytes: lease ? 0 : bytes * 4, vramBytes: bytes * (lease ? 2 : 3) }
         const reserve = () => {
@@ -104,16 +124,22 @@ export function useEditedView(
           if (!view.fit) return
           const ref = await diskViewRef(view)
           if (!active) return
-          let pixels = await window.irodori.getEditedView(ref)
+          const saved = await window.irodori.getEditedView(ref)
+          cachedFit = !!saved?.provisional
+          let pixels = saved?.pixels
+          histogram = restoredHistogram(saved?.bins, target)
           if (active && !pixels) {
             owner.release()
             owner = undefined
+            finishLookup(false)
             const fit = await waitForFit()
             if (!active || !fit || fit.requestId !== activeToken.current) return
             owner = reserve()
             if (!owner) return
             pixels = fit.pixels
             token = fit.requestId
+            histogram = fit.histogram
+            pending = { ref, pixels }
           }
           if (!active || !pixels || pixels.byteLength !== bytes) return
           upload = device.createTexture({
@@ -152,7 +178,8 @@ export function useEditedView(
         if (!active || (token && token !== activeToken.current)) return
         reservation.ramBytes = 0
         reservation.vramBytes = bytes * 2
-        const source = lease ? 'gpu' : token ? 'interactive-fit' : 'disk'
+        const source = lease ? 'gpu' : token ? 'interactive-fit' : cachedFit ? 'fit-cache' : 'disk'
+        finishLookup(!token)
         Object.assign(surface.dataset, {
           cache: source,
           photoId: view.photoId,
@@ -160,16 +187,29 @@ export function useEditedView(
           targetGeneration: String(target.generation),
           fencedAt: String(performance.now()),
         })
-        setShown({ request, source, token })
+        setShown({ request, source, token, histogram })
+        if (pending) {
+          // The verified pixels are already owned. Preserve them on departure
+          // even when the much slower native request is cancelled.
+          void saveEditedView(pending.ref, pending.pixels, histogram, true).catch(() => undefined)
+        }
       } finally {
         upload?.destroy()
         lease?.release()
         if (!context) owner?.release()
       }
     }
-    const work = restore().catch(() => undefined)
+    const work = restore()
+      .catch(() => undefined)
+      .finally(() => {
+        clearTimeout(deadline)
+        finishLookup(false)
+      })
     return () => {
       active = false
+      clearTimeout(deadline)
+      finishLookup(false)
+      if (fitLookupRef.current === lookup) fitLookupRef.current = null
       cancelWait?.()
       context?.unconfigure()
       owner?.retire(work)
@@ -177,11 +217,11 @@ export function useEditedView(
     // The key includes physical geometry and every display property used by the
     // blit. A new native model object for the same Fit must not blank this view.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canvas, request, sourceSha256])
+  }, [canvas, request, sourceSha256, fitLookupRef])
   return confirmed &&
     key &&
     shown?.request === request &&
     (!shown.token || shown.token === requestId)
-    ? shown.source
+    ? shown
     : undefined
 }

@@ -35,7 +35,7 @@ import type { ProcessingOptions } from '../../shared/lens'
 import { validateMergeVersion } from '../../shared/merge'
 import { frameByteLength } from '../../shared/preview-frame'
 import { renderFirstSurface } from '../gpu/hdr-first-surface'
-import { renderInteractiveFit } from '../gpu/interactive-fit'
+import { publishInteractiveFit, renderInteractiveFit, type FitSource } from '../gpu/interactive-fit'
 import { createPointGpu } from '../gpu/point-renderer'
 import { type FirstSurfaceConsumer, type RawGpuRenderer } from '../gpu/raw-renderer'
 import type { RawSource } from '../gpu/raw-source'
@@ -248,6 +248,23 @@ async function prepare(
   let firstSurface: HdrFirstSurfaceArtifact | undefined
   let firstSurfaceDecline: string | undefined
   let profile: ReturnType<typeof cameraProfile>
+  const captureFit =
+    options.interactiveFit && rawPreparation && onFirstSurface
+      ? async (source: FitSource, geometry: MaskGeometry, signal: AbortSignal) => {
+          const start = performance.now()
+          const result = await renderInteractiveFit(
+            source,
+            options,
+            geometry,
+            rawPreparation,
+            signal,
+            timings,
+          )
+          if (!result) return
+          await publishInteractiveFit(output, result, onFirstSurface)
+          timings.workerInteractiveFitMs = performance.now() - start
+        }
+      : undefined
   try {
     const native = rawSource ? await rawSource() : null
     let source: RawSource | null
@@ -396,27 +413,13 @@ async function prepare(
               await onFirstSurface({ status: 'ready', artifact: firstSurface })
             },
           }
-        } else if (options.interactiveFit && rawPreparation && onFirstSurface) {
+        } else if (captureFit && !options.depthBlur) {
           const signal = new AbortController().signal
           const geometry = maskGeometry
           firstConsumer = {
             signal,
             baseEstimatedRamBytes,
-            capture: async (borrow) => {
-              const start = performance.now()
-              const result = await renderInteractiveFit(
-                borrow,
-                options,
-                geometry,
-                rawPreparation,
-                signal,
-                timings,
-              )
-              if (!result) return
-              await writeFile(join(output, 'interactive-fit.rgba16'), result.bytes, { flag: 'wx' })
-              timings.workerInteractiveFitMs = performance.now() - start
-              await onFirstSurface({ status: 'interactive-fit', sha256: result.sha256 })
-            },
+            capture: (borrow) => captureFit(borrow, geometry, signal),
           }
         } else if (options.firstSurface) firstSurfaceDecline = 'first-surface-callback-unavailable'
         gpuStarted = performance.now()
@@ -491,6 +494,16 @@ async function prepare(
     options.depthBlur,
     options.depthAdmission,
   )
+  if (captureFit && options.depthBlur && maskGeometry && gpu.mergeDevice) {
+    // This is the actual full-grid blur, including corrections and contributions
+    // from outside the eventual crop. Readback already applied the decoder flip.
+    const { device, adapter } = await gpu.mergeDevice()
+    await captureFit(
+      { device, adapter, data: frame.data, width, height, flip: 0 },
+      maskGeometry,
+      new AbortController().signal,
+    )
+  }
   const asset: HdrWorkingAsset = {
     maskGeometry,
     kind: 'hdr-working-v1',

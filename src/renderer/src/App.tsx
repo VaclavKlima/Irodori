@@ -1702,6 +1702,7 @@ export function App() {
               <PreviewDisplayControls
                 target={displayTarget}
                 photoId={photo?.id}
+                previewTargetGeneration={previewTools.previewTargetGeneration}
                 hdr={edits.state?.settings.processing === 'hdr-v1'}
                 hdrJpeg={edits.state?.hdrJpeg}
                 onPreferenceChange={(preference) =>

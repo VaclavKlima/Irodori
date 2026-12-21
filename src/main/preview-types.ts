@@ -117,7 +117,11 @@ export interface HdrFirstSurfaceArtifact {
 }
 export type HdrFirstSurfaceProgress =
   | { readonly status: 'ready'; readonly artifact: HdrFirstSurfaceArtifact }
-  | { readonly status: 'interactive-fit'; readonly sha256: string }
+  | {
+      readonly status: 'interactive-fit'
+      readonly sha256: string
+      readonly histogram?: import('../shared/rgb-histogram').RgbHistogram
+    }
   | { readonly status: 'declined'; readonly reason: string }
 
 export type PreviewStage = 'unpack' | 'gpu' | 'cpu' | 'cache'
@@ -321,6 +325,7 @@ export interface FullPreviewProcessor {
     output: string,
     job: import('./processing/mask-stack-preparation').MaskStackPreparationJob,
     signal: AbortSignal,
+    onFirstSurface?: (progress: HdrFirstSurfaceProgress) => Promise<void>,
   ): Promise<import('./processing/mask-stack-preparation').MaskStackPreparationResult>
   renderPreparedFull?(
     output: string,
@@ -334,6 +339,7 @@ export interface FullPreviewProcessor {
     output: string,
     job: import('./processing/detail-preview').DetailPreviewJob,
     signal: AbortSignal,
+    onFirstSurface?: (progress: HdrFirstSurfaceProgress) => Promise<void>,
   ): Promise<FullPreviewResult>
   prepareDetail?(
     path: string,

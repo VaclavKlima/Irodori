@@ -8,12 +8,14 @@ export function PreviewDisplayControls({
   onPreferenceChange,
   target,
   photoId,
+  previewTargetGeneration,
   hdr,
   hdrJpeg,
 }: {
   onPreferenceChange: (preference: PreviewPreference) => void
   target: DisplayTarget
   photoId?: string
+  previewTargetGeneration?: number
   hdr: boolean
   hdrJpeg?: import('../../../shared/lens').ProcessingMetadata['hdrJpeg']
 }) {
@@ -31,8 +33,15 @@ export function PreviewDisplayControls({
     target.presentation?.targetGeneration === target.generation
       ? target.presentation
       : undefined
-  const mode = presentation?.stage === 'presented' ? presentation.mode : undefined
-  const presented = mode ? presentation : undefined
+  const presented = presentation?.stage === 'presented' ? presentation : undefined
+  // The display mode is already known when the matching preview fences.
+  // This is not a native-ready report or a claim about processing precision.
+  const preview =
+    !presented &&
+    presentation?.stage !== 'failed' &&
+    !!photoId &&
+    previewTargetGeneration === target.generation
+  const mode = presented?.mode ?? (preview ? target.mode : undefined)
   const fallback =
     mode === 'sdr' &&
     (presented?.backend === 'canvas2d-hdr-sdr' || ((hdr || hdrJpeg) && target.requested === 'hdr'))
@@ -100,11 +109,13 @@ export function PreviewDisplayControls({
             )}
             <p>
               Frame:{' '}
-              {presented
-                ? `${colorSpace} · ${precision}`
-                : !photoId || presentation?.stage === 'failed'
-                  ? 'Unavailable'
-                  : 'Preparing'}
+              {preview
+                ? `${target.colorSpace} · Edited preview`
+                : presented
+                  ? `${colorSpace} · ${precision}`
+                  : !photoId || presentation?.stage === 'failed'
+                    ? 'Unavailable'
+                    : 'Preparing'}
             </p>
             <p>
               Monitor: {caps?.monitor?.label ?? 'Unavailable'}
@@ -130,8 +141,8 @@ export function PreviewDisplayControls({
               {caps?.permission ?? 'Unknown'}
             </p>
             <p>
-              Renderer: {presentation?.backend ?? 'Preparing'} · Target generation:{' '}
-              {target.generation}
+              Renderer: {preview ? 'webgpu-hdr' : (presentation?.backend ?? 'Preparing')} · Target
+              generation: {target.generation}
             </p>
             <p>Physical luminance is unverified.</p>
           </div>

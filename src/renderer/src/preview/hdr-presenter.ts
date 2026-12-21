@@ -440,6 +440,7 @@ export class HdrPresenter {
     surface: GPUTexture
     identity: HdrPresentationIdentity
     serial: number
+    histogramKey: string
   }
   private restoredIdentity?: string
   private cachedPaintReceipt?: Readonly<{
@@ -512,7 +513,7 @@ export class HdrPresenter {
   get whenDisposed(): Promise<void> {
     return this.retirement ?? Promise.resolve()
   }
-  /** A read-only lookahead has exactly one view and no input or analysis queue. */
+  /** Wait for the single read-only view, including its private RGB bins. */
   async finishLookahead() {
     if (!this.comparisonReadOnly) throw new Error('Expected a read-only preview.')
     await this.loadWork
@@ -3392,11 +3393,14 @@ export class HdrPresenter {
         surface: this.surface!,
         identity: completedIdentity,
         serial: Number(this.canvas.dataset.presentationSerial),
+        histogramKey: rendered.histogram.key,
       }
       // An eye edit invalidates the old source before disposal. Hand off a
       // finished Fit surface at its fence, not during teardown. The next draw
       // acquires a different writable destination; no second GPU copy is needed.
       const view = completedIdentity.editedView
+      if (view && this.statisticsCache?.key === rendered.histogram.key)
+        view.histogram = this.statisticsCache.result.rgbHistogram
       if (
         view &&
         (view.fit || this.frame?.hdr?.preparedMasks) &&
@@ -3439,6 +3443,12 @@ export class HdrPresenter {
     if (this.frame?.hdr?.preparedMasks) this.canvas.dataset.textureDrawStage = 'presented'
     if (!this.comparisonReadOnly)
       this.requestHistogram(rendered.histogram, request.intent === 'navigation')
+    else if (completedIdentity?.editedView && !completedIdentity.editedView.histogram) {
+      // Only a predicted edited view needs bins. No live analysis, overlay or
+      // content-cache publication is permitted for an unselected recipe.
+      this.histogramQueue.request(rendered.histogram, 'interactive')
+      await this.runHistogram()
+    }
     return true
   }
   private requestHistogram(snapshot: HistogramRequest, navigation: boolean) {
@@ -3655,6 +3665,10 @@ export class HdrPresenter {
         presentation.inputSerial,
       )
       if (this.histogramQueue.finish(request) && !this.abort.signal.aborted) {
+        const completed = this.completedSurface
+        if (completed?.identity.editedView && completed.histogramKey === key)
+          completed.identity.editedView.histogram = result.rgbHistogram
+        if (this.comparisonReadOnly) return
         this.statisticsCache = { key, result }
         const latest = this.latestHistogram
         // The key includes every histogram input; view-only draws reuse its real

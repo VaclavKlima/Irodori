@@ -30,6 +30,8 @@ import {
   hdrShader,
 } from '../../renderer/src/preview/hdr-shader'
 import { prepareHdrPipelines } from '../../renderer/src/preview/hdr-pipelines'
+import { HDR_HISTOGRAM_WORDS, readContentHistogram } from '../../renderer/src/preview/hdr-histogram'
+import type { RgbHistogram } from '../../shared/rgb-histogram'
 import { prepareCreativeColor, creativeColorActive } from '../../shared/creative-color'
 import { packCreativeColor, CREATIVE_COLOR_PARAMETER_BYTES } from '../../shared/creative-color-gpu'
 import { preparedToneCurves } from '../../shared/tone-curves'
@@ -149,26 +151,43 @@ export async function renderFirstSurface(
   input: Readonly<HdrFirstSurfaceRenderRequest>,
   signal: AbortSignal,
 ): Promise<FirstSurfaceResult> {
-  return renderViewport(borrow, input, signal, false)
+  return renderViewport(borrow, input, signal)
 }
+
+type ViewportTexture = Pick<
+  FirstSurfaceBorrow,
+  | 'device'
+  | 'texture'
+  | 'width'
+  | 'height'
+  | 'flip'
+  | 'baseEstimatedGpuBytes'
+  | 'baseEstimatedRamBytes'
+> & { readonly adapterTextureArrayLayers?: number }
 
 /** The edited texture already represents the selected mip. Keep native dimensions
  * for Fit sampling, but never return an exact first-surface artifact for this path. */
 export async function displayEditedMip(
-  borrow: FirstSurfaceBorrow,
-  input: Readonly<HdrFirstSurfaceRenderRequest>,
+  borrow: ViewportTexture,
+  input: Readonly<HdrFirstSurfaceRenderRequest> & {
+    readonly sourceIdentity: { readonly interactiveFitLevel: number }
+  },
   signal: AbortSignal,
 ) {
-  const result = await renderViewport(borrow, input, signal, true)
-  return result.status === 'ready' ? { bytes: result.bytes, sha256: result.sha256 } : undefined
+  const level = input.sourceIdentity.interactiveFitLevel
+  if (!Number.isInteger(level) || level < 1 || level > 4) throw new Error('Invalid Fit mip level.')
+  const result = await renderViewport(borrow, input, signal, level)
+  return result.status === 'ready'
+    ? { bytes: result.bytes, sha256: result.sha256, histogram: result.histogram }
+    : undefined
 }
 
 async function renderViewport(
-  borrow: FirstSurfaceBorrow,
+  borrow: ViewportTexture,
   input: Readonly<HdrFirstSurfaceRenderRequest>,
   signal: AbortSignal,
-  editedMip: boolean,
-): Promise<FirstSurfaceResult> {
+  editedLevel?: number,
+): Promise<FirstSurfaceResult & { histogram?: RgbHistogram }> {
   const started = performance.now()
   if (signal.aborted) throw new FirstSurfaceConsumerError(signal.reason)
   let request: HdrFirstSurfaceRenderRequest
@@ -255,30 +274,46 @@ async function renderViewport(
     }
   const surfaceBytes = checked(canvasWidth * canvasHeight * 8, 'surface bytes')
   const tileSize = hdrCacheTileSize(image.width, image.height)
-  const plan = hdrCachePlan(image, image, request.viewport, view, 'after', 0.5, tileSize)
-  if (
-    editedMip &&
-    (borrow.flip || borrow.texture.width !== plan.width || borrow.texture.height !== plan.height)
+  const plan = hdrCachePlan(
+    image,
+    image,
+    request.viewport,
+    view,
+    'after',
+    0.5,
+    tileSize,
+    editedLevel,
   )
-    throw new Error('Edited Fit mip does not match the selected display grid.')
   if (borrow.flip !== 0 && plan.level === 0)
     return {
       status: 'declined',
       reason: 'unsupported-view',
       message: 'An oriented first surface requires at least one normal source mip.',
     }
-  try {
-    const orientation = request.sourceIdentity.orientation
-    validateHdrFirstSurfaceOrientation(orientation, image, request.viewport)
+  if (editedLevel !== undefined) {
+    // The edited grid has already been oriented and sampled. It cannot be
+    // used as an exact first-surface artifact, even at the ordinary Fit level.
     if (
-      orientation.decoderFlip !== borrow.flip ||
-      orientation.corrected.width !== borrow.width ||
-      orientation.corrected.height !== borrow.height ||
-      orientation.selectedLevel !== plan.level
+      borrow.flip ||
+      editedLevel !== plan.level ||
+      borrow.texture.width !== plan.width ||
+      borrow.texture.height !== plan.height
     )
-      throw new Error('First surface orientation does not match the borrowed corrected source.')
-  } catch (error) {
-    return { status: 'declined', reason: 'source-mismatch', message: String(error) }
+      throw new Error('Edited Fit mip does not match the selected display grid.')
+  } else {
+    try {
+      const orientation = request.sourceIdentity.orientation
+      validateHdrFirstSurfaceOrientation(orientation, image, request.viewport)
+      if (
+        orientation.decoderFlip !== borrow.flip ||
+        orientation.corrected.width !== borrow.width ||
+        orientation.corrected.height !== borrow.height ||
+        orientation.selectedLevel !== plan.level
+      )
+        throw new Error('First surface orientation does not match the borrowed corrected source.')
+    } catch (error) {
+      return { status: 'declined', reason: 'source-mismatch', message: String(error) }
+    }
   }
   plan.variant = request.target.mode === 'hdr' ? 'content-hdr' : `sdr-${request.target.colorSpace}`
   const capacityLimit = Math.max(
@@ -286,9 +321,11 @@ async function renderViewport(
     Math.min(HDR_CACHE_MAX_TILES, device.limits.maxTextureArrayLayers, plan.tiles.length),
   )
   const paddedRowBytes = Math.ceil((canvasWidth * 8) / 256) * 256
-  const stagingBytes = checked(paddedRowBytes * canvasHeight, 'padded readback')
+  const pixelBytes = checked(paddedRowBytes * canvasHeight, 'padded readback')
+  const histogramBytes = editedLevel === undefined ? 0 : HDR_HISTOGRAM_WORDS * 4
+  const stagingBytes = pixelBytes + histogramBytes
   const mipOwners: { width: number; height: number; bytes: number }[] = []
-  for (let level = 1; !editedMip && level <= plan.level; level++) {
+  for (let level = 1; editedLevel === undefined && level <= plan.level; level++) {
     const width = Math.max(1, image.width >> level),
       height = Math.max(1, image.height >> level)
     mipOwners.push({ width, height, bytes: checked(width * height * 16, 'mip bytes') })
@@ -298,6 +335,7 @@ async function renderViewport(
     mips: sum(mipOwners.map((owner) => owner.bytes)),
     surface: surfaceBytes,
     staging: stagingBytes,
+    histogram: histogramBytes,
     uniform: 192,
     lookup: checked(plan.columns * plan.rows * 8, 'lookup bytes'),
     tables: ACES_DATA_BYTES,
@@ -308,6 +346,7 @@ async function renderViewport(
   const fixedGpuBytes = sum(Object.values(fixedOwners))
   const fixedHostBytes = sum([
     stagingBytes,
+    histogramBytes * 8,
     surfaceBytes * 2,
     ACES_DATA_BYTES * 5 + 192 * 3 + fixedOwners.lookup * 4,
     checked(plan.tiles.length * 256, 'tile metadata allowance'),
@@ -405,7 +444,9 @@ async function renderViewport(
   let staging: GPUBuffer | undefined
   const timings: Record<string, number> = {
     planningMs: performance.now() - started,
-    adapterTextureArrayLayers: borrow.adapterTextureArrayLayers,
+    ...(borrow.adapterTextureArrayLayers !== undefined
+      ? { adapterTextureArrayLayers: borrow.adapterTextureArrayLayers }
+      : {}),
     deviceTextureArrayLayers: device.limits.maxTextureArrayLayers,
     sourceTileCount: plan.tiles.length,
     tileCapacity: capacity,
@@ -675,6 +716,38 @@ async function renderViewport(
     timings.batches = batches
     const copyAt = performance.now(),
       encoder = device.createCommandEncoder()
+    if (histogramBytes) {
+      // The display batches have fenced. Reuse their uniform and table buffers
+      // for the ordinary Rec.2020 content analysis, even on an SDR monitor.
+      // Sample the edited image grid, never the canvas (bars, gamut, clipping).
+      values[14] = HDR_CONTENT_TARGET.peak
+      values[36] = Math.min(65536, selected.width * selected.height)
+      device.queue.writeBuffer(uniform, 0, values)
+      if (request.target.mode !== 'hdr')
+        device.queue.writeBuffer(tables, 0, packAces(prepareDisplayRendering(HDR_CONTENT_TARGET)))
+      const bins = buffer(
+        histogramBytes,
+        GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+        'Fit content histogram',
+      )
+      const group = device.createBindGroup({
+        layout: programs.histogram.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: uniform } },
+          { binding: 1, resource: selected.createView() },
+          { binding: 4, resource: { buffer: tables } },
+          { binding: 6, resource: { buffer: bins } },
+          ...(colourBuffer ? [{ binding: 12, resource: { buffer: colourBuffer } }] : []),
+          ...(curveBuffer ? [{ binding: 14, resource: { buffer: curveBuffer } }] : []),
+        ],
+      })
+      const pass = encoder.beginComputePass()
+      pass.setPipeline(programs.histogram)
+      pass.setBindGroup(0, group)
+      pass.dispatchWorkgroups(Math.ceil(values[36] / 64))
+      pass.end()
+      encoder.copyBufferToBuffer(bins, 0, staging, pixelBytes, histogramBytes)
+    }
     encoder.copyTextureToBuffer(
       { texture: surface },
       { buffer: staging, bytesPerRow: paddedRowBytes },
@@ -695,6 +768,12 @@ async function renderViewport(
         row * canvasWidth * 8,
       )
     assertOpaqueFiniteRgba16LE(body)
+    const histogram = histogramBytes
+      ? readContentHistogram(
+          new Uint32Array(mappedBody.buffer, pixelBytes, HDR_HISTOGRAM_WORDS),
+          request.target,
+        )
+      : undefined
     staging.unmap()
     mapped = false
     timings.copyAndValidateMs = performance.now() - copy
@@ -734,6 +813,7 @@ async function renderViewport(
     return {
       status: 'ready',
       bytes: body,
+      ...(histogram ? { histogram } : {}),
       width: canvasWidth,
       height: canvasHeight,
       byteLength: surfaceBytes,

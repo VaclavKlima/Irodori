@@ -1,7 +1,12 @@
 import { ADJUSTMENT_VERSION } from '../../../shared/adjustments'
 import type { Photo } from '../../../shared/contracts'
 import type { EditState } from '../../../shared/edits'
-import { MAX_EDITED_VIEW_BYTES, type EditedViewRef } from '../../../shared/edited-view'
+import {
+  editedHistogramCount,
+  MAX_EDITED_VIEW_BYTES,
+  type EditedViewRef,
+} from '../../../shared/edited-view'
+import { contentRgbHistogram } from '../../../shared/rgb-histogram'
 import {
   HDR_ADJUSTMENT_VERSION,
   HDR_RAW_SOURCE_VERSION,
@@ -61,6 +66,8 @@ export interface EditedView extends EditedRecipe, Size {
   viewport: Size
   dpr: number
   diskKey: string
+  /** Filled only by a matching, completed native histogram. Not part of pixel identity. */
+  histogram?: import('../../../shared/rgb-histogram').RgbHistogram
 }
 
 export function editedView(
@@ -121,6 +128,34 @@ export async function diskViewRef(view: EditedView): Promise<EditedViewRef> {
   }
 }
 
+export function restoredHistogram(bins: Uint32Array | undefined, target: DisplayTarget) {
+  if (!bins) return
+  const histogram = contentRgbHistogram(target)
+  histogram.visiblePixels = editedHistogramCount(bins)
+  for (let c = 0; c < 3; c++) histogram.rgb[c] = Array.from(bins.subarray(c * 512, (c + 1) * 512))
+  return histogram
+}
+
+/** Keep the IPC copies charged independently until main finishes the write.
+ * A fresh Fit also owns its pixels; a native recovery plane is already charged. */
+export async function saveEditedView(
+  ref: EditedViewRef,
+  data: Uint8Array,
+  histogram: EditedView['histogram'],
+  provisional?: true,
+) {
+  const owner = editedViewOwners.register(() => ({
+    ramBytes: data.byteLength * (provisional ? 4 : 3),
+    vramBytes: 0,
+  }))
+  try {
+    const bins = histogram && new Uint32Array(histogram.rgb.flat())
+    await window.irodori.saveEditedView(ref, data, bins, provisional)
+  } finally {
+    owner.release()
+  }
+}
+
 // Coalesce repeated draws and slider commits. The supplier only lends the matching
 // recovery plane for the synchronous bridge copy; it may be recycled immediately.
 let saving = false
@@ -138,15 +173,7 @@ export function persistEditedView(
         if (cancelled) return
         const data = pixels()
         if (!data || liveRendererImageBytes().ramBytes + data.byteLength * 3 > ramLimit) return
-        const owner = editedViewOwners.register(() => ({
-          ramBytes: data.byteLength * 3,
-          vramBytes: 0,
-        }))
-        try {
-          await window.irodori.saveEditedView(ref, data)
-        } finally {
-          owner.release()
-        }
+        await saveEditedView(ref, data, view.histogram)
       })
       .catch(() => undefined)
       .finally(() => {

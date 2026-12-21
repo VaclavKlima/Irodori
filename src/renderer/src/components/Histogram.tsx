@@ -24,19 +24,20 @@ export function Histogram({
   const [bin, setBin] = useState(128)
   const regional = diagnostics.scope !== 'whole-photo'
   const diagnostic = diagnostics.result?.histogram
+  const preview = !regional && tools.mode === 'after' ? tools.previewHistogram : undefined
   const analysis = regional
     ? diagnostic?.status === 'available'
       ? diagnostic.value.statistics
       : undefined
     : tools.analysis
-  const hdrScale = regional ? diagnostics.result?.target.mode === 'hdr' : tools.hdr
-  const hdr = analysis && 'domain' in analysis ? analysis : undefined
+  const hdrScale = regional ? diagnostics.result?.target.mode === 'hdr' : !!preview || tools.hdr
+  const hdr = !preview && analysis && 'domain' in analysis ? analysis : undefined
   const data = !hdrScale && analysis && !('domain' in analysis) ? analysis : undefined
-  const descriptor = hdr?.rgbHistogram
+  const descriptor = preview ?? hdr?.rgbHistogram
   const error = regional
     ? diagnostics.error || (diagnostic?.status === 'unavailable' ? diagnostic.reason : undefined)
     : tools.analysisError
-  const pending = regional ? diagnostics.pending : tools.analysisPending
+  const pending = regional ? diagnostics.pending : !!preview || tools.analysisPending
   const channels = error ? undefined : (descriptor?.rgb ?? data?.rgb)
   const bins = channels?.[0].length ?? (hdrScale ? 512 : 256)
   const activeBin = Math.min(bin, bins - 1)
@@ -102,8 +103,10 @@ export function Histogram({
         ),
       )
       const plot = paths.current[0]?.ownerSVGElement
-      if (plot && current.serial !== undefined)
-        plot.dataset.curveEditSerial = String(current.serial)
+      if (plot) {
+        if (current.serial === undefined) delete plot.dataset.curveEditSerial
+        else plot.dataset.curveEditSerial = String(current.serial)
+      }
       if (fraction < 1) frame.current = requestAnimationFrame(animate)
       else {
         animation.current = null
@@ -135,11 +138,13 @@ export function Histogram({
       ? regional && !pending
         ? diagnostics.waiting
         : 'Preparing histogram…'
-      : pending
-        ? 'Updating histogram…'
-        : regional
-          ? `${label} · Exact ${hdrScale ? 'HDR' : 'SDR'} · ${analysis?.visiblePixels.toLocaleString()} pixels`
-          : `${label} / ${hdrScale ? 'Rec.2020 · HDR content' : 'sRGB · SDR'}`
+      : preview
+        ? 'Preview / Rec.2020 · HDR content'
+        : pending
+          ? 'Updating histogram…'
+          : regional
+            ? `${label} · Exact ${hdrScale ? 'HDR' : 'SDR'} · ${analysis?.visiblePixels.toLocaleString()} pixels`
+            : `${label} / ${hdrScale ? 'Rec.2020 · HDR content' : 'sRGB · SDR'}`
   return (
     <InspectorSection
       id="histogram"
@@ -253,6 +258,7 @@ export function Histogram({
       bodyClassName={styles.content}
       bodyProps={{
         'data-edit-serial': hdr?.editSerial,
+        'data-preview-samples': preview?.visiblePixels,
         'data-samples': regional ? analysis?.visiblePixels : hdr?.visiblePixels,
         'aria-busy': !!pending,
         'data-pending': !!pending,

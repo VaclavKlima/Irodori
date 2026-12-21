@@ -1,6 +1,7 @@
 import { hdrRenderingShader, hdrPresentationWgsl } from './hdr-shader'
 import { hdrStatistics, type HdrStatistics } from '../../../shared/hdr-statistics'
 import type { DisplayTarget, HdrWorkingAsset } from '../../../shared/hdr'
+import { contentRgbHistogram } from '../../../shared/rgb-histogram'
 import { localMasksWgsl } from '../../../shared/masks-gpu'
 
 export const HDR_HISTOGRAM_WORDS = 256 + 512 * 3 + 9
@@ -76,6 +77,16 @@ ${prepared ? '@group(0) @binding(7) var preparedPixels:texture_2d<f32>;\n@group(
 }`
 }
 export const hdrHistogramShader = hdrHistogramShaderFor()
+/** Only these display bins may be published from a reduced Fit grid. */
+export function readContentHistogram(data: Uint32Array, target: DisplayTarget) {
+  const result = contentRgbHistogram(target)
+  result.rgb = [0, 1, 2].map((c) =>
+    Array.from(data.subarray(256 + c * 512, 256 + (c + 1) * 512)),
+  ) as [number[], number[], number[]]
+  result.visiblePixels = data[1792]
+  return result
+}
+
 export function readHdrHistogram(
   data: Uint32Array,
   target: DisplayTarget,
@@ -85,11 +96,9 @@ export function readHdrHistogram(
   const result = hdrStatistics('content-hdr', target, asset, false)
   result.editSerial = editSerial
   result.bins = Array.from(data.subarray(0, 256))
-  result.rgbHistogram!.rgb = [0, 1, 2].map((c) =>
-    Array.from(data.subarray(256 + c * 512, 256 + (c + 1) * 512)),
-  ) as [number[], number[], number[]]
+  result.rgbHistogram = readContentHistogram(data, target)
   const counters = data.subarray(1792)
-  result.visiblePixels = result.rgbHistogram!.visiblePixels = counters[0]
+  result.visiblePixels = result.rgbHistogram.visiblePixels
   ;[result.zero, result.negative, result.underflow, result.overflow, result.aboveWhite] =
     Array.from(counters.subarray(1, 6))
   result.exceedingHeadroom = target.headroom === null ? null : counters[6]

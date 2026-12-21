@@ -6,7 +6,7 @@ import type { DisplayTarget } from '../../../shared/hdr'
 import { sameAdjustments } from '../../../shared/adjustments'
 import { hasMaskAdjustments, maskHasEdges, resolveMasks } from '../../../shared/masks'
 import { mapMaskCoverage, maskCoverageNodes } from '../../../shared/masks-gpu'
-import { diskViewRef, editedRecipe, editedView } from '../preview/edited-view'
+import { diskViewRef, editedRecipe, editedView, restoredHistogram } from '../preview/edited-view'
 import { constrain, INITIAL_VIEW, type Size, type View } from '../preview/geometry'
 import { hdrDevice } from '../preview/hdr-device'
 import { HdrPresenter } from '../preview/hdr-presenter'
@@ -75,8 +75,12 @@ async function prepare(
   if (candidate.fit) {
     const ref = await diskViewRef(candidate)
     if (signal.aborted) return
-    const pixels = await window.irodori.getEditedView(ref)
+    const saved = await window.irodori.getEditedView(ref)
+    const pixels = saved?.pixels
     signal.throwIfAborted()
+    // A provisional frame already covers browsing. It must never enter
+    // the exact presentation cache or displace native work speculatively.
+    if (saved?.provisional) return 'fit-cache'
     if (pixels && pixels.byteLength === bytes) {
       const { width, height } = candidate
       const texture = device.createTexture({
@@ -96,7 +100,7 @@ async function prepare(
             width,
             height,
             byteLength: bytes,
-            editedView: candidate,
+            editedView: { ...candidate, histogram: restoredHistogram(saved.bins, target) },
           },
           {
             surface: texture,

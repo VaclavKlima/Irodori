@@ -74,7 +74,7 @@ export interface ProcessingOptions {
   crop?: import('./crop').CropSettings
   /** Main-owned admission and display snapshot; never a renderer-supplied path. */
   firstSurface?: import('./hdr-first-surface').HdrFirstSurfacePreparation
-  /** Only on the uncropped RAW job. These controls belong to its transient Fit pass. */
+  /** Display-only controls for Fit, before native Detail and crop on a fresh or cached RAW. */
   interactiveFit?: import('./edited-view').FitViewport & {
     crop: import('./crop').CropSettings
     noiseReduction: import('./spatial-detail').NoiseReductionSettings

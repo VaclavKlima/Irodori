@@ -521,7 +521,8 @@ const api: IrodoriApi = {
   dismissEditSaveFailure: (attempt) => ipcRenderer.invoke('edits:dismiss-save-failure', attempt),
   listPhotos: (offset = 0) => ipcRenderer.invoke('library:list', offset),
   getEditedView: (ref) => ipcRenderer.invoke('preview:edited-view', ref),
-  saveEditedView: (ref, pixels) => ipcRenderer.invoke('preview:save-edited-view', ref, pixels),
+  saveEditedView: (ref, pixels, bins, provisional) =>
+    ipcRenderer.invoke('preview:save-edited-view', ref, pixels, bins, provisional),
   prepareIdleView: (parent, id, revision, token, reservation, toggle) =>
     ipcRenderer.invoke('preview:idle-view', parent, id, revision, token, reservation, toggle),
   requestHdrPreview: async (

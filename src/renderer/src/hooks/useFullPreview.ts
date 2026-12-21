@@ -55,6 +55,7 @@ export function useFullPreview(
   latestFirstSurface.current = firstSurface
   const latestFit = useRef(fit)
   latestFit.current = fit
+  const fitLookup = useRef<Promise<boolean> | null>(null)
   const activeRequest = useRef<{
     photoId: string
     requestId: string
@@ -190,11 +191,20 @@ export function useFullPreview(
       const started = performance.now()
       try {
         if (admission.error) throw admission.error
+        // A confirmed view lookup starts in layout, before this effect. Avoid
+        // making the worker render the same Fit again on a hit. Never wait for
+        // an edit reply, a new worker result or an unbounded disk read.
+        const lookup = fitLookup.current
+        const cacheHit =
+          latestFit.current && lookup && !regenerate && !admission.ordinaryRaster
+            ? await lookup
+            : false
+        if (cancelled) return
         // This effect runs after the admission render, so earlier confirmed edit
         // replies can commit. A held edit reply never blocks ordinary source work.
         // Freeze once: a later confirmation cannot upgrade or restart this job.
         const snapshot = latestFirstSurface.current,
-          fitView = latestFit.current,
+          fitView = cacheHit && lookup === fitLookup.current ? undefined : latestFit.current,
           completedSource = hdrHasCompletedPhoto(photoId),
           rendererReservation = hdrFirstSurfaceExistingOwners(
             admission.ordinaryRaster ? undefined : photoId,
@@ -234,8 +244,7 @@ export function useFullPreview(
                 mode,
                 surfaceRequest,
                 rendererReservation,
-                !completedSource &&
-                  !admission.ordinaryRaster &&
+                !admission.ordinaryRaster &&
                   fitView?.target.generation === admission.target?.generation &&
                   fitView?.target.mode === mode
                   ? fitView
@@ -373,6 +382,7 @@ export function useFullPreview(
     ...(state.cropRevision === cropRevision && state.depthKey === depthKey ? state : empty),
     requestId: activeRequestIdentity.id,
     requestStartedAt: activeRequestIdentity.startedAt,
+    fitLookup,
     admissionTimings: admission?.cycle === sourceCycle ? admission.timings : undefined,
     retry,
     displayFailed,

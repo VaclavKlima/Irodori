@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { open, readFile, rm } from 'node:fs/promises'
+import { open, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { AdjustmentParameters, DisplayTransform } from '../../shared/adjustments'
 import type { DetailAdmission } from '../../shared/detail-resources'
@@ -32,6 +32,11 @@ export interface MaskStackPreparationJob {
   readonly transform?: DisplayTransform
   readonly whiteBalance?: readonly number[]
   readonly admission: DetailAdmission
+  readonly interactiveFit?: {
+    viewport: import('../../shared/edited-view').FitViewport
+    originalSha256: string
+    revision: number
+  }
 }
 export interface MaskStackPreparationResult {
   readonly request?: PreparedMaskStackRequest
@@ -60,6 +65,7 @@ export async function prepareMaskStack(
   input: MaskStackPreparationJob,
   signal: AbortSignal,
   scratch?: MaskPreviewScratch,
+  preview?: (data: Float32Array<ArrayBuffer>, admission: DetailAdmission) => Promise<void>,
 ): Promise<MaskStackPreparationResult> {
   if (process.versions.electron)
     throw new Error('Texture preparation requires the isolated Node worker.')
@@ -88,17 +94,9 @@ export async function prepareMaskStack(
       'Automatic resource policy refuses complete ordered Texture preparation; no reduced-resolution retry.',
     )
   const pointContext = preparedMaskStackContext(job)
-  await validateWorkingAsset(asset, signal)
-  const bytes = await readFile(asset.path)
+  const data = new Float32Array(count * 4)
+  await validateWorkingAsset(asset, signal, new Uint8Array(data.buffer))
   signal.throwIfAborted()
-  if (bytes.byteLength !== asset.byteLength || digest(bytes) !== asset.sha256)
-    throw new Error('Texture parent changed during acquisition.')
-  const backing = bytes.byteOffset % 4 === 0 ? bytes : Buffer.from(Uint8Array.from(bytes).buffer)
-  const data = new Float32Array(
-    backing.buffer as ArrayBuffer,
-    backing.byteOffset,
-    backing.byteLength / 4,
-  )
   // Spend spare RAM on at most one expensive prefix, not every combination of
   // enabled masks. A new ordered input or working parent makes it ineligible.
   let firstTexture = masks.length - 1
@@ -141,6 +139,12 @@ export async function prepareMaskStack(
       vramBytes: job.admission.reservation.vramBytes,
     },
   })
+  if (preview && job.interactiveFit && job.domain === 'scene-linear') {
+    // Fit charges the parent itself. Only the previous scratch overlaps it;
+    // no native output or Texture workspace has been allocated yet.
+    await preview(data, reserve((keepEdges ? edgeBytes : 0) + (saved ? prefixBytes : 0)))
+    signal.throwIfAborted()
+  }
   // Source, rolling prefix/candidate and union are additional live owners during each bounded GPU pass.
   const admission = reserve(
     asset.byteLength * 3 +

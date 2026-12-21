@@ -1,4 +1,5 @@
-import { test, expect } from './electron.fixture'
+import type { ElectronApplication } from '@playwright/test'
+import { test, expect, type DesktopSession } from './electron.fixture'
 import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
 import { requireEditorPreviewFeature } from './hdr-test-policy.helpers'
@@ -12,8 +13,250 @@ import { createHash } from 'node:crypto'
 
 test('cold Fit shows the saved eight-mask RAW before native detail without caching the draft', async ({
   irodori,
+}) => {
+  await checkColdFit(irodori, false)
+})
+
+test('cold Fit includes saved Depth Blur before Detail, off-center crop and eight masks', async ({
+  irodori,
+}) => {
+  await checkColdFit(irodori, true)
+})
+
+test('six edited RAWs reuse Fit when navigating before native detail, including after restart', async ({
+  irodori,
 }, info) => {
-  test.setTimeout(110000)
+  test.setTimeout(180000)
+  let { page } = irodori
+  await requireEditorPreviewFeature(page, 'presentation-cache')
+  await page.evaluate(async () => {
+    await window.irodori.setResourceSettings({ version: 1, ramMiB: null, vramMiB: 6144 })
+    await window.irodori.setPreviewPreference('hdr')
+  })
+  const root = 'assets/tests/images/raw/sony-zv-1a'
+  const inputs = [
+    'fog-dogs/originals/DSC03280.ARW',
+    'forest-bracket/originals/DSC03277.ARW',
+    'forest-bracket/originals/DSC03278.ARW',
+    'forest-bracket/originals/DSC03279.ARW',
+    'carpet-high-iso/originals/DSC03483.ARW',
+    'carpet-high-iso/originals/DSC03489.ARW',
+  ]
+  const raster = 'alpine-lake.jpg'
+  await importPhotos(
+    irodori.app,
+    page,
+    [`tests/fixtures/photos/${raster}`, ...inputs.map((p) => join(root, p))],
+    false,
+    'renderer',
+    60000,
+  )
+  const select = (name: string) => page.getByRole('button', { name: `Select ${name}`, exact: true })
+  const reference = async () => {
+    await activateButton(select(raster))
+    await expect(page.getByTestId('main-preview')).toHaveAttribute('aria-label', raster)
+    await expect(page.getByTestId('main-preview')).toHaveAttribute('data-editing', 'ready', {
+      timeout: 30000,
+    })
+    const stack = page.getByRole('button', { name: /^Expand stack for DSC03277.ARW/ })
+    if (await stack.isVisible()) await activateButton(stack)
+    await expect(select('DSC03279.ARW')).toBeVisible()
+  }
+  await reference()
+  const photos = await page.evaluate(async (crop) => {
+    const raw = (await window.irodori.listPhotos()).photos.filter((p) =>
+      p.filename.endsWith('.ARW'),
+    )
+    for (const [index, p] of raw.entries()) {
+      await window.irodori.updateEdits(
+        p.id,
+        {
+          noiseReduction: { luminance: 8, chroma: 52 },
+          detailSharpening: { amount: 26, radius: 1, threshold: 49 },
+          crop: { ...crop, quarterTurns: index % 2 === 0 ? 0 : 1, width: 0.89, height: 0.89 },
+          contrast: 12,
+          exposureEv: index * 0.1,
+        },
+        0,
+      )
+      const id = crypto.randomUUID()
+      await window.irodori.mutateMasks(p.id, 1, {
+        operations: [
+          {
+            kind: 'create',
+            id,
+            name: 'Foreground',
+            gradient: { kind: 'linear', start: { x: 0.3, y: 0.25 }, end: { x: 0.7, y: 0.8 } },
+          },
+          {
+            kind: 'update',
+            id,
+            texture: 12,
+            light: { exposureEv: 0.4 },
+            edge: { featherPx: 5, shiftPx: 1 },
+          },
+        ],
+      })
+    }
+    return raw.map(({ id, filename }) => ({ id, filename }))
+  }, identityCrop)
+  expect(photos).toHaveLength(6)
+  page = (await irodori.restart(true)).page
+  await reference()
+  const lap = async (name: string) => {
+    const samples = []
+    for (const photo of photos) {
+      const sample = await select(photo.filename).evaluate(async (button, id) => {
+        const start = performance.now()
+        ;(button as HTMLButtonElement).click()
+        while (performance.now() - start < 20000) {
+          await new Promise(requestAnimationFrame)
+          const quick = document.querySelector<HTMLElement>('[data-testid="edited-view"]')
+          if (quick?.dataset.photoId === id && getComputedStyle(quick).visibility === 'visible') {
+            const { cache, revision, targetGeneration } = quick.dataset
+            await new Promise(requestAnimationFrame)
+            const elapsed = performance.now() - start
+            const target = await window.irodori.getDisplayState()
+            return {
+              cache,
+              revision,
+              elapsed,
+              mode: target.mode,
+              generation: target.generation,
+              targetGeneration: Number(targetGeneration),
+              status: document.querySelector('[data-testid="preview-resolution"]')?.textContent,
+              histogram: document.querySelector('[data-preview-samples]') !== null,
+              editing:
+                document.querySelector<HTMLElement>('[data-testid="main-preview"]')?.dataset
+                  .editing === 'ready',
+            }
+          }
+        }
+        throw new Error('No matching early frame for the selected photograph.')
+      }, photo.id)
+      expect(sample).toMatchObject({
+        revision: '2',
+        histogram: true,
+        editing: false,
+        targetGeneration: sample.generation,
+      })
+      expect(sample.status).toBe(
+        name === 'first' ? 'Loading full detail…' : 'Cached · Loading detail…',
+      )
+      samples.push(sample)
+    }
+    info.annotations.push({ type: `six-${name}`, description: JSON.stringify(samples) })
+    return samples
+  }
+  const first = await lap('first')
+  const again = await lap('return')
+  expect(first.map((s) => s.cache)).toEqual(Array(6).fill('interactive-fit'))
+  expect(again.map((s) => s.cache)).toEqual(Array(6).fill('fit-cache'))
+  // Restore directly on the last unfinished RAW, without a prior selection
+  // to initialize either the display target or the cache lookup.
+  const last = photos.at(-1)!
+  page = (await irodori.restart()).page
+  const restored = page.getByTestId('edited-view')
+  await expect(restored).toHaveAttribute('data-photo-id', last.id, { timeout: 15000 })
+  await expect(restored).toHaveAttribute('data-cache', 'fit-cache')
+  await expect(restored).toBeVisible()
+  info.annotations.push({
+    type: 'six-restore-fence',
+    description: (await restored.getAttribute('data-fenced-at'))!,
+  })
+  await reference()
+  const offers = await page.evaluateHandle(() => {
+    const seen: string[] = []
+    const stop = window.irodori.onInteractiveFit((offer) => seen.push(offer.photoId))
+    return () => {
+      stop()
+      return seen
+    }
+  })
+  const restarted = await lap('restart')
+  expect(restarted.map((s) => s.cache)).toEqual(Array(6).fill('fit-cache'))
+  await expect(page.getByTestId('main-preview')).toHaveAttribute(
+    'data-presented-settings-revision',
+    '2',
+    { timeout: 45000 },
+  )
+  await expect(page.getByTestId('edited-view')).toBeHidden()
+  expect(await offers.evaluate((done) => done())).toEqual([])
+  await offers.dispose()
+  const directory = join(irodori.userDataDir, 'folder-library-v1/cache/previews/edited-views')
+  await expect
+    .poll(async () =>
+      (await readdir(directory))
+        .filter((f) => f.startsWith(last.id))
+        .map((f) => f.split('.').at(-1)),
+    )
+    .toEqual(['rgba16'])
+  // Geometry reads and interruptions can leave only the uncropped source
+  // resident. Compare against the same parent with the optional hint omitted.
+  const partial = async (control: boolean) => {
+    await reference()
+    const restarted = await irodori.restart(true)
+    page = restarted.page
+    await reference()
+    const { id, filename } = photos[0]
+    await page.evaluate((id) => window.irodori.getMaskContext(id, 2), id)
+    if (control) await omitFitHint(restarted.app, id)
+    const start = await select(filename).evaluate((button) => {
+      const time = performance.now()
+      ;(button as HTMLButtonElement).click()
+      return time
+    })
+    const quick = page.getByTestId('edited-view')
+    let fitMs: number | undefined
+    if (!control) {
+      await expect(quick).toBeVisible({ timeout: 15000 })
+      await expect(quick).toHaveAttribute('data-cache', 'interactive-fit')
+      await expect(quick).toHaveAttribute('data-photo-id', id)
+      fitMs = await quick.evaluate((c, start) => Number(c.dataset.fencedAt) - start, start)
+    }
+    const native = page.getByTestId('main-preview')
+    await expect(native).toHaveAttribute('data-presented-settings-revision', '2', {
+      timeout: 45000,
+    })
+    await expect(native).toHaveAttribute('data-editing', 'ready')
+    const nativeMs = await native.evaluate(
+      (c, start) => Number(c.dataset.nativeEditingReadyAt) - start,
+      start,
+    )
+    const key = await native.getAttribute('data-masked-texture-key')
+    expect(key).toMatch(/^[a-f0-9]{64}$/)
+    return { fitMs, nativeMs, key }
+  }
+  const candidate = await partial(false)
+  expect(candidate.fitMs).toBeLessThan(candidate.nativeMs)
+  if (testUiMode() === 'foreground') {
+    const control = await partial(true)
+    expect(candidate.key).toBe(control.key)
+    expect(candidate.fitMs).toBeLessThan(control.nativeMs)
+    info.annotations.push({
+      type: 'partial-parent',
+      description: JSON.stringify({ candidate, control }),
+    })
+  }
+})
+
+// Suppress only the optional viewport hint. The real production handler,
+// image preparation, and edit history are identical in both arms.
+function omitFitHint(app: ElectronApplication, id: string) {
+  return app.evaluate(({ ipcMain }, id) => {
+    type Handler = (...args: unknown[]) => unknown
+    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })
+      ._invokeHandlers
+    const handler = handlers.get('preview:hdr')!
+    handlers.set('preview:hdr', (...args) => {
+      if (args[1] === id) args[7] = undefined
+      return handler(...args)
+    })
+  }, id)
+}
+
+async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
+  test.setTimeout(withDepth ? 180000 : 110000)
   let { page } = irodori
   await requireEditorPreviewFeature(page, 'presentation-cache')
   await page.evaluate(async () => {
@@ -35,20 +278,51 @@ test('cold Fit shows the saved eight-mask RAW before native detail without cachi
     timeout: 30000,
   })
   const saved = await page.evaluate(
-    async ({ id, crop }) => {
+    async ({ id, crop, withDepth }) => {
+      if (withDepth) {
+        let draft = await window.irodori.openDepthBlur(id, 0, crypto.randomUUID())
+        draft = (
+          await window.irodori.editDepthBlur(draft, {
+            kind: 'controls',
+            controls: { ...draft.controls, far: 32, near: 78, background: 14, style: 'soft' },
+          })
+        ).draft!
+        for (const [i, sampled] of [0, 60, 0].entries()) {
+          draft = (
+            await window.irodori.editDepthBlur(draft, {
+              kind: 'draw',
+              stroke: {
+                id: crypto.randomUUID(),
+                mode: 'sampled',
+                sampled,
+                points: [{ x: draft.width * (0.32 + i * 0.1), y: draft.height * 0.55 }],
+                size: 950,
+                feather: 30,
+                strength: 100,
+              },
+            })
+          ).draft!
+        }
+        await window.irodori.editDepthBlur(draft, { kind: 'apply' })
+      }
+      const revision = withDepth ? 1 : 0
       await window.irodori.updateEdits(
         id,
         {
           crop,
           contrast: 10,
           exposureEv: -0.35,
-          noiseReduction: { luminance: 7, chroma: 53 },
-          detailSharpening: { amount: 35, radius: 1.4, threshold: 40 },
+          noiseReduction: withDepth ? { luminance: 10, chroma: 57 } : { luminance: 7, chroma: 53 },
+          detailSharpening: withDepth
+            ? { amount: 26, radius: 1, threshold: 49 }
+            : { amount: 35, radius: 1.4, threshold: 40 },
         },
-        0,
+        revision,
       )
       const ids = Array.from({ length: 8 }, () => crypto.randomUUID())
-      await window.irodori.mutateMasks(id, 1, {
+      const texture = withDepth ? [4, 4, 0, 0, 0, 0, 13, 0] : [0, 5, 9, 9, -29, 0, 0, -42]
+      const feather = withDepth ? [0, 0, 5, 0, 0, 0, 0, 0] : [6, 10, 8, 9, 6, 7, 0, 5]
+      await window.irodori.mutateMasks(id, revision + 1, {
         operations: ids.flatMap((id, i) => [
           { kind: 'create' as const, id, name: `Detail ${i + 1}` },
           {
@@ -67,16 +341,25 @@ test('cold Fit shows the saved eight-mask RAW before native detail without cachi
           {
             kind: 'update' as const,
             id,
-            texture: [0, 5, 9, 9, -29, 0, 0, -42][i],
+            texture: texture[i],
             light: { exposureEv: i === 3 ? 1.1 : 0.05 },
-            edge: { featherPx: [6, 10, 8, 9, 6, 7, 0, 5][i], shiftPx: i === 7 ? 2 : 0 },
+            edge: { featherPx: feather[i], shiftPx: i === (withDepth ? 2 : 7) ? 2 : 0 },
           },
         ]),
       })
       return window.irodori.getEditHistory(id)
     },
-    { id: raw.id, crop: { ...identityCrop, width: 0.88 } },
+    {
+      id: raw.id,
+      withDepth,
+      crop: withDepth
+        ? { ...identityCrop, width: 0.72, height: 0.72, centerX: 0.423, centerY: 0.554 }
+        : { ...identityCrop, width: 0.88 },
+    },
   )
+  const revision = withDepth ? '3' : '2'
+  expect(String(saved.revision)).toBe(revision)
+  if (withDepth) expect(saved.settings.depthBlur?.strokes).toHaveLength(3)
   // Only the fixture profile is cleared. Neither a source nor a finished view
   // can satisfy the next request.
   const restarted = await irodori.restart(true)
@@ -107,7 +390,37 @@ test('cold Fit shows the saved eight-mask RAW before native detail without cachi
   )
   await expect(early).toBeVisible()
   await expect(early).toHaveAttribute('data-photo-id', raw.id)
-  await expect(early).toHaveAttribute('data-revision', '2')
+  await expect(early).toHaveAttribute('data-revision', revision)
+  const histogram = page.locator('[data-preview-samples]')
+  await expect(histogram).toHaveAttribute('data-preview-samples', '65536')
+  await expect(histogram.getByRole('status')).toHaveText('Preview / Rec.2020 · HDR content')
+  await expect(histogram.locator('svg path[d]')).toHaveCount(3)
+  await expect(page.getByTestId('preview-resolution')).toHaveText('Loading full detail…')
+  const observeHandoff = await page.evaluateHandle(() => {
+    const changes: string[] = []
+    let active = true
+    const monitor = () => {
+      if (!active) return
+      const status = document.querySelector('[data-testid="preview-resolution"]')!.textContent
+      const visible = ['edited-view', 'main-preview'].some(
+        (id) =>
+          getComputedStyle(document.querySelector(`[data-testid="${id}"]`)!).visibility ===
+          'visible',
+      )
+      const graph = document.querySelectorAll('[aria-label="Histogram tonal value"] path[d]').length
+      const mode = document.querySelector(
+        '[aria-label="Preview display mode"] option:checked',
+      )?.textContent
+      const phase = `${status}:${visible}:${graph}:${mode}`
+      if (changes.at(-1) !== phase) changes.push(phase)
+      requestAnimationFrame(monitor)
+    }
+    monitor()
+    return () => {
+      active = false
+      return changes
+    }
+  })
   await expect(canvas).not.toHaveAttribute('data-editing', 'ready')
   await expect(canvas).toBeHidden()
   const fenceMs = (await early.evaluate((c) => Number(c.dataset.fencedAt))) - started
@@ -139,13 +452,26 @@ test('cold Fit shows the saved eight-mask RAW before native detail without cachi
   const sample = await capture()
   await expect(early).toBeVisible()
   const directory = join(irodori.userDataDir, 'folder-library-v1/cache/previews/edited-views')
-  expect((await readdir(directory).catch(() => [])).some((f) => f.startsWith(raw.id))).toBe(false)
-  await expect(canvas).toHaveAttribute('data-presented-settings-revision', '2', { timeout: 60000 })
+  expect(
+    (await readdir(directory).catch(() => [])).some(
+      (f) => f.startsWith(raw.id) && f.endsWith('.rgba16'),
+    ),
+  ).toBe(false)
+  await expect(canvas).toHaveAttribute('data-presented-settings-revision', revision, {
+    timeout: 60000,
+  })
   await expect(canvas).toHaveAttribute('data-editing', 'ready', { timeout: 20000 })
   await expect(early).toBeHidden()
   await expect(canvas).toBeVisible()
   const nativeMs = (await page.evaluate(() => performance.now())) - started
   const native = await capture()
+  await expect(histogram).toHaveCount(0)
+  await expect(page.locator('[data-samples="65536"]')).toHaveAttribute('data-pending', 'false')
+  expect(await observeHandoff.evaluate((stop) => stop())).toEqual([
+    'Loading full detail…:true:3:SDR',
+    'Full resolution:true:3:SDR',
+  ])
+  await observeHandoff.dispose()
   expect(native.length).toBeGreaterThan(0)
   expect(sample).toHaveLength(native.length)
   let error = 0
@@ -183,6 +509,7 @@ test('cold Fit shows the saved eight-mask RAW before native detail without cachi
   expect(worker.workerInteractiveFitMs).toBeGreaterThan(0)
   expect(meanError).toBeLessThan(8)
   let controlMs: number | undefined
+  let restoredRequestToFenceMs: number | undefined
   if (testUiMode() === 'foreground') {
     // Same saved edit stack and source miss. Suppress only the optional viewport
     // hint at the main IPC boundary; the original production handler still runs.
@@ -194,57 +521,183 @@ test('cold Fit shows the saved eight-mask RAW before native detail without cachi
     const main = page.getByTestId('main-preview')
     await expect(main).toHaveAttribute('aria-label', 'alpine-lake.jpg')
     await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
-    await control.app.evaluate(({ ipcMain }, id) => {
-      type Handler = (...args: unknown[]) => unknown
-      const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })
-        ._invokeHandlers
-      const handler = handlers.get('preview:hdr')!
-      handlers.set('preview:hdr', (...args) => {
-        if (args[1] === id) args[7] = undefined
-        return handler(...args)
-      })
-    }, raw.id)
+    await omitFitHint(control.app, raw.id)
     controlMs = await page
       .getByRole('button', { name: `Select ${raw.filename}`, exact: true })
-      .evaluate(async (button, id) => {
-        const start = performance.now()
-        ;(button as HTMLButtonElement).click()
-        while (performance.now() - start < 60000) {
-          await new Promise(requestAnimationFrame)
-          const early = document.querySelector<HTMLElement>('[data-testid="edited-view"]')
-          if (early?.dataset.photoId === id && getComputedStyle(early).visibility === 'visible')
-            throw new Error('Control was not a cold open.')
-          const canvas = document.querySelector<HTMLElement>('[data-testid="main-preview"]')
-          if (
-            canvas?.dataset.presentedSettingsRevision === '2' &&
-            getComputedStyle(canvas).visibility === 'visible'
-          ) {
+      .evaluate(
+        async (button, { id, revision }) => {
+          const start = performance.now()
+          ;(button as HTMLButtonElement).click()
+          while (performance.now() - start < 60000) {
             await new Promise(requestAnimationFrame)
-            return performance.now() - start
+            const early = document.querySelector<HTMLElement>('[data-testid="edited-view"]')
+            if (early?.dataset.photoId === id && getComputedStyle(early).visibility === 'visible')
+              throw new Error('Control was not a cold open.')
+            const canvas = document.querySelector<HTMLElement>('[data-testid="main-preview"]')
+            if (
+              canvas?.dataset.presentedSettingsRevision === revision &&
+              getComputedStyle(canvas).visibility === 'visible'
+            ) {
+              await new Promise(requestAnimationFrame)
+              return performance.now() - start
+            }
           }
-        }
-        throw new Error('No native frame on the control open.')
-      }, raw.id)
+          throw new Error('No native frame on the control open.')
+        },
+        { id: raw.id, revision },
+      )
     await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 20000 })
     const reference = await receipts()
     expect(reference.worker.workerInteractiveFitMs).toBeUndefined()
     expect(reference.hashes).toEqual(hashes)
     expect((await capture()).equals(native)).toBe(true)
     expect(firstMs).toBeLessThan(controlMs)
+    if (withDepth) {
+      // Reopen directly on the RAW with the app preview cache cold. No click
+      // or prior photo should be necessary to initialize the Fit viewport.
+      page = (await irodori.restart(true)).page
+      const restored = page.getByTestId('edited-view')
+      await expect(restored).toBeVisible({ timeout: 15000 })
+      await expect(restored).toHaveAttribute('data-photo-id', raw.id)
+      await expect(restored).toHaveAttribute('data-cache', 'interactive-fit')
+      await expect(restored).toHaveAttribute('data-revision', revision)
+      const target = await page.evaluate(() => window.irodori.getDisplayState())
+      await expect(restored).toHaveAttribute('data-target-generation', String(target.generation))
+      const full = page.getByTestId('main-preview')
+      await expect(full).toBeHidden()
+      restoredRequestToFenceMs =
+        (await restored.evaluate((c) => Number(c.dataset.fencedAt))) -
+        (await full.evaluate((c) => Number(c.dataset.sourceRequestStartedAt)))
+      await expect(full).toHaveAttribute('data-presented-settings-revision', revision, {
+        timeout: 60000,
+      })
+      await expect(full).toBeVisible()
+      await expect(restored).toBeHidden()
+      expect((await receipts()).hashes).toEqual(hashes)
+    }
   }
-  info.annotations.push({
-    type: 'cold-fit',
+  test.info().annotations.push({
+    type: withDepth ? 'cold-fit-depth' : 'cold-fit',
     description: JSON.stringify({
       requestMs,
       fenceMs,
       firstMs,
       nativeMs,
       controlMs,
+      restoredRequestToFenceMs,
       meanError,
       worker,
     }),
   })
   expect(await page.evaluate((id) => window.irodori.getEditHistory(id), raw.id)).toEqual(saved)
+}
+
+test('a first unpredicted Texture eye change gets an edited Fit and histogram from the prepared parent', async ({
+  irodori,
+}, info) => {
+  test.setTimeout(90000)
+  const { app, page } = irodori
+  await requireEditorPreviewFeature(page, 'presentation-cache')
+  await page.evaluate(async () => {
+    await window.irodori.setResourceSettings({ version: 1, ramMiB: null, vramMiB: 6144 })
+    await window.irodori.setPreviewPreference('sdr')
+  })
+  await importPhotos(app, page, ['tests/fixtures/sony-zv1.ARW'], false, 'renderer')
+  const raw = (await page.evaluate(() => window.irodori.listPhotos())).photos[0]
+  const canvas = page.getByTestId('main-preview')
+  await expect(canvas).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
+  await page.evaluate(async (id) => {
+    const ids = [crypto.randomUUID(), crypto.randomUUID()]
+    await window.irodori.mutateMasks(id, 0, {
+      operations: ids.flatMap((id, i) => [
+        { kind: 'create' as const, id, name: `Texture ${i + 1}` },
+        {
+          kind: 'stroke' as const,
+          id,
+          stroke: {
+            mode: 'add' as const,
+            radius: 0.25,
+            feather: 0.4,
+            points: [
+              { x: 0.1, y: 0.3 + i * 0.25 },
+              { x: 0.8, y: 0.6 },
+            ],
+          },
+        },
+        {
+          kind: 'update' as const,
+          id,
+          texture: i ? -25 : -23,
+          light: { exposureEv: i ? 1.5 : 0.1 },
+        },
+      ]),
+    })
+  }, raw.id)
+  await expect(canvas).toHaveAttribute('data-presented-settings-revision', '1', { timeout: 30000 })
+  await expect(page.locator('[data-samples="65536"]')).toHaveAttribute('data-pending', 'false')
+  const oldGraph = await page
+    .getByLabel('Histogram tonal value')
+    .locator('path')
+    .first()
+    .getAttribute('d')
+  const previous = await canvas.getAttribute('data-masked-texture-key')
+  const disable = async (window: DesktopSession['page']) => {
+    await navigateInspector(window, 'Masks')
+    // Click a different eye from the selected mask, without waiting for prediction.
+    const overlay = window.getByRole('checkbox', { name: 'Show overlay', exact: true })
+    if (await overlay.isChecked()) await overlay.uncheck()
+    const eye = window.getByRole('button', { name: 'Disable Texture 2', exact: true })
+    await expect(eye).toBeEnabled()
+    return eye.evaluate((element) => {
+      const start = performance.now()
+      ;(element as HTMLButtonElement).click()
+      return start
+    })
+  }
+  const started = await disable(page)
+  const early = page.getByTestId('edited-view')
+  await expect(early).toHaveAttribute('data-revision', '2', { timeout: 10000 })
+  await expect(early).toBeVisible()
+  await expect(early).toHaveAttribute('data-cache', 'interactive-fit')
+  const fenceMs = (await early.evaluate((c) => Number(c.dataset.fencedAt))) - started
+  await expect(page.locator('[data-preview-samples]')).toHaveAttribute(
+    'data-preview-samples',
+    '65536',
+  )
+  await expect(
+    page.getByLabel('Histogram tonal value').locator('path').first(),
+  ).not.toHaveAttribute('d', oldGraph!)
+  await expect(page.getByTestId('preview-resolution')).toHaveText('Loading full detail…')
+  await expect(canvas).toHaveAttribute('data-presented-settings-revision', '2', { timeout: 30000 })
+  await expect(canvas).not.toHaveAttribute('data-masked-texture-key', previous!)
+  await expect(early).toBeHidden()
+  await expect(page.locator('[data-preview-samples]')).toHaveCount(0)
+  const readyMs = (await canvas.evaluate((c) => Number(c.dataset.nativeEditingReadyAt))) - started
+  expect(fenceMs).toBeLessThan(readyMs)
+  let controlMs: number | undefined
+  if (testUiMode() === 'foreground') {
+    const key = await canvas.getAttribute('data-masked-texture-key')
+    await activateButton(page.getByRole('button', { name: 'Enable Texture 2', exact: true }))
+    await expect(canvas).toHaveAttribute('data-presented-settings-revision', '3', {
+      timeout: 30000,
+    })
+    await navigateInspector(page, 'Light')
+    const control = await irodori.restart(true)
+    const main = control.page.getByTestId('main-preview')
+    await expect(main).toHaveAttribute('data-presented-settings-revision', '3', { timeout: 30000 })
+    await expect(main).toHaveAttribute('data-masked-texture-key', previous!)
+    await omitFitHint(control.app, raw.id)
+    const start = await disable(control.page)
+    await expect(main).toHaveAttribute('data-presented-settings-revision', '4', { timeout: 30000 })
+    controlMs = (await main.evaluate((c) => Number(c.dataset.nativeEditingReadyAt))) - start
+    await expect(main).toHaveAttribute('data-masked-texture-key', key!)
+    await expect(control.page.getByTestId('edited-view')).not.toHaveAttribute('data-revision', '4')
+    expect(fenceMs).toBeLessThan(controlMs)
+  }
+  info.annotations.push({
+    type: 'first-texture-edit',
+    description: JSON.stringify({ fenceMs, readyMs, controlMs }),
+  })
 })
 
 test('seven masked RAW edits restore the exact eye pair before native refinement and survive a restart', async ({
@@ -375,7 +828,9 @@ test('seven masked RAW edits restore the exact eye pair before native refinement
   await expect
     .poll(
       async () =>
-        (await readdir(directory).catch(() => [])).filter((f) => f.startsWith(raw.id)).length,
+        (await readdir(directory).catch(() => [])).filter(
+          (f) => f.startsWith(raw.id) && f.endsWith('.rgba16'),
+        ).length,
       {
         timeout: 10000,
       },
@@ -399,7 +854,13 @@ test('seven masked RAW edits restore the exact eye pair before native refinement
     ).toBe(2)
   }
   await activateButton(eye(false))
-  if (visible) await expect(page.getByTestId('edited-view')).toHaveAttribute('data-revision', '3')
+  if (visible) {
+    await expect(page.getByTestId('edited-view')).toHaveAttribute('data-revision', '3')
+    await expect(page.locator('[data-preview-samples]')).toHaveAttribute(
+      'data-preview-samples',
+      '65536',
+    )
+  }
   await settled(3)
   const disabledPixels = visible ? await witness('main-preview') : undefined
   if (visible) expect(disabledPixels).not.toBe(enabledPixels)
@@ -513,6 +974,10 @@ test('seven masked RAW edits restore the exact eye pair before native refinement
   await expect(page.getByTestId('edited-view')).toHaveAttribute('data-cache', 'disk', {
     timeout: 15000,
   })
+  await expect(page.locator('[data-preview-samples]')).toHaveAttribute(
+    'data-preview-samples',
+    '65536',
+  )
   await settled(finalRevision)
   const history = await page.evaluate((id) => window.irodori.getEditHistory(id), raw.id)
   expect(history.settings).toEqual(history.snapshots[2].settings)

@@ -778,14 +778,23 @@ export class FullPreviews {
     })
   }
 
-  async saveEditedView(ref: EditedViewRef, pixels: Uint8Array) {
+  async saveEditedView(
+    ref: EditedViewRef,
+    pixels: Uint8Array,
+    bins?: Uint32Array,
+    provisional?: true,
+  ) {
     editedViewBytes(ref)
+    if (provisional !== undefined && provisional !== true)
+      throw new Error('Invalid preview quality.')
     return this.diskOperation(async () => {
       if (this.closed || this.blocked.has(ref.photoId) || !this.original(ref.photoId)) return
       await this.editedViews.put(
         ref,
         pixels,
         this.budget - this.retainedPreviewBytes() - this.externalDiskBytes,
+        bins,
+        provisional,
       )
     })
   }
@@ -2178,6 +2187,21 @@ export class FullPreviews {
       selectedOptions = { ...options, crop: settings },
       parameters = options.adjustments ?? neutralAdjustments,
       textureActive = hasMaskedTexture(parameters),
+      publish = this.firstConfiguration?.publishFit,
+      fit =
+        publish &&
+        flags.workingOnly &&
+        !flags.regenerate &&
+        !flags.background &&
+        !gridControls &&
+        !options.retouch?.length &&
+        !options.metadata.mergeMaster &&
+        !options.metadata.hdrJpeg &&
+        !options.workingAsset &&
+        (detail.active || textureActive) &&
+        !parameters.localMasks?.some((mask) => maskCoverageNodes(mask).some((node) => node.range))
+          ? flags.fit
+          : undefined,
       check = () => {
         signal.throwIfAborted()
         if (this.closed || this.blocked.has(id) || !this.original(id))
@@ -2235,6 +2259,7 @@ export class FullPreviews {
       }
       check()
     }
+    let needsMaskFit = sourceCacheHit
     let base: Entry | undefined
     if (!source) {
       base = recent().find(
@@ -2248,6 +2273,16 @@ export class FullPreviews {
         (entry) =>
           !entry.crop && !entry.detailSource && entry.linear && entry.sourceKey === upstreamKey,
       )
+      // Geometry reads and interrupted selections can leave only an uncropped
+      // parent. Offer Fit at the first missing expensive stage, never twice.
+      const cachedBase = !!base
+      needsMaskFit = cachedBase && (!detail.active || !!base?.detailSource)
+      const spatialFit = fit && {
+        ...fit,
+        crop: settings,
+        noiseReduction: detail.noiseReduction,
+        detailSharpening: detail.detailSharpening,
+      }
       if (!base) {
         if (flags.cachedOnly) return null
         const baseOptions: ProcessingOptions = {
@@ -2283,29 +2318,7 @@ export class FullPreviews {
           }
           check()
         }
-        // Only a real foreground RAW miss may borrow the corrected texture. A
-        // cached parent, a comparison or idle speculation pays no extra pass.
-        const fit = flags.fit
-        const publish = this.firstConfiguration?.publishFit
-        if (
-          preparation &&
-          fit &&
-          publish &&
-          flags.workingOnly &&
-          !flags.regenerate &&
-          !flags.background &&
-          !gridControls &&
-          !options.retouch?.length &&
-          !options.depthBlur &&
-          (detail.active || textureActive) &&
-          !parameters.localMasks?.some((mask) => maskCoverageNodes(mask).some((node) => node.range))
-        )
-          baseOptions.interactiveFit = {
-            ...fit,
-            crop: settings,
-            noiseReduction: detail.noiseReduction,
-            detailSharpening: detail.detailSharpening,
-          }
+        if (preparation) baseOptions.interactiveFit = spatialFit
         base = await this.createPreparedEntry(
           request,
           upstreamKey,
@@ -2353,7 +2366,9 @@ export class FullPreviews {
               detailSharpening: detail.detailSharpening,
             },
             key = detailLineageKey(detailSource),
-            admission = await this.spatialAdmission('detail', flags, signal)
+            admission = await this.spatialAdmission('detail', flags, signal),
+            detailFit =
+              cachedBase && asset.hdr && !asset.hdr.source.display ? spatialFit : undefined
           check()
           base = await this.createPreparedEntry(
             request,
@@ -2372,6 +2387,8 @@ export class FullPreviews {
                   options: {
                     ...options,
                     processing: asset.hdr ? 'hdr-v1' : 'display-referred-v1',
+                    sourceSha256: options.sourceSha256 ?? id,
+                    interactiveFit: detailFit,
                     noiseReduction: undefined,
                     detailSharpening: undefined,
                     crop: undefined,
@@ -2381,6 +2398,10 @@ export class FullPreviews {
                   backend: spatialExecutionBackend(process.env.IRODORI_PREVIEW_BACKEND, 'detail'),
                 },
                 signal,
+                detailFit && fit && publish
+                  ? (progress) =>
+                      this.acceptInteractiveFit(request, directory, options, fit, progress, publish)
+                  : undefined,
               ),
             { detailSource },
           )
@@ -2549,6 +2570,10 @@ export class FullPreviews {
             )
             request.textureDisk = reservation
             {
+              // A cheap crop may have just run on a cached filtered parent.
+              // Do not repeat work offered by the RAW or Detail job.
+              const maskFit =
+                needsMaskFit && linear.hdr && !linear.hdr.source.display ? fit : undefined
               const job: import('./processing/mask-stack-preparation').MaskStackPreparationJob = {
                 parent: { identity: sourceEntry.sourceKey!, asset: preparedOptions.workingAsset },
                 adjustments: point,
@@ -2562,8 +2587,28 @@ export class FullPreviews {
                   ? (hdrAdjustmentMatrix(point, linear.hdr.whiteBalance) ?? undefined)
                   : undefined,
                 admission,
+                interactiveFit: maskFit && {
+                  viewport: maskFit,
+                  originalSha256: options.sourceSha256 ?? id,
+                  revision: options.revision,
+                },
               }
-              const result = await this.processor.prepareMaskStack(directory, job, signal)
+              const result = await this.processor.prepareMaskStack(
+                directory,
+                job,
+                signal,
+                maskFit && publish
+                  ? (progress) =>
+                      this.acceptInteractiveFit(
+                        request,
+                        directory,
+                        options,
+                        maskFit,
+                        progress,
+                        publish,
+                      )
+                  : undefined,
+              )
               check()
               if (result.request) {
                 const { stack } = result.request
@@ -3556,6 +3601,7 @@ export class FullPreviews {
         requestId: token,
         revision: options.revision,
         pixels,
+        histogram: progress.histogram,
       })
     } finally {
       await file.close()

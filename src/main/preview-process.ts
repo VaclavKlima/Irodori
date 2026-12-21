@@ -504,6 +504,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     output: string,
     job: import('./processing/mask-stack-preparation').MaskStackPreparationJob,
     signal: AbortSignal,
+    onFirstSurface?: (progress: HdrFirstSurfaceProgress) => Promise<void>,
   ): Promise<import('./processing/mask-stack-preparation').MaskStackPreparationResult> {
     const frozen = structuredClone(job)
     this.assertIdle(await this.waitForWarmup(signal))
@@ -519,6 +520,10 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
         sha256: frozen.parent.asset.sha256,
         maskStack: frozen,
       },
+      undefined,
+      undefined,
+      undefined,
+      onFirstSurface,
     ).finally(() => this.scheduleIdle())
   }
 
@@ -527,15 +532,27 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     output: string,
     job: DetailPreviewJob,
     signal: AbortSignal,
+    onFirstSurface?: (progress: HdrFirstSurfaceProgress) => Promise<void>,
   ): Promise<FullPreviewResult> {
     const frozen = structuredClone(job)
     this.assertIdle(await this.waitForWarmup(signal))
-    return this.run<FullPreviewResult>('detail-preview', path, output, signal, undefined, {
-      width: frozen.asset.width,
-      height: frozen.asset.height,
-      sha256: frozen.asset.sha256,
-      detailPreview: frozen,
-    }).finally(() => this.scheduleIdle())
+    return this.run<FullPreviewResult>(
+      'detail-preview',
+      path,
+      output,
+      signal,
+      undefined,
+      {
+        width: frozen.asset.width,
+        height: frozen.asset.height,
+        sha256: frozen.asset.sha256,
+        detailPreview: frozen,
+      },
+      undefined,
+      undefined,
+      undefined,
+      onFirstSurface,
+    ).finally(() => this.scheduleIdle())
   }
 
   private assertIdle(lifecycle = this.lifecycle) {

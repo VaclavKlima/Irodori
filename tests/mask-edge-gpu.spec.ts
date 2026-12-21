@@ -6,7 +6,12 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import sharp from 'sharp'
 import { RawGpuRenderer } from '../src/main/gpu/raw-renderer'
-import { fitMaskGeometry, renderInteractiveFit } from '../src/main/gpu/interactive-fit'
+import {
+  fitMaskGeometry,
+  interactiveFitLevel,
+  renderInteractiveFit,
+} from '../src/main/gpu/interactive-fit'
+import { hdrFirstSurfaceMipLevel } from '../src/shared/hdr-first-surface'
 import { cropGeometry, identityCrop } from '../src/shared/crop'
 import { SDR_TARGET } from '../src/shared/hdr'
 import { identityMaskGeometry, maskCanonicalPoint } from '../src/shared/mask-geometry'
@@ -35,6 +40,17 @@ const mask = (): ResolvedMask => ({
   strokes: [],
 })
 const signal = () => new AbortController().signal
+
+test('only the disposable Fit grid coarsens when a crop crosses the 32 MiB plane cap', () => {
+  const image = { width: 3957, height: 2643 }
+  const large = { width: 1142, height: 943 }
+  expect(hdrFirstSurfaceMipLevel(image, large)).toBe(1)
+  expect(interactiveFitLevel(image, large)).toBe(2)
+  expect(interactiveFitLevel(image, { width: 1142, height: 647 })).toBe(2)
+  expect(interactiveFitLevel({ width: 4096, height: 2048 }, { width: 1600, height: 940 })).toBe(1)
+  expect(interactiveFitLevel({ width: 4098, height: 2048 }, { width: 1600, height: 940 })).toBe(2)
+  expect(interactiveFitLevel(image, image)).toBeUndefined()
+})
 
 test('Fit masks follow the corrected crop through decoder flips, turns and straightening', () => {
   for (let flip = 0; flip < 8; flip++) {
@@ -153,6 +169,33 @@ test('cold HDR Fit projects an oriented generated mask, signed Texture and feath
         {},
       )
       expect(result?.bytes.length).toBe(64 * 48 * 8)
+      expect(result?.histogram).toMatchObject({
+        visiblePixels: 64 * 48,
+        mode: 'hdr',
+        colorSpace: 'rec2020',
+        targetGeneration: fit.target.generation,
+      })
+      for (const bins of result!.histogram!.rgb) {
+        expect(bins).toHaveLength(512)
+        expect(bins.reduce((sum, n) => sum + n, 0)).toBe(64 * 48)
+      }
+      if (amount === 0) {
+        // A wider SDR canvas adds side bars and uses different display tables.
+        // Neither belongs in the histogram of the same edited HDR content.
+        const sdr = await renderInteractiveFit(
+          borrow,
+          {
+            ...options,
+            adjustments: { ...neutralAdjustments, localMasks: [root] },
+            interactiveFit: { ...fit, target: SDR_TARGET, viewport: { width: 96, height: 48 } },
+          },
+          native,
+          preparation,
+          signal(),
+          {},
+        )
+        expect(sdr?.histogram?.rgb).toEqual(result!.histogram!.rgb)
+      }
       expect(root.base).toBe(base)
       expect(root.edge).toEqual({ featherPx: 12, shiftPx: 4 })
       return (x: number, y: number) => fromHalf(result!.bytes.readUInt16LE((y * 64 + x) * 8))

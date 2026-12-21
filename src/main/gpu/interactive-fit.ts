@@ -1,15 +1,26 @@
 import { createHash } from 'node:crypto'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import sharp from 'sharp'
-import { neutralAdjustments, srgbTransform } from '../../shared/adjustments'
-import { cropGeometry, mapCropAffine, type CropAffine, type CropGeometry } from '../../shared/crop'
-import { detailFrameMemoryPlan } from '../../shared/detail-resources'
-import { fitViewportBytes } from '../../shared/edited-view'
-import { hdrAdjustmentMatrix, hdrWhiteBalance } from '../../shared/hdr'
+import {
+  neutralAdjustments,
+  srgbTransform,
+  type AdjustmentParameters,
+} from '../../shared/adjustments'
+import {
+  cropGeometry,
+  identityCrop,
+  mapCropAffine,
+  type CropAffine,
+  type CropGeometry,
+} from '../../shared/crop'
+import { detailFrameMemoryPlan, type DetailAdmission } from '../../shared/detail-resources'
+import { fitViewportBytes, type FitViewport } from '../../shared/edited-view'
+import { hdrAdjustmentMatrix, hdrWhiteBalance, type HdrWorkingAsset } from '../../shared/hdr'
 import {
   HDR_FIRST_SURFACE_VERSION,
   hdrFirstSurfaceImage,
   hdrFirstSurfaceMipLevel,
-  hdrFirstSurfaceOrientation,
 } from '../../shared/hdr-first-surface'
 import type { ProcessingOptions } from '../../shared/lens'
 import type { MaskGeometry } from '../../shared/mask-geometry'
@@ -23,15 +34,36 @@ import { maskEdgeMemoryPlan } from '../../shared/mask-edges'
 import { activeNativeMaskEdges } from '../mask-edges/native'
 import { mapMaskCoverage, maskCoverageNodes } from '../../shared/masks-gpu'
 import { verifiedMaskBaseBytes } from '../mask-store'
-import type { HdrPreparationTimings, HdrRawPreparation } from '../preview-types'
+import { validateWorkingAsset, type WorkingAsset } from '../working-assets'
+import type {
+  HdrFirstSurfaceProgress,
+  HdrPreparationTimings,
+  HdrRawPreparation,
+} from '../preview-types'
 import { detailWorkingFrame } from '../processing/detail-frame'
+import type { DetailPreviewJob } from '../processing/detail-preview'
+import type { MaskStackPreparationJob } from '../processing/mask-stack-preparation'
 import { displayEditedMip } from './hdr-first-surface'
 import { createOrderedPointGpu } from './masked-texture-point.mjs'
-import type { FirstSurfaceBorrow } from './raw-renderer'
+import type { FirstSurfaceBorrow, RawGpuRenderer } from './raw-renderer'
 import { createSpatialDetailGpu } from './spatial-detail'
 
+/** CPU frames have already applied decoder orientation. The mask mapping
+ * still refers to the original sensor orientation. */
+export type FitSource =
+  | FirstSurfaceBorrow
+  | {
+      readonly device: GPUDevice
+      readonly adapter: string
+      readonly width: number
+      readonly height: number
+      readonly flip: 0
+      /** Defer reading a cached parent until the complete Fit pass is admitted. */
+      readonly data: Float32Array<ArrayBuffer> | WorkingAsset
+    }
+
 // Average native samples on the same aligned power-of-two grid as the HDR mip
-// chain. Crop is defined in oriented pixel edges; the loan precedes decoder flip.
+// chain. Crop uses oriented pixel edges; only the raw texture still needs the flip.
 const reduce = `
 struct Params { size:vec4u, matrix:vec4f, offset:vec4f }
 @group(0) @binding(0) var source:texture_2d<f32>;
@@ -57,7 +89,7 @@ struct Params { size:vec4u, matrix:vec4f, offset:vec4f }
 }`
 
 async function sampleCrop(
-  borrow: FirstSurfaceBorrow,
+  borrow: FitSource,
   crop: CropGeometry,
   level: number,
   signal: AbortSignal,
@@ -70,6 +102,7 @@ async function sampleCrop(
   new Uint32Array(params).set([width, height, 2 ** level, borrow.flip])
   new Float32Array(params).set(crop.outputToSource, 4)
   const buffers: GPUBuffer[] = []
+  let uploaded: GPUTexture | undefined
   function buffer(size: number, usage: GPUBufferUsageFlags) {
     const b = device.createBuffer({ size, usage })
     buffers.push(b)
@@ -83,6 +116,26 @@ async function sampleCrop(
     const input = buffer(params.byteLength, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
     const result = buffer(size, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC)
     const read = buffer(size, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ)
+    let source: GPUTexture
+    if ('data' in borrow) {
+      let data: Float32Array<ArrayBuffer>
+      if (borrow.data instanceof Float32Array) data = borrow.data
+      else {
+        data = new Float32Array(borrow.width * borrow.height * 4)
+        await validateWorkingAsset(borrow.data, signal, new Uint8Array(data.buffer))
+        signal.throwIfAborted()
+      }
+      uploaded = device.createTexture({
+        size: [borrow.width, borrow.height],
+        format: 'rgba32float',
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      device.queue.writeTexture({ texture: uploaded }, data, { bytesPerRow: borrow.width * 16 }, [
+        borrow.width,
+        borrow.height,
+      ])
+      source = uploaded
+    } else source = borrow.texture
     device.queue.writeBuffer(input, 0, params)
     const encoder = device.createCommandEncoder()
     const pass = encoder.beginComputePass()
@@ -92,7 +145,7 @@ async function sampleCrop(
       device.createBindGroup({
         layout: pipeline.getBindGroupLayout(0),
         entries: [
-          { binding: 0, resource: borrow.texture.createView() },
+          { binding: 0, resource: source.createView() },
           { binding: 1, resource: { buffer: input } },
           { binding: 2, resource: { buffer: result } },
         ],
@@ -111,6 +164,7 @@ async function sampleCrop(
       transform: srgbTransform,
     }
   } finally {
+    uploaded?.destroy()
     for (const b of buffers) b.destroy()
   }
 }
@@ -218,10 +272,36 @@ async function fitMasks(
   )
 }
 
+/** Pick the grid before allocating. A large window can put the ordinary Fit
+ * mip above the 32 MiB spatial-plane ceiling even for a modest crop. Only
+ * the transient display pass may use the next coarser level in that case. */
+export function interactiveFitLevel(
+  image: { width: number; height: number },
+  viewport: { width: number; height: number },
+) {
+  let level = hdrFirstSurfaceMipLevel(image, viewport)
+  if (!level) return
+  for (; level <= 4; level++) {
+    const width = image.width >> level,
+      height = image.height >> level
+    if (width < 16 || height < 16) return
+    if (width * height * 16 <= 32 * 1024 ** 2) return level
+  }
+}
+
+export async function publishInteractiveFit(
+  output: string,
+  result: NonNullable<Awaited<ReturnType<typeof displayEditedMip>>>,
+  report: (progress: HdrFirstSurfaceProgress) => Promise<void>,
+) {
+  await writeFile(join(output, 'interactive-fit.rgba16'), result.bytes, { flag: 'wx' })
+  await report({ status: 'interactive-fit', sha256: result.sha256, histogram: result.histogram })
+}
+
 /** A transient display pass, not an alternative source or a lower-quality retry.
- * The native pipeline resumes with the unmodified corrected RAW texture. */
+ * The native pipeline resumes with the unmodified pre-Detail parent. */
 export async function renderInteractiveFit(
-  borrow: FirstSurfaceBorrow,
+  borrow: FitSource,
   options: ProcessingOptions,
   native: MaskGeometry,
   preparation: HdrRawPreparation,
@@ -230,18 +310,130 @@ export async function renderInteractiveFit(
 ) {
   signal.throwIfAborted()
   const fit = options.interactiveFit
-  if (!fit || !options.workingOnly || options.depthBlur || options.retouch?.length) return
+  if (!fit || !options.workingOnly || options.retouch?.length) return
+  // Never publish the corrected-but-unblurred RAW for an edit that requires depth.
+  const postDepth = 'data' in borrow
+  if (Boolean(options.depthBlur) !== postDepth) return
+  return renderFit(borrow, native, preparation, signal, timings, {
+    fit,
+    revision: options.revision,
+    adjustments: options.adjustments ?? neutralAdjustments,
+    whiteBalance: hdrWhiteBalance(options.metadata.whiteBalance),
+    spatial: fit,
+  })
+}
+
+/** A cached uncropped source is already oriented and includes saved Depth
+ * Blur. Its strip-verified pixels still need the same Detail, crop and masks
+ * as a fresh RAW. The ordinary native filter keeps its own streaming reader. */
+export async function renderDetailFit(
+  gpu: Pick<RawGpuRenderer, 'mergeDevice'>,
+  job: DetailPreviewJob,
+  signal: AbortSignal,
+) {
+  const { asset, options } = job
+  const { hdr, width, height } = asset
+  const native = hdr?.maskGeometry ?? asset.maskGeometry
+  const fit = options.interactiveFit
+  if (
+    !fit ||
+    !job.workingOnly ||
+    !hdr ||
+    hdr.source.display ||
+    !native ||
+    native.crop ||
+    !options.sourceSha256
+  )
+    return
+  return renderFit(
+    { ...(await gpu.mergeDevice()), data: asset, width, height, flip: 0 },
+    native,
+    {
+      originalSha256: options.sourceSha256,
+      parentWorkingKey: job.sourceIdentity,
+      policy: job.policy,
+      rendererReservation: job.reservation,
+    },
+    signal,
+    {},
+    {
+      fit,
+      spatial: fit,
+      revision: options.revision,
+      adjustments: options.adjustments ?? neutralAdjustments,
+      whiteBalance: hdr.whiteBalance,
+    },
+  )
+}
+
+/** A prepared parent has already consumed Depth Blur, Detail and crop. Its
+ * crop belongs only to mask registration, never to a second resampling. */
+export async function renderMaskFit(
+  gpu: Pick<RawGpuRenderer, 'mergeDevice'>,
+  job: MaskStackPreparationJob,
+  data: Float32Array<ArrayBuffer>,
+  admission: DetailAdmission,
+  signal: AbortSignal,
+) {
+  const { parent, interactiveFit: hint, adjustments } = job
+  const { width, height, maskGeometry, hdr } = parent.asset
+  if (!hint || !maskGeometry || !hdr || hdr.source.display || job.domain !== 'scene-linear') return
+  return renderFit(
+    { ...(await gpu.mergeDevice()), data, width, height, flip: 0 },
+    maskGeometry,
+    {
+      originalSha256: hint.originalSha256,
+      parentWorkingKey: parent.identity,
+      policy: admission.policy,
+      rendererReservation: admission.reservation,
+    },
+    signal,
+    {},
+    { fit: hint.viewport, revision: hint.revision, adjustments, whiteBalance: hdr.whiteBalance },
+  )
+}
+
+async function renderFit(
+  borrow: FitSource,
+  native: MaskGeometry,
+  preparation: HdrRawPreparation,
+  signal: AbortSignal,
+  timings: HdrPreparationTimings,
+  {
+    fit,
+    revision,
+    adjustments,
+    whiteBalance,
+    spatial,
+  }: {
+    fit: FitViewport
+    revision: number
+    adjustments: AdjustmentParameters
+    whiteBalance: HdrWorkingAsset['whiteBalance']
+    spatial?: ProcessingOptions['interactiveFit']
+  },
+) {
+  signal.throwIfAborted()
   const { device } = borrow
+  const uploaded = 'data' in borrow
+  if (
+    uploaded &&
+    (borrow.data.byteLength !== borrow.width * borrow.height * 16 ||
+      Math.max(borrow.width, borrow.height) > device.limits.maxTextureDimension2D)
+  )
+    return
   const { policy, rendererReservation } = preparation
-  const crop = cropGeometry(hdrFirstSurfaceImage(borrow, borrow.flip), fit.crop)
-  const level = hdrFirstSurfaceMipLevel(crop, fit.viewport)
+  const crop = cropGeometry(
+    hdrFirstSurfaceImage(borrow, borrow.flip),
+    spatial?.crop ?? identityCrop,
+  )
+  const level = interactiveFitLevel(crop, fit.viewport)
+  if (level === undefined) return
   const width = crop.width >> level,
     height = crop.height >> level
   const plane = width * height * 16
-  if (level < 1 || level > 4 || width < 16 || height < 16 || plane > 32 * 1024 ** 2) return
   const step = 2 ** level
-  const geometry = fitMaskGeometry(native, crop, level)
-  const adjustments = options.adjustments ?? neutralAdjustments
+  const geometry = fitMaskGeometry(native, native.crop ?? crop, level)
   const roots = (adjustments.localMasks ?? []).filter((m) => m.enabled && hasMaskAdjustments(m))
   for (const root of roots) {
     for (const node of maskCoverageNodes(root, true)) {
@@ -258,16 +450,24 @@ export async function renderInteractiveFit(
     }
   }
   const size = fitViewportBytes(fit)
-  // Full RAW loan plus reduced readback, Detail, point/Texture copies, mask
+  // The RAW loan and the oriented frame upload are mutually exclusive. In the
+  // latter case charge the owned frame and a staging copy before allocation.
+  const sourceRam = uploaded
+    ? (borrow.data instanceof Float32Array
+        ? borrow.data.buffer.byteLength
+        : borrow.data.byteLength) + borrow.data.byteLength
+    : borrow.baseEstimatedRamBytes
+  const sourceGpu = uploaded ? borrow.data.byteLength : borrow.baseEstimatedGpuBytes
+  // Full parent plus reduced readback, Detail, point/Texture copies, mask
   // metadata/codec workspace and the eventual viewport transfer. Sub-stages
   // additionally enforce their own frozen allocations against this reservation.
   const ram =
-    borrow.baseEstimatedRamBytes +
+    sourceRam +
     plane * 8 +
     size * 4 +
     Buffer.byteLength(JSON.stringify(roots)) * 4 +
     128 * 1024 ** 2
-  const vram = borrow.baseEstimatedGpuBytes + plane * 2 + 48
+  const vram = sourceGpu + plane * 2 + 48
   const reservation = {
     ramBytes: rendererReservation.ramBytes + ram,
     vramBytes: rendererReservation.vramBytes + vram,
@@ -281,7 +481,8 @@ export async function renderInteractiveFit(
   )
     return
   const admission = { policy, reservation }
-  if (!detailFrameMemoryPlan({ width, height }, admission, true, plane).gpuAccepted) return
+  if (spatial && !detailFrameMemoryPlan({ width, height }, admission, true, plane).gpuAccepted)
+    return
   const scopes = ['out-of-memory', 'internal', 'validation'] as const
   for (const filter of scopes) device.pushErrorScope(filter)
   let texture: GPUTexture | undefined
@@ -292,25 +493,27 @@ export async function renderInteractiveFit(
     const sample = await sampleCrop(borrow, crop, level, signal)
     const sampled = performance.now()
     timings.workerFitSampleMs = sampled - start
-    const detail = await detailWorkingFrame(
-      sample,
-      {
-        noiseReduction: fit.noiseReduction,
-        detailSharpening: {
-          ...fit.detailSharpening,
-          radius: Math.max(0.5, Math.round((fit.detailSharpening.radius * 10) / step) / 10),
-        },
-        primaries: 'rec2020',
-        backend: 'gpu',
-        admission,
-      },
-      signal,
-      () => createSpatialDetailGpu(() => ({ mergeDevice: async () => borrow, close: () => {} })),
-    )
+    const detail = spatial
+      ? await detailWorkingFrame(
+          sample,
+          {
+            noiseReduction: spatial.noiseReduction,
+            detailSharpening: {
+              ...spatial.detailSharpening,
+              radius: Math.max(0.5, Math.round((spatial.detailSharpening.radius * 10) / step) / 10),
+            },
+            primaries: 'rec2020',
+            backend: 'gpu',
+            admission,
+          },
+          signal,
+          () =>
+            createSpatialDetailGpu(() => ({ mergeDevice: async () => borrow, close: () => {} })),
+        )
+      : undefined
     const filtered = performance.now()
     timings.workerFitDetailMs = filtered - sampled
-    const whiteBalance = hdrWhiteBalance(options.metadata.whiteBalance)
-    let data = detail.frame.data
+    let data = detail?.frame.data ?? sample.data
     if (roots.length) {
       const localMasks = await fitMasks(roots, native, geometry, step, signal)
       const edges = activeNativeMaskEdges({ localMasks })
@@ -351,7 +554,7 @@ export async function renderInteractiveFit(
     const image = { width: crop.width, height: crop.height }
     result = await displayEditedMip(
       {
-        ...borrow,
+        device,
         ...image,
         texture,
         flip: 0,
@@ -362,7 +565,7 @@ export async function renderInteractiveFit(
         ...preparation,
         version: HDR_FIRST_SURFACE_VERSION,
         generation: 1,
-        settingsRevision: options.revision,
+        settingsRevision: revision,
         image,
         viewport: fit.viewport,
         dpr: fit.dpr,
@@ -375,7 +578,7 @@ export async function renderInteractiveFit(
         // Ordered composition already includes the global point pass and WB.
         parameters: roots.length ? neutralAdjustments : adjustments,
         whiteBalance: roots.length ? undefined : whiteBalance,
-        sourceIdentity: { orientation: hdrFirstSurfaceOrientation(image, 0, level) },
+        sourceIdentity: { interactiveFitLevel: level },
       },
       signal,
     )

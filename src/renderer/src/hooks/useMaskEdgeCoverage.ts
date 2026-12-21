@@ -28,6 +28,17 @@ interface Completed {
   rangeBases: Record<string, PreparedMaskCoverage>
 }
 
+// Coverage needs the source geometry. Let the Editor enqueue its own source
+// request first so a geometry-only read can't consume a cold RAW miss without
+// the viewport. Wait for submission, not for rendering or editing readiness.
+function sourceSubmission(photoId: string | undefined) {
+  let submitted!: () => void
+  const pending = new Promise<void>((resolve) => {
+    submitted = resolve
+  })
+  return { photoId, pending, submitted }
+}
+
 /** Main prepares committed coverage and validated geometry drafts without publishing draft history. */
 export function useMaskEdgeCoverage({
   photoId,
@@ -71,7 +82,9 @@ export function useMaskEdgeCoverage({
   } | null>(null)
   const [attempt, setAttempt] = useState(0)
   const retirement = useRef<Promise<unknown>>(Promise.resolve())
+  const source = useMemo(() => sourceSubmission(photoId), [photoId])
   useEffect(() => {
+    const { photoId } = source
     if (!enabled || !photoId || revision === undefined || !request.current.requiredIds.length)
       return
     const current = request.current
@@ -79,7 +92,7 @@ export function useMaskEdgeCoverage({
     let active = true
     const work = async () => {
       // Electron invokes can otherwise let an old cancellation overtake a new request.
-      await retirement.current
+      await Promise.all([retirement.current, source.pending])
       if (!active) return
       const response = await window.irodori.prepareMaskCoverage({
         photoId,
@@ -118,7 +131,7 @@ export function useMaskEdgeCoverage({
         .cancelMaskCoverage(photoId, requestId)
         .catch(() => undefined)
     }
-  }, [enabled, photoId, revision, identity, confirmation, attempt])
+  }, [enabled, revision, identity, confirmation, attempt, source])
   const ready =
     !requiredIds.length ||
     (enabled && completed?.identity === identity && completed.confirmation === confirmation)
@@ -170,6 +183,7 @@ export function useMaskEdgeCoverage({
     setAttempt((value) => value + 1)
   }, [])
   return {
+    onSourceRequested: source.submitted,
     parameters: prepared,
     ready,
     pending: !!requiredIds.length && enabled && !ready && !error,

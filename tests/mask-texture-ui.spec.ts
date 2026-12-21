@@ -243,7 +243,46 @@ test('Texture numeric drafts flush on mask navigation and external revisions rep
   await maskDetailTab(page, 'Adjustments')
   const texture = page.getByRole('spinbutton', { name: 'Local Texture value', exact: true })
   await texture.fill('25')
-  await activateButton(page.locator(`[data-mask-id="${first}"] [data-mask-select]`))
+  // Blurring the number saves it. Keep the resulting edit refresh in flight
+  // between focus and Enter; the row must not briefly lose keyboard activation.
+  const gate = await app.evaluateHandle(({ ipcMain }, photoId) => {
+    type Handler = (...args: unknown[]) => unknown
+    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })
+      ._invokeHandlers
+    const get = handlers.get('edits:get')!
+    let release!: () => void,
+      held = false
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    handlers.set('edits:get', async (...args) => {
+      if (args[1] === photoId) {
+        held = true
+        await pending
+      }
+      return get(...args)
+    })
+    return {
+      held: () => held,
+      close: () => {
+        handlers.set('edits:get', get)
+        release()
+      },
+    }
+  }, photoId)
+  try {
+    const row = page.locator(`[data-mask-id="${first}"] [data-mask-select]`)
+    await row.focus()
+    await expect.poll(() => gate.evaluate((value) => value.held())).toBe(true)
+    await expect(page.getByRole('button', { name: 'Disable Mask 1', exact: true })).toBeDisabled()
+    await expect(row).toBeEnabled()
+    await expect(row).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(row).toHaveAttribute('aria-pressed', 'true')
+  } finally {
+    await gate.evaluate((value) => value.close())
+    await gate.dispose()
+  }
   await expect.poll(history).toMatchObject({ revision: 3 })
   expect((await history()).settings.maskStack.find((mask) => mask.id === second)!.texture).toBe(25)
   await expect(texture).toHaveValue('0')

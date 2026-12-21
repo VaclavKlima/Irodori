@@ -1696,9 +1696,9 @@ app
       trusted(event)
       return library!.fullPreviews.getEditedView(ref)
     })
-    handleLibraryRequest('preview:save-edited-view', (event, ref, pixels) => {
+    handleLibraryRequest('preview:save-edited-view', (event, ref, pixels, bins, provisional) => {
       trusted(event)
-      return library!.fullPreviews.saveEditedView(ref, pixels)
+      return library!.fullPreviews.saveEditedView(ref, pixels, bins, provisional)
     })
     handleLibraryRequest('preview:cached', (event, id: string, token: string) => {
       trusted(event)

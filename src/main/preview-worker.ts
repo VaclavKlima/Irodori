@@ -1,4 +1,6 @@
 import { PreviewEngine } from './preview-engine'
+import { RawGpuRenderer } from './gpu/raw-renderer'
+import { publishInteractiveFit, renderDetailFit, renderMaskFit } from './gpu/interactive-fit'
 import { scanHdr, sampleHdrPixel } from './processing/hdr-processing'
 import { scanSdrDiagnostics } from './processing/sdr-diagnostics'
 import { sampleNeutralWhiteBalance } from './processing/white-balance-picker'
@@ -24,7 +26,20 @@ function send(message: PreviewWorkerResponse) {
   if (process.connected) process.send?.(message)
 }
 
-const engine = new PreviewEngine()
+async function offerFit(
+  output: string,
+  result: Awaited<ReturnType<typeof renderDetailFit>>,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+  if (result)
+    await publishInteractiveFit(output, result, async (progress) =>
+      send({ type: 'first-surface', progress }),
+    )
+}
+
+const gpu = new RawGpuRenderer()
+const engine = new PreviewEngine(undefined, undefined, gpu)
 let maskScratch: MaskPreviewScratch | undefined
 const nativeRaw = new NativeRawSourceClient((message) => {
   if (!process.connected || !process.send) throw new Error('Preview parent disconnected.')
@@ -113,13 +128,19 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
       if (closing || detailWork) throw new Error('The detail worker is unavailable or busy.')
       if (!data.frame?.detailPreview) throw new Error('Missing detail preview request.')
       engine.releaseFrame()
+      const job = data.frame.detailPreview
       const controller = new AbortController(),
-        pending = prepareDetailPreview(
-          data.output,
-          data.frame.detailPreview,
-          controller.signal,
-          (options, backend) => engine.renderPreparedFull(data.output, options, backend),
-        ),
+        pending = (async () => {
+          if (job.options.interactiveFit)
+            await offerFit(
+              data.output,
+              await renderDetailFit(gpu, job, controller.signal),
+              controller.signal,
+            )
+          return prepareDetailPreview(data.output, job, controller.signal, (options, backend) =>
+            engine.renderPreparedFull(data.output, options, backend),
+          )
+        })(),
         owned = { controller, pending }
       detailWork = owned
       try {
@@ -134,12 +155,17 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
       if (closing || detailWork) throw new Error('The Texture worker is unavailable or busy.')
       if (!data.frame?.maskStack) throw new Error('Missing Texture preparation request.')
       engine.releaseFrame()
+      const job = data.frame.maskStack
       const controller = new AbortController(),
         pending = prepareMaskStack(
           data.output,
-          data.frame.maskStack,
+          job,
           controller.signal,
           (maskScratch ??= {}),
+          async (pixels, admission) => {
+            const result = await renderMaskFit(gpu, job, pixels, admission, controller.signal)
+            await offerFit(data.output, result, controller.signal)
+          },
         ),
         owned = { controller, pending }
       detailWork = owned

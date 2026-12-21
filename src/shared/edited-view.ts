@@ -1,4 +1,5 @@
 import { validateTarget, type DisplayTarget } from './hdr'
+import type { RgbHistogram } from './rgb-histogram'
 
 /** A disposable, display-only half-float canvas. Never a source for processing or analysis. */
 export interface EditedViewRef {
@@ -10,20 +11,46 @@ export interface EditedViewRef {
 
 export const MAX_EDITED_VIEW_BYTES = 48 * 1024 ** 2
 
-/** A cold-open display hint. The main process supplies the entire edit recipe. */
+/** A Fit-only entry is a navigation aid, never a finished presentation.
+ * The RGB bins share its quality. Target generation is live state. */
+export interface StoredEditedView {
+  pixels: Uint8Array<ArrayBuffer>
+  bins?: Uint32Array<ArrayBuffer>
+  provisional?: true
+}
+
+export const EDITED_HISTOGRAM_BYTES = 3 * 512 * Uint32Array.BYTES_PER_ELEMENT
+
+export function editedHistogramCount(bins: Uint32Array) {
+  if (!(bins instanceof Uint32Array) || bins.byteLength !== EDITED_HISTOGRAM_BYTES)
+    throw new Error('Invalid edited preview histogram size.')
+  let samples = 0
+  for (let channel = 0; channel < 3; channel++) {
+    let total = 0
+    for (let i = 0; i < 512; i++) total += bins[channel * 512 + i]
+    if (total > 65536 || (channel && total !== samples))
+      throw new Error('Invalid edited preview histogram counts.')
+    samples = total
+  }
+  return samples
+}
+
+/** A display hint. The main process supplies the entire edit recipe. */
 export interface FitViewport {
   viewport: { width: number; height: number }
   dpr: number
   target: DisplayTarget
 }
 
-/** Not an EditedViewRef: a reduced spatial pass must never enter either exact cache. */
+/** A reduced spatial pass must never enter either exact cache. */
 export interface InteractiveFit extends FitViewport {
   photoId: string
   sourceSha256: string
   requestId: string
   revision: number
   pixels: Uint8Array<ArrayBuffer>
+  /** Content samples only. Not a native analysis or an input to clipping. */
+  histogram?: RgbHistogram
 }
 
 export function fitViewportBytes({ viewport, dpr }: Pick<FitViewport, 'viewport' | 'dpr'>) {

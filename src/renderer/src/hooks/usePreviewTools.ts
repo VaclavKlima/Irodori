@@ -12,6 +12,8 @@ export interface PreviewToolsState {
   highlights: boolean
   hover: 'shadows' | 'highlights' | null
   analysis?: ImageStatistics | HdrStatistics
+  previewHistogram?: import('../../../shared/rgb-histogram').RgbHistogram
+  previewTargetGeneration?: number
   analysisPending?: boolean
   analysisError?: string
   clippingError?: string
@@ -41,7 +43,8 @@ export function usePreviewTools(photoId: string | undefined) {
     [photoId],
   )
   const analyze = useCallback(
-    (analysis?: ImageStatistics | HdrStatistics) => update({ analysis }),
+    (analysis?: ImageStatistics | HdrStatistics) =>
+      update({ analysis, ...(analysis && { previewHistogram: undefined }) }),
     [update],
   )
   return useMemo(() => ({ ...value, update, analyze }), [value, update, analyze])

@@ -1107,7 +1107,11 @@ export function useMasks(
     sampleRangeAt: (point: MaskPoint, sampleIndex?: number, presentedGeometry?: MaskGeometry) =>
       safely(sampleRangeAt(point, sampleIndex, presentedGeometry)),
     acceptRange: () => safely(acceptRange()),
-    canNavigate: !activeRangeSession && enabled && edits.confirmed && !!state && !!photoId,
+    // Row selection is workspace navigation, not an edit. Blurring an
+    // adjustment starts a save and briefly invalidates confirmation; disabling
+    // the destination here would swallow its click or Enter. Mutations still
+    // require confirmation, and selection rechecks the owner after flushing.
+    canNavigate: !activeRangeSession && enabled && !!photoId && state?.photoId === photoId,
     active,
     creatingGradient,
     editingGradient,

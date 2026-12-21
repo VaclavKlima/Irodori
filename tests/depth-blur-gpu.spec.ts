@@ -1,6 +1,12 @@
 import { test, expect } from '@playwright/test'
 import { createHash, randomUUID } from 'node:crypto'
 import { composeDepth, renderDepthMap } from '../src/main/depth-blur/gpu'
+import { renderInteractiveFit } from '../src/main/gpu/interactive-fit'
+import { RawGpuRenderer } from '../src/main/gpu/raw-renderer'
+import { unavailableProfile } from '../src/main/processing/metadata'
+import { automaticLensSettings, type ProcessingOptions } from '../src/shared/lens'
+import { SDR_TARGET } from '../src/shared/hdr'
+import { neutralDetailSharpening, neutralNoiseReduction } from '../src/shared/spatial-detail'
 import {
   defaultDepthControls,
   DEPTH_MODEL,
@@ -146,6 +152,95 @@ test('linear-light blur preserves HDR peaks, protects focused foreground edges a
       reservation: { ...denied.reservation, vramBytes: denied.policy.vram.effectiveBytes },
     }),
   ).rejects.toThrow(/budget/)
+})
+
+test('Fit samples the composed, already oriented depth frame exactly once and refuses an unblurred loan', async () => {
+  const width = 256,
+    height = 192
+  const geometry = {
+    ...identityMaskGeometry(width, height),
+    sourceWidth: height,
+    sourceHeight: width,
+    flip: 5,
+  }
+  const depthBlur = base(width, height, [0])
+  depthBlur.edit.controls = { ...defaultDepthControls, far: 100, near: 100, background: 100 }
+  const data = new Float32Array(width * height * 4)
+  for (let i = 0; i < width * height; i++) data.set([i % width === 90 ? 4 : 0, 0.1, 0.2, 1], i * 4)
+  const before = data.slice()
+  const admission = cropAdmission()
+  const signal = new AbortController().signal
+  await composeDepth({ width, height, data, maskGeometry: geometry }, depthBlur, admission, signal)
+  const frozen = data.slice()
+  const options: ProcessingOptions = {
+    metadata: { version: 1, lensProfile: unavailableProfile },
+    settings: automaticLensSettings,
+    revision: 1,
+    workingOnly: true,
+    interactiveFit: {
+      viewport: { width: 48, height: 36 },
+      dpr: 1,
+      target: SDR_TARGET,
+      crop: { ...identityCrop, width: 0.75, height: 0.75, centerX: 0.4 },
+      noiseReduction: neutralNoiseReduction,
+      detailSharpening: neutralDetailSharpening,
+    },
+  }
+  const preparation = {
+    originalSha256: depthBlur.edit.base.sourceHash,
+    parentWorkingKey: 'b'.repeat(64),
+    policy: admission.policy,
+    rendererReservation: admission.reservation,
+  }
+  const owner = new RawGpuRenderer()
+  const { device, adapter } = await owner.mergeDevice()
+  const texture = device.createTexture({
+    size: [width, height],
+    format: 'rgba32float',
+    usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+  })
+  const frame = { device, adapter, width, height, flip: 0 as const, data }
+  const loan = {
+    device,
+    adapter,
+    width,
+    height,
+    flip: 0,
+    texture,
+    baseEstimatedRamBytes: 0,
+    baseEstimatedGpuBytes: data.byteLength,
+    adapterTextureArrayLayers: device.limits.maxTextureArrayLayers,
+    correctedFenceSinceRenderStartMs: 0,
+    correctedCheckedSinceRenderStartMs: 0,
+  }
+  const reference = async (pixels: Float32Array<ArrayBuffer>) => {
+    device.queue.writeTexture({ texture }, pixels, { bytesPerRow: width * 16 }, [width, height])
+    return renderInteractiveFit(loan, options, geometry, preparation, signal, {})
+  }
+  try {
+    const plain = await reference(before)
+    const saved = { ...options, depthBlur, depthAdmission: admission }
+    expect(
+      await renderInteractiveFit(loan, saved, geometry, preparation, signal, {}),
+    ).toBeUndefined()
+    const fit = await renderInteractiveFit(frame, saved, geometry, preparation, signal, {})
+    expect(fit?.bytes.byteLength).toBe(48 * 36 * 8)
+    expect(fit?.sha256).not.toBe(plain?.sha256)
+    expect(fit?.sha256).toBe((await reference(frozen))?.sha256)
+    expect(Buffer.from(data.buffer).equals(Buffer.from(frozen.buffer))).toBe(true)
+    const denied = {
+      ...preparation,
+      rendererReservation: {
+        ramBytes: 0,
+        vramBytes: admission.policy.vram.effectiveBytes - data.byteLength + 1,
+      },
+    }
+    expect(await renderInteractiveFit(frame, saved, geometry, denied, signal, {})).toBeUndefined()
+    expect(owner.failure).toBeUndefined()
+  } finally {
+    texture.destroy()
+    owner.close()
+  }
 })
 
 test('crop, rotation and lens correction register native brush samples to the canonical photograph', async () => {

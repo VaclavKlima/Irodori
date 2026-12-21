@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { Writable } from 'node:stream'
 import sharp from 'sharp'
@@ -54,6 +54,128 @@ const ids = ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)]
 const original = (id: string) =>
   ids.includes(id) ? resolve('tests/fixtures/sony-zv1.ARW') : undefined
 
+test('finished views bind optional histogram counts to the same checksum and disk budget', async () => {
+  const root = test.info().outputPath('views-with-bins')
+  const create = () =>
+    new FullPreviews(
+      root,
+      original,
+      {
+        renderFull: (_, directory) => writeFrame(directory),
+        close: async () => {},
+      },
+      32768,
+    )
+  let previews = create()
+  const ref = { photoId: ids[0], key: ids[1], width: 8, height: 8 }
+  const pixels = Buffer.alloc(512, 16)
+  const bins = new Uint32Array(3 * 512)
+  bins[3] = bins[514] = bins[1028] = 65536
+  await previews.open()
+  try {
+    await previews.saveEditedView(ref, pixels)
+    await expect(previews.saveEditedView(ref, pixels, bins.subarray(1))).rejects.toThrow(/size/)
+    const invalid = bins.slice()
+    invalid[3]--
+    await expect(previews.saveEditedView(ref, pixels, invalid)).rejects.toThrow(/counts/)
+    expect((await previews.getEditedView(ref))?.bins).toBeUndefined()
+    await previews.saveEditedView(ref, pixels, bins)
+    await previews.close()
+    previews = create()
+    await previews.open()
+    expect(await previews.getEditedView(ref)).toEqual({ pixels, bins })
+    const directory = join(root, 'edited-views')
+    const paths = await readdir(directory)
+    expect(paths).toHaveLength(1)
+    const file = join(directory, paths[0])
+    const body = await readFile(file)
+    expect(body.byteLength).toBe(pixels.byteLength + bins.byteLength)
+    body[pixels.byteLength] ^= 1
+    await writeFile(file, body)
+    expect(await previews.getEditedView(ref)).toBeNull()
+    expect(await readdir(directory)).toEqual([])
+  } finally {
+    await previews.close()
+  }
+})
+
+test('a navigation Fit survives restart, yields to a finished view and cannot impersonate one', async () => {
+  const root = test.info().outputPath('fit-views')
+  const create = () =>
+    new FullPreviews(
+      root,
+      original,
+      {
+        renderFull: (_, directory) => writeFrame(directory),
+        close: async () => {},
+      },
+      8192,
+    )
+  let previews = create()
+  const ref = { photoId: ids[0], key: ids[1], width: 8, height: 8 }
+  const draft = Buffer.alloc(512, 12)
+  const exact = Buffer.alloc(512, 24)
+  const directory = join(root, 'edited-views')
+  await previews.open()
+  try {
+    await previews.saveEditedView(ref, draft, undefined, true)
+    await previews.close()
+    previews = create()
+    await previews.open()
+    expect(await previews.getEditedView(ref)).toMatchObject({ pixels: draft, provisional: true })
+    expect(await previews.getEditedView({ ...ref, key: ids[2] })).toBeNull()
+    await previews.saveEditedView(ref, exact)
+    await previews.saveEditedView(ref, draft, undefined, true)
+    expect((await previews.getEditedView(ref))?.pixels).toEqual(exact)
+    expect((await previews.getEditedView(ref))?.provisional).toBeUndefined()
+    expect(await readdir(directory)).toHaveLength(1)
+    const alt = { ...ref, photoId: ids[2] }
+    await previews.saveEditedView(alt, draft, undefined, true)
+    await previews.close()
+    const path = (await readdir(directory)).find((f) => f.endsWith('.fit16'))!
+    await rename(join(directory, path), join(directory, path.replace('.fit16', '.rgba16')))
+    previews = create()
+    await previews.open()
+    expect(await previews.getEditedView(alt)).toBeNull()
+    expect((await previews.getEditedView(ref))?.pixels).toEqual(exact)
+  } finally {
+    await previews.close()
+  }
+})
+
+test('a second version evicts a spare view before another photo’s only frame', async () => {
+  const root = test.info().outputPath('view-pressure')
+  const previews = new FullPreviews(
+    root,
+    original,
+    {
+      renderFull: (_, directory) => writeFrame(directory),
+      close: async () => {},
+    },
+    4096,
+  )
+  const first = { photoId: ids[0], key: ids[0], width: 8, height: 8 }
+  const other = { ...first, photoId: ids[1] }
+  const revised = { ...other, key: ids[1] }
+  const pixels = Buffer.alloc(512, 12)
+  await previews.open()
+  try {
+    await previews.saveEditedView(first, pixels, undefined, true)
+    await previews.saveEditedView(other, pixels)
+    await previews.saveEditedView(revised, pixels, undefined, true)
+    expect(await previews.getEditedView(other)).toBeNull()
+    await previews.saveEditedView(revised, pixels)
+    expect(await previews.getEditedView(first)).toMatchObject({ provisional: true, pixels })
+    expect(await previews.getEditedView(revised)).toEqual({ pixels })
+    await previews.beginRemoval(ids[0])
+    previews.endRemoval(ids[0], true)
+    expect(await previews.getEditedView(first)).toBeNull()
+    expect(await readdir(join(root, 'edited-views'))).toHaveLength(1)
+  } finally {
+    await previews.close()
+  }
+})
+
 test('finished views share the preview budget, reject corrupt bytes and leave on photo removal', async () => {
   const root = test.info().outputPath('views')
   const ref = (index: number) => ({ photoId: ids[0], key: ids[index], width: 8, height: 8 })
@@ -75,14 +197,14 @@ test('finished views share the preview budget, reject corrupt bytes and leave on
     await expect(previews.saveEditedView(ref(0), bytes.subarray(1))).rejects.toThrow()
     await previews.saveEditedView(ref(0), bytes)
     await previews.saveEditedView(ref(1), bytes)
-    expect(await previews.getEditedView(ref(0))).toEqual(bytes)
+    expect((await previews.getEditedView(ref(0)))?.pixels).toEqual(bytes)
     await previews.saveEditedView(ref(2), bytes)
     expect(await previews.getEditedView(ref(1))).toBeNull()
     expect(await previews.getEditedView({ ...ref(0), photoId: ids[1] })).toBeNull()
     await previews.close()
     previews = create()
     await previews.open()
-    expect(await previews.getEditedView(ref(2))).toEqual(bytes)
+    expect((await previews.getEditedView(ref(2)))?.pixels).toEqual(bytes)
     const directory = join(root, 'edited-views')
     const filename = (await readdir(directory)).find((name) =>
       name.startsWith(`${ids[0]}-${ids[0]}-`),

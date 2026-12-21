@@ -102,12 +102,17 @@ export function workingSourceIdentity(
     .digest('hex')
 }
 
-/** Validate cache/preparation metadata and bytes without loading decoder or encoder libraries. */
+/** Validate metadata, strips and the whole digest. A consumer that already
+ * budgets a full buffer can take those same verified bytes, avoiding a second
+ * read/hash and a window for the file to change between reads. */
 export async function validateWorkingAsset(
   asset: WorkingAsset,
   signal: AbortSignal,
+  destination?: Uint8Array,
 ): Promise<void> {
   signal.throwIfAborted()
+  if (destination && destination.byteLength !== asset.byteLength)
+    throw new Error('Invalid working asset destination.')
   const hdr = asset.hdr
   if (!hdr) {
     if (
@@ -153,8 +158,15 @@ export async function validateWorkingAsset(
     let stripDigest = createHash('sha256'),
       stripIndex = 0,
       stripBytes = 0
-    for await (const chunk of file.createReadStream({ autoClose: false, signal })) {
+    let position = 0
+    for await (const chunk of file.createReadStream({
+      autoClose: false,
+      signal,
+      ...(destination && { highWaterMark: 1024 ** 2 }),
+    })) {
       digest.update(chunk)
+      destination?.set(chunk, position)
+      position += chunk.byteLength
       let offset = 0
       while (hdr && offset < chunk.length) {
         const strip = hdr.strips[stripIndex]
@@ -174,6 +186,7 @@ export async function validateWorkingAsset(
     }
     signal.throwIfAborted()
     if (
+      position !== asset.byteLength ||
       digest.digest('hex') !== asset.sha256 ||
       (hdr && stripIndex !== hdr.strips.length) ||
       stripBytes !== 0

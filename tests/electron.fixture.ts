@@ -17,7 +17,7 @@ interface DesktopWindow {
   page: Page
 }
 
-interface DesktopSession extends DesktopWindow {
+export interface DesktopSession extends DesktopWindow {
   restart: (clearPreviewCache?: boolean) => Promise<DesktopWindow>
   crashAndRestart: () => Promise<DesktopWindow>
   expectQuit: (action: () => Promise<void>) => Promise<void>

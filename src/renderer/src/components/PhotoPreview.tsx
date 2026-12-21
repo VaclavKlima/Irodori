@@ -152,7 +152,13 @@ interface Props {
   inspection?: InspectionRegionController
   diagnostics?: Pick<EditorDiagnosticsController, 'scope' | 'result' | 'overlay'>
   objectSelection?: ObjectSelectionController
-  maskEdgeCoverage?: { ready: boolean; pending: boolean; error: string; retry: () => void }
+  maskEdgeCoverage?: {
+    ready: boolean
+    pending: boolean
+    error: string
+    retry: () => void
+    onSourceRequested: () => void
+  }
 }
 
 function maskCursorStyle(
@@ -580,19 +586,41 @@ function CurrentPhotoPreview({
     fitViewportBytes({ viewport: model.viewport, dpr }) > 0
       ? { viewport: model.viewport, dpr, target: displayTarget }
       : undefined
+  const ordinaryRaster =
+    !!photo &&
+    confirmedEdits?.photoId === photo.id &&
+    confirmedEdits.settings.processing === 'display-referred-v1'
+  // On restore the provisional startup display generation can change just
+  // after the one-shot Fit request. Let the first probe settle, but never
+  // block source work on a permission prompt or a stalled display driver.
+  const [probeExpired, setProbeExpired] = useState(false)
+  const waitingForDisplay =
+    initialView?.fit &&
+    previewPolicy.presentationCache &&
+    !ordinaryRaster &&
+    !displayTarget.capabilities?.adapter &&
+    !displayTarget.capabilities?.failure &&
+    !probeExpired
+  useEffect(() => {
+    if (!waitingForDisplay) return
+    const timer = setTimeout(() => setProbeExpired(true), 250)
+    return () => clearTimeout(timer)
+  }, [waitingForDisplay])
   const full = useFullPreview(
     photo?.id,
-    !suspended,
+    !suspended && !waitingForDisplay,
     holdAuthoredHdrSource ? 'hdr' : displayTarget.mode,
     firstSurfaceRequest,
-    !!photo &&
-      confirmedEdits?.photoId === photo.id &&
-      confirmedEdits.settings.processing === 'display-referred-v1',
+    ordinaryRaster,
     cropping ? crop?.context?.revision : undefined,
     photo?.sourceSha256,
     depthPhoto,
     fitViewport,
   )
+  const onSourceRequested = maskEdgeCoverage?.onSourceRequested
+  useEffect(() => {
+    if (full.requestId) onSourceRequested?.()
+  }, [full.requestId, onSourceRequested])
   const { parameters: adjustments, ready: textureParametersReady } = useMemo(
     () =>
       full.preview?.sourceSpace !== 'uncropped' &&
@@ -666,7 +694,7 @@ function CurrentPhotoPreview({
   const [displayedUrl, setDisplayedUrl] = useState('')
   const [rasterFrame, setRasterFrame] = useState<{ key: string; url?: string } | null>(null)
   const [loadedPlaceholder, setLoadedPlaceholder] = useState('')
-  const [hdrReady, setHdrReady] = useState(false)
+  const [readyHdrOwner, setPresentedOwner] = useState<string>()
   const [presentedRevision, setPresentedRevision] = useState<number>()
   const [analysisPresentationSerial, setAnalysisPresentationSerial] = useState(0)
   const [rasterHistogramError, setRasterHistogramError] = useState<string | undefined>()
@@ -678,7 +706,7 @@ function CurrentPhotoPreview({
   const hdrLoaded = useCallback(() => {
     const presentedOwner = presenter.current
     if (presentedOwner) publishMaskPresentation(presentedOwner)
-    setHdrReady(true)
+    setPresentedOwner(image.current?.dataset.hdrPresentationOwner)
     const revision = image.current?.dataset.presentedSettingsRevision
     setPresentedRevision(revision === undefined ? undefined : Number(revision))
     const target = currentTarget.current,
@@ -708,15 +736,10 @@ function CurrentPhotoPreview({
       setAnalysisPresentationSerial((value) => value + 1)
     }
   }, [hdrJpeg, publishMaskPresentation])
-  const [cachedDisplayReady, setCachedDisplayReady] = useState(false)
+  const [cachedOwner, setCachedOwner] = useState<string>()
   const [firstSurfaceReady, setFirstSurfaceReady] = useState(false)
   const [firstSurfacePainted, setFirstSurfacePainted] = useState(false)
   const firstSurfaceId = useRef('')
-  useEffect(() => {
-    if (!hdrReady) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setRetained(null)
-  }, [hdrReady])
   const selectedAt = useRef(0)
   const firstPresentedMs = useRef<number | undefined>(undefined)
   const firstUsefulMs = useRef<number | undefined>(undefined)
@@ -795,7 +818,7 @@ function CurrentPhotoPreview({
         const owner = presenter.current
         if (owner) publishMaskPresentation(owner)
       }
-      setCachedDisplayReady(presented)
+      setCachedOwner(presented ? image.current?.dataset.hdrPresentationOwner : undefined)
     },
     [publishMaskPresentation],
   )
@@ -866,6 +889,15 @@ function CurrentPhotoPreview({
   const presenterRoute = hdrSurface ? 'hdr' : editingSurface ? 'raster-edit' : 'raster-preview'
   const hdrPresentationOwner = JSON.stringify([hdrOwnerKey, generation, hdrAttempt])
   const canvasKey = `${hdrPresentationOwner}-${presenterRoute}`
+  // A replaced canvas must never inherit its predecessor's ready flag, even
+  // for the render before passive teardown. Keep the matching Fit visible.
+  const hdrReady = hdrSurface && readyHdrOwner === hdrPresentationOwner
+  const cachedDisplayReady = hdrSurface && cachedOwner === hdrPresentationOwner
+  useEffect(() => {
+    if (!hdrReady) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setRetained(null)
+  }, [hdrReady])
   const rasterReady =
     rasterFrame?.key === canvasKey &&
     (presenterRoute !== 'raster-preview' || rasterFrame.url === full.preview?.url)
@@ -939,7 +971,7 @@ function CurrentPhotoPreview({
     )
       ? requestedView
       : undefined
-  const early = useEditedView(
+  const editedFrame = useEditedView(
     editedCanvas,
     earlyRequest ?? pendingView,
     displayTarget,
@@ -947,8 +979,26 @@ function CurrentPhotoPreview({
     !!earlyRequest,
     full.requestId,
     photo?.sourceSha256 ?? photo?.id,
+    full.fitLookup,
   )
+  const early = editedFrame?.source
   const earlyVisible = early !== undefined
+  // The graph follows the fenced pixels, not an offer in transit. Keep it
+  // during native upload/readback until analyze() publishes the new graph.
+  // A change of recipe, revision or view retires it immediately.
+  const previewGraph = useRef(false)
+  useLayoutEffect(() => {
+    return () => {
+      if (previewGraph.current) update({ previewHistogram: undefined })
+      previewGraph.current = false
+    }
+  }, [requestedView?.key, confirmedEdits?.revision, update])
+  const earlyHistogram = editedFrame?.histogram
+  useLayoutEffect(() => {
+    if (!earlyHistogram) return
+    previewGraph.current = true
+    update({ previewHistogram: earlyHistogram })
+  }, [earlyHistogram, update])
   useEffect(() => {
     if (!earlyVisible) return
     const handle = requestAnimationFrame(() => {
@@ -1119,7 +1169,21 @@ function CurrentPhotoPreview({
       }),
     [histogramError, maskError, rasterClippingError, working?.hdr, update],
   )
-  useEffect(() => update({ hdr: !!working?.hdr }), [working?.hdr, update])
+  const previewShown = earlyVisible || firstSurfaceReady || cachedDisplayReady
+  const hdrTools = !!working?.hdr || previewShown
+  // The native presentation report follows the canvas handoff by two paints.
+  // Don't briefly relabel a visible, already fenced view as "Loading".
+  const previewTargetGeneration =
+    !suspended &&
+    !gpuError &&
+    !full.error &&
+    (previewShown || (hdrReady && tools.previewTargetGeneration === displayTarget.generation))
+      ? displayTarget.generation
+      : undefined
+  useLayoutEffect(
+    () => update({ hdr: hdrTools, previewTargetGeneration }),
+    [hdrTools, previewTargetGeneration, update],
+  )
   useEffect(() => {
     const preview = full.preview
     if ((!preview && !firstSurface) || suspended) return
@@ -1478,7 +1542,7 @@ function CurrentPhotoPreview({
               }
             : {}),
         }),
-        !!depth?.draft?.draftId,
+        !current.current.viewport.width || !!depth?.draft?.draftId,
       )
       if (current.current.loaded && recoveryView.current) {
         recoveryView.current = null
@@ -1508,8 +1572,8 @@ function CurrentPhotoPreview({
       if (previewPolicy.presentationCache && suspended) {
         // Suspension ends this presentation cycle before a later fresh edit confirmation.
         // eslint-disable-next-line react-hooks/set-state-in-effect
-        setHdrReady(false)
-        setCachedDisplayReady(false)
+        setPresentedOwner(undefined)
+        setCachedOwner(undefined)
         setRetained(null)
       }
       return
@@ -1538,8 +1602,8 @@ function CurrentPhotoPreview({
         capabilityGeneration: currentTarget.current.generation,
         reason: reason.slice(0, 512) || 'The GPU preview is unavailable.',
       })
-      setHdrReady(false)
-      setCachedDisplayReady(false)
+      setPresentedOwner(undefined)
+      setCachedOwner(undefined)
       setFirstSurfaceReady(false)
       setFirstSurfacePainted(false)
       firstSurfaceId.current = ''
@@ -1556,8 +1620,8 @@ function CurrentPhotoPreview({
     if (presenterRoute === 'hdr') {
       // A failed owner waits for an explicit retry, a new source or a fresh capability generation.
       if (!gpuError) {
-        setHdrReady(false)
-        setCachedDisplayReady(false)
+        setPresentedOwner(undefined)
+        setCachedOwner(undefined)
         setFirstSurfaceReady(false)
         setFirstSurfacePainted(false)
         void hdrRetirement.current
@@ -2314,9 +2378,9 @@ function CurrentPhotoPreview({
           data-pan-y={view.y}
           data-loading={Boolean(photo && !showingFrame && !full.error && !gpuError)}
           data-resolution={
-            early === 'interactive-fit'
+            early === 'interactive-fit' || early === 'fit-cache'
               ? 'interactive-fit'
-              : cachedDisplayReady && !hdrReady
+              : earlyVisible || (cachedDisplayReady && !hdrReady)
                 ? 'cached-exact'
                 : firstSurfaceReady && !hdrReady
                   ? 'first-surface'
@@ -2931,11 +2995,7 @@ function CurrentPhotoPreview({
                   : 'Loading the full-resolution image.')
               }
             >
-              {maskEdgeCoverage?.pending ? (
-                <span role="status" data-testid="mask-edge-pending">
-                  Updating mask…
-                </span>
-              ) : maskEdgeCoverage?.error ? (
+              {maskEdgeCoverage?.error ? (
                 <span>Mask edges unavailable</span>
               ) : gpuError ? (
                 <span>Preview unavailable</span>
@@ -2965,8 +3025,15 @@ function CurrentPhotoPreview({
                   <span>Preparing comparison…</span>
                   <button onClick={() => update({ mode: 'after' })}>Show After</button>
                 </>
-              ) : early === 'interactive-fit' || (firstSurfaceReady && !hdrReady) ? (
+              ) : (earlyVisible && early !== 'interactive-fit') ||
+                (cachedDisplayReady && !hdrReady) ? (
+                <span>Cached · Loading detail…</span>
+              ) : earlyVisible || (!hdrReady && firstSurfaceReady) ? (
                 <span>Loading full detail…</span>
+              ) : maskEdgeCoverage?.pending && ready ? (
+                <span role="status" data-testid="mask-edge-pending">
+                  Updating mask…
+                </span>
               ) : sourceReady ? (
                 live.error ? (
                   <>
@@ -2975,8 +3042,10 @@ function CurrentPhotoPreview({
                       Retry live preview
                     </button>
                   </>
-                ) : working && showingFrame ? (
+                ) : working && ready && showingFrame ? (
                   'Full resolution'
+                ) : full.preview?.linear?.hdr ? (
+                  <span>Loading full resolution…</span>
                 ) : (
                   'Preparing live preview…'
                 )
