@@ -102,6 +102,7 @@ test(
         irodori,
         panel.getByRole('slider', { name, exact: true }),
         name.startsWith('Far'),
+        raw.id,
       )
       info.annotations.push({ type: 'depth-control', description: JSON.stringify(result) })
     }

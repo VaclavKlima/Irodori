@@ -13,9 +13,47 @@ import { neutralAdjustments, type AdjustmentParameters } from '../src/shared/adj
 import { SDR_TARGET } from '../src/shared/hdr'
 import { identityMaskGeometry } from '../src/shared/mask-geometry'
 import { generatedMask } from './helpers/generated-mask'
+import { feedbackMetrics, feedbackTimeline } from './photo-feedback.helpers'
 import { neutralMaskLight, neutralMaskColor, type ResolvedMask } from '../src/shared/masks'
 
 const image = { width: 8, height: 6 }
+
+test('trusted photo timeline measures silence, new paints and the post-release final value separately', () => {
+  const t = feedbackTimeline()
+  t.press(10)
+  t.input(12, 1)
+  t.input(25, -1)
+  t.release(40)
+  expect(feedbackMetrics(t.finish())).toMatchObject({
+    responses: 0,
+    updatesPerSecond: 0,
+    latencyMs: null,
+    longestSilenceMs: 30,
+  })
+  t.paint(t.submitted(-1), 2, 50)
+  t.paint(t.submitted(-1), 3, 200, true)
+  expect(feedbackMetrics(t.finish())).toMatchObject({
+    responses: 0,
+    lastInputToPreviewMs: 25,
+    lastInputToNormalMs: 175,
+  })
+  const live = feedbackTimeline()
+  live.press(5)
+  live.input(10, 25)
+  live.paint(live.submitted(24), 1, 15)
+  live.paint(live.submitted(25), 2, 20)
+  live.paint(live.submitted(25), 2, 21)
+  live.paint(live.submitted(25), 3, 22)
+  live.input(25, 26)
+  live.paint(live.submitted(26), 4, 30)
+  live.release(45)
+  expect(feedbackMetrics(live.finish())).toMatchObject({
+    responses: 2,
+    updatesPerSecond: 50,
+    longestSilenceMs: 15,
+    lastInputToPreviewMs: 5,
+  })
+})
 
 function navigation() {
   const queue = new HdrEditQueue<{ parameters: AdjustmentParameters }>()

@@ -11,6 +11,7 @@ import {
   navigationReady,
 } from './masked-navigation-native.helpers'
 import { focusPreviewWindow } from './preview-pan.helpers'
+import { writeReading } from './masked-controls.helpers'
 
 // Even pixels out, odd pixels back: each delivered EV identifies just one input,
 // even on reversal. Mirror the path after Undo. Never pace on preview completion.
@@ -58,6 +59,10 @@ async function observeDrag(
       let staleTextureDraws = 0
       let gesture = ''
       let observedSerial = 0
+      let firstFinal = 0
+      let lastPainted = -1
+      let releaseDraft: string | undefined
+      let releaseSerial: string | undefined
       let ticking = 0
       const sampleTexture = () => {
         const c = canvas()
@@ -96,6 +101,8 @@ async function observeDrag(
       const release = (event: PointerEvent) => {
         if (!down || !event.isTrusted || event.target !== range) return
         up = performance.now()
+        releaseDraft = initial.dataset.textureDraft
+        releaseSerial = initial.dataset.presentationSerial
         probe = control.stopCounts()
       }
       const lostFocus = () => fail('Foreground focus changed during the Exposure measurement')
@@ -114,30 +121,30 @@ async function observeDrag(
       // Observe actual draws, not React drafts, requests or geometry notifications.
       // HDR publishes its completed serial after the final queue fence. WebGL
       // publishes on submission, so insert a nonblocking fence for that draw.
-      const presented = async () => {
-        const c = canvas()
+      const presented = async (c: HTMLCanvasElement) => {
         const d = c.dataset
         const draft = d.textureDraft && JSON.parse(d.textureDraft)
         const serial = d.textureDraft || d.presentationSerial
+        const baseSerial = d.presentationSerial
         const active = !up
         const ev = draft ? draft.exposure : Number(d.exposure)
         const sample = active ? inputs.find((i) => i.ev === ev) : inputs.at(-1)
         if (!sample || sample.ev !== ev || !serial || d.backend !== backend) return
         if (draft) {
-          if (!active) return
           gesture ||= draft.gesture
+          if (draft.serial === observedSerial) return
           if (
             !gesture ||
             draft.gesture !== gesture ||
             draft.photoId !== photoId ||
             draft.revision !== revision - 1 ||
             draft.stack !== maskedTextureKey ||
-            draft.epoch !== Number(d.editingEpoch) ||
+            (active && draft.epoch !== Number(d.editingEpoch)) ||
             draft.dpr !== devicePixelRatio ||
             draft.width !== c.width ||
             draft.height !== c.height ||
             !Number.isSafeInteger(draft.serial) ||
-            draft.serial <= observedSerial ||
+            draft.serial < observedSerial ||
             draft.target !== target ||
             !draft.recipe ||
             JSON.parse(draft.recipe).exposureEv !== ev
@@ -153,7 +160,14 @@ async function observeDrag(
         }
         const matches = () =>
           c.isConnected &&
-          (d.textureDraft || d.presentationSerial) === serial &&
+          ((d.textureDraft || d.presentationSerial) === serial ||
+            (draft &&
+              !d.textureDraft &&
+              up &&
+              c === initial &&
+              releaseDraft === serial &&
+              d.presentationSerial === baseSerial &&
+              releaseSerial === baseSerial)) &&
           (draft || d.editing === 'ready') &&
           d.comparison === 'after' &&
           viewport.dataset.mode === 'fit' &&
@@ -179,27 +193,34 @@ async function observeDrag(
               d.quality === 'normal' &&
               d.presentedPolicy === 'reference'
             : d.frameGeometryRevision === String(revision))
-        if (!active && !confirmed()) return
+        if (!active && !draft && !confirmed() && hdr && d.presentationIntent !== 'interactive')
+          return
         if (!hdr) await control.fence(c)
         if (active && !up) sample.fenced ??= performance.now()
         // A superseded serial is not evidence that the photographer saw that EV.
         // This is a following-frame observation, not physical display scanout.
         requestAnimationFrame(() => {
           if (!matches()) return
-          if (active) {
-            if (!up) {
-              sample.observed ??= performance.now()
-              if (draft) observedSerial = draft.serial
-            }
-          } else if (!normal && confirmed()) {
+          const index = inputs.indexOf(sample)
+          if (index < lastPainted) {
+            staleTextureDraws++
+            return
+          }
+          lastPainted = index
+          if (draft) observedSerial = draft.serial
+          if (!up) sample.observed ??= performance.now()
+          else if (sample === inputs.at(-1)) firstFinal ||= performance.now()
+          if (!active && !draft && !normal && confirmed()) {
             normal = performance.now()
             if (history) finish()
           }
         })
       }
       const observer = new MutationObserver((changes) => {
-        if (normal || !changes.some((change) => change.target === canvas())) return
-        void presented().catch(fail)
+        if (normal) return
+        for (const target of new Set(changes.map((change) => change.target)))
+          if (target instanceof HTMLCanvasElement && (target === initial || target === canvas()))
+            void presented(target).catch(fail)
       })
       // Preparing Texture can replace the canvas on release.
       observer.observe(viewport, {
@@ -225,6 +246,7 @@ async function observeDrag(
             up,
             history,
             normal,
+            firstFinal: inputs.at(-1)?.observed ?? firstFinal,
             probe,
             hiddenFrames,
             staleTextureDraws,
@@ -290,6 +312,7 @@ async function drag(
         await page.mouse.up()
       }
       const result = await trace.evaluate((o) => o.read())
+      await writeReading(result)
       const { inputs, down, up } = result
       expect(up).toBeGreaterThan(down)
       expect(inputs.some((i) => i.ev * direction > 0)).toBe(true)
@@ -496,6 +519,8 @@ export async function measureMaskedExposure(
       coalescedOrPendingAtUp: inputs.filter((i) => !i.published).length,
       fenced: inputs.filter((i) => i.fenced).length,
       observed: updates.length,
+      updatesPerSecond: ms((1000 * updates.length) / (up - down)),
+      lastInputToPreviewMs: result.firstFinal ? ms(result.firstFinal - last.at) : null,
       durationMs: ms(up - down),
       longestSilenceMs: ms(Math.max(...gaps([down, ...updates, up]))),
       latencyMs: stats(inputs.flatMap((i) => (i.observed ? [i.observed - i.at] : []))),

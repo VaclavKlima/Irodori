@@ -2,6 +2,7 @@ import { registeredFixtureSource } from './folder-storage.helpers'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import sharp from 'sharp'
 import { test, expect, type DesktopSession } from './electron.fixture'
 import { foregroundTest } from './foreground'
 import { focusPreviewWindow } from './preview-pan.helpers'
@@ -339,76 +340,83 @@ test(
   },
 )
 
-test(
-  'local controls at warm Fit on a generated base with 1, 4, 8 and 16 roots',
-  foregroundTest('Measures trusted local slider input through completed visible WebGL draws.'),
-  async ({ irodori }, info) => {
-    test.setTimeout(240000)
-    const { page } = irodori
-    const { photo, model, history } = await prepareFixture(irodori, 'bird-texture-0', fitSize)
-    const id = (model as { id: string }).id
-    const other = history.settings.maskStack.filter((m) => m.id !== id)
-    await navigateInspector(page, 'Masks')
-    await activateButton(page.locator(`[data-mask-id="${id}"] [data-mask-select]`))
-    await maskDetailTab(page, 'Adjustments')
-    const overlay = page.getByRole('checkbox', { name: 'Show overlay' })
-    if (await overlay.isChecked()) await overlay.uncheck()
-    for (const count of [1, 4, 8, 16]) {
-      const state = await page.evaluate(
-        async ({ photoId, id, remove, count }) => {
-          const { revision, settings } = await window.irodori.getEdits(photoId)
-          const add = Math.max(0, count - settings.maskStack.length)
-          return window.irodori.mutateMasks(photoId, revision, {
-            operations: [
-              ...remove.map((id) => ({ kind: 'delete' as const, id })),
-              {
-                kind: 'update',
-                id,
-                light: { exposureEv: 0 },
-                color: { saturation: 0 },
-                texture: 0,
-              },
-              ...Array.from({ length: add }, (_, i) => {
-                const next = crypto.randomUUID()
-                return [
-                  {
-                    kind: 'create' as const,
-                    id: next,
-                    name: `Gradient ${count}-${i}`,
-                    gradient: {
-                      kind: 'linear' as const,
-                      start: { x: 0.1, y: 0.1 + i * 0.04 },
-                      end: { x: 0.8, y: 0.9 },
-                    },
-                  },
-                  { kind: 'update' as const, id: next, light: { contrast: 2 } },
-                ]
-              }).flat(),
-            ],
-          })
-        },
-        { photoId: photo.id, id, remove: count === 1 ? other.map((m) => m.id) : [], count },
-      )
-      await navigationReady(page, photo.id, state.revision)
-      expect(state.settings.maskStack).toHaveLength(count)
+for (const variant of ['active', 'neutral', 'ordered'] as const)
+  test(
+    `local controls at warm Fit on a generated base with 1, 4, 8 and 16 roots: ${variant}`,
+    foregroundTest('Measures trusted local slider input through completed visible WebGL draws.'),
+    async ({ irodori }, info) => {
+      test.setTimeout(300000)
+      const { page } = irodori
+      const { photo, model, history } = await prepareFixture(irodori, 'bird-texture-0', fitSize)
+      const id = (model as { id: string }).id
+      const other = history.settings.maskStack.filter((m) => m.id !== id)
+      await navigateInspector(page, 'Masks')
       await activateButton(page.locator(`[data-mask-id="${id}"] [data-mask-select]`))
       await maskDetailTab(page, 'Adjustments')
-      for (const name of ['Exposure', 'Saturation'] as const) {
-        if (name === 'Saturation') {
-          const color = page
-            .getByTestId('masks-panel')
-            .getByRole('button', { name: 'Color', exact: true })
-          if ((await color.getAttribute('aria-expanded')) === 'false') await activateButton(color)
+      const overlay = page.getByRole('checkbox', { name: 'Show overlay' })
+      if (await overlay.isChecked()) await overlay.uncheck()
+      for (const count of [1, 4, 8, 16]) {
+        const state = await page.evaluate(
+          async ({ photoId, id, remove, count, variant }) => {
+            const { revision, settings } = await window.irodori.getEdits(photoId)
+            const add = Math.max(0, count - settings.maskStack.length)
+            return window.irodori.mutateMasks(photoId, revision, {
+              operations: [
+                ...remove.map((id) => ({ kind: 'delete' as const, id })),
+                {
+                  kind: 'update',
+                  id,
+                  light: { exposureEv: 0, contrast: variant === 'neutral' ? 0 : 10 },
+                  color: { saturation: 0 },
+                  texture: variant === 'ordered' ? 25 : 0,
+                },
+                ...Array.from({ length: add }, (_, i) => {
+                  const next = crypto.randomUUID()
+                  return [
+                    {
+                      kind: 'create' as const,
+                      id: next,
+                      name: `Gradient ${count}-${i}`,
+                      gradient: {
+                        kind: 'linear' as const,
+                        start: { x: 0.1, y: 0.1 + i * 0.04 },
+                        end: { x: 0.8, y: 0.9 },
+                      },
+                    },
+                    { kind: 'update' as const, id: next, light: { contrast: 2 } },
+                  ]
+                }).flat(),
+              ],
+            })
+          },
+          {
+            photoId: photo.id,
+            id,
+            remove: count === 1 ? other.map((m) => m.id) : [],
+            count,
+            variant,
+          },
+        )
+        await navigationReady(page, photo.id, state.revision)
+        expect(state.settings.maskStack).toHaveLength(count)
+        await activateButton(page.locator(`[data-mask-id="${id}"] [data-mask-select]`))
+        await maskDetailTab(page, 'Adjustments')
+        for (const name of ['Exposure', 'Saturation'] as const) {
+          if (name === 'Saturation') {
+            const color = page
+              .getByTestId('masks-panel')
+              .getByRole('button', { name: 'Color', exact: true })
+            if ((await color.getAttribute('aria-expanded')) === 'false') await activateButton(color)
+          }
+          const result = await measureLocalControl(irodori, photo.id, id, name, true)
+          info.annotations.push({
+            type: 'local-control',
+            description: JSON.stringify({ count, variant, ...result }),
+          })
         }
-        const result = await measureLocalControl(irodori, photo.id, id, name)
-        info.annotations.push({
-          type: 'local-control',
-          description: JSON.stringify({ count, ...result }),
-        })
       }
-    }
-  },
-)
+    },
+  )
 
 test(
   'local Texture amount at warm Fit with ordered masks',
@@ -421,11 +429,108 @@ test(
     await navigateInspector(page, 'Masks')
     await activateButton(page.locator(`[data-mask-id="${id}"] [data-mask-select]`))
     await maskDetailTab(page, 'Adjustments')
-    const result = await measureLocalControl(irodori, photo.id, id, 'Texture')
+    const result = await measureLocalControl(irodori, photo.id, id, 'Texture', true)
     info.annotations.push({
       type: 'local-control',
       description: JSON.stringify({ count: 4, ...result }),
     })
+  },
+)
+
+test(
+  'ordered local controls before and after the Texture root',
+  foregroundTest('Compare trusted controls through the ordered raster handoff.'),
+  async ({ irodori }, info) => {
+    test.setTimeout(180000)
+    const { page } = irodori
+    const { photo, model, history } = await prepareFixture(irodori, 'bird-texture-25', fitSize)
+    const id = (model as { id: string }).id
+    const rest = history.settings.maskStack.map((m) => m.id).filter((k) => k !== id)
+    const next = await page.evaluate(
+      ({ photoId, ids, revision }) =>
+        window.irodori.mutateMasks(photoId, revision, { operations: [{ kind: 'reorder', ids }] }),
+      { photoId: photo.id, ids: [rest[0], id, rest[1], rest[2]], revision: history.revision },
+    )
+    await navigationReady(page, photo.id, next.revision)
+    await navigateInspector(page, 'Masks')
+    for (const [role, key] of [
+      ['earlier', rest[1]],
+      ['later', rest[0]],
+    ] as const) {
+      await activateButton(page.locator(`[data-mask-id="${key}"] [data-mask-select]`))
+      await maskDetailTab(page, 'Adjustments')
+      const overlay = page.getByRole('checkbox', { name: 'Show overlay' })
+      if (await overlay.isChecked()) await overlay.uncheck()
+      const color = page
+        .getByTestId('masks-panel')
+        .getByRole('button', { name: 'Color', exact: true })
+      if ((await color.getAttribute('aria-expanded')) === 'false') await activateButton(color)
+      for (const name of ['Exposure', 'Saturation'] as const) {
+        const result = await measureLocalControl(irodori, photo.id, key, name, true)
+        info.annotations.push({
+          type: 'mixed-control',
+          description: JSON.stringify({ role, ...result }),
+        })
+      }
+    }
+  },
+)
+
+test(
+  '24 MP raster Fit: one, two and three Texture-only roots',
+  foregroundTest('Measure warmed 6000 × 4000 raster Photo feedback under automatic admission.'),
+  async ({ irodori }, info) => {
+    test.setTimeout(360000)
+    const { app, page } = irodori
+    const source = info.outputPath('scaled-bird.jpg')
+    await sharp(bird).resize(6000, 4000, { fit: 'cover' }).jpeg({ quality: 95 }).toFile(source)
+    const windowHandle = await app.browserWindow(page)
+    await windowHandle.evaluate((win) => {
+      win.unmaximize()
+      win.setContentSize(1440, 900)
+    })
+    const toggle = page.getByTestId('console-toggle')
+    if ((await toggle.getAttribute('aria-expanded')) === 'true') await activateButton(toggle)
+    await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
+    await importPhotos(app, page, [source], false, 'renderer', 60000)
+    const [photo] = (await page.evaluate(() => window.irodori.listPhotos())).photos
+    const hash = sha(await readFile(source))
+    expect(photo.sourceSha256).toBe(hash)
+    for (const count of [1, 2, 3]) {
+      const id = randomUUID()
+      const next = await page.evaluate(
+        async ({ photoId, id, count }) => {
+          const { revision } = await window.irodori.getEdits(photoId)
+          return window.irodori.mutateMasks(photoId, revision, {
+            operations: [
+              {
+                kind: 'create',
+                id,
+                name: `Texture ${count}`,
+                gradient: {
+                  kind: 'linear',
+                  start: { x: 0.15, y: 0.12 * count },
+                  end: { x: 0.8, y: 0.9 },
+                },
+              },
+              { kind: 'update', id, texture: count === 2 ? -25 : 25 },
+            ],
+          })
+        },
+        { photoId: photo.id, id, count },
+      )
+      await navigationReady(page, photo.id, next.revision)
+      await navigateInspector(page, 'Masks')
+      await activateButton(page.locator(`[data-mask-id="${id}"] [data-mask-select]`))
+      await maskDetailTab(page, 'Adjustments')
+      const overlay = page.getByRole('checkbox', { name: 'Show overlay' })
+      if (await overlay.isChecked()) await overlay.uncheck()
+      const result = await measureLocalControl(irodori, photo.id, id, 'Texture', true)
+      info.annotations.push({
+        type: '24mp',
+        description: JSON.stringify({ hash, count, ...result }),
+      })
+    }
   },
 )
 

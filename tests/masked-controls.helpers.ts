@@ -1,13 +1,20 @@
-import { expect, type Locator } from '@playwright/test'
+import { expect, test, type Locator } from '@playwright/test'
 import { setTimeout as wait } from 'node:timers/promises'
 import type { DesktopSession } from './electron.fixture'
 import {
-  distribution,
+  displayedPixels,
   navigationObserver,
   navigationReady,
 } from './masked-navigation-native.helpers'
+import { feedbackMetrics, feedbackTimeline, workingSet } from './photo-feedback.helpers'
 import { focusPreviewWindow } from './preview-pan.helpers'
 import { MASK_DESCRIPTOR_VEC4S, MASK_GPU_TEXTURE_WIDTH } from '../src/shared/masks-gpu'
+
+export function writeReading(value: unknown) {
+  return test
+    .info()
+    .attach('photo-feedback', { body: JSON.stringify(value), contentType: 'application/json' })
+}
 
 /** Match the selected root's actual GL parameters, not the slider label. The
  * first vec4 of each descriptor is geometry. Track full and partial uploads. */
@@ -16,6 +23,7 @@ export async function measureLocalControl(
   photoId: string,
   id: string,
   name: 'Exposure' | 'Saturation' | 'Texture',
+  reverse = false,
 ) {
   const { page, app } = session
   const read = () => page.evaluate((id) => window.irodori.getEditHistory(id), photoId)
@@ -31,19 +39,41 @@ export async function measureLocalControl(
   await page.mouse.move(x, y)
   const control = await navigationObserver(page)
   await control.evaluate((o) => o.settle('fit'))
+  const timeline = await page.evaluateHandle(feedbackTimeline)
+  const memory = await workingSet(session)
+  const target = await page.evaluate(
+    async () => (await window.irodori.getDisplayState()).generation,
+  )
   const trace = await slider.evaluateHandle(
-    (el, { control, index, stride, name, revision }) => {
+    (el, { control, index, stride, name, revision, timeline, target, photoId, id }) => {
       const range = el as HTMLInputElement
       const main = () => document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]')!
       const initial = main()
       const gl = initial.getContext('webgl2')!
       const debug = gl.getExtension('WEBGL_debug_renderer_info')
       const adapter = debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)
-      const inputs: { value: number; at: number; seen?: number }[] = []
+      const { src, maskedTextureKey: stack } = initial.dataset
+      let serial = 0,
+        draftSerial = 0,
+        gesture = '',
+        tick = 0
+      const visible = (c: Element) =>
+        c.isConnected && getComputedStyle(c).visibility === 'visible' && !document.hidden
+      const sampleVisibility = () => {
+        if (
+          !Array.from(
+            document.querySelectorAll(
+              '[data-testid="main-preview"],[data-testid="bitmap-handoff"],[data-testid="retained-preview"],[data-testid="edited-view"]',
+            ),
+          ).some(visible)
+        )
+          timeline.blank()
+        if (!normal) tick = requestAnimationFrame(sampleVisibility)
+      }
       const proto = WebGL2RenderingContext.prototype
       const upload = proto.texImage2D
       const sub = proto.texSubImage2D
-      let value = NaN
+      let packet = NaN
       let down = 0,
         up = 0,
         normal = 0
@@ -102,7 +132,7 @@ export async function measureLocalControl(
         )
           return
         const start = partial ? 4 * (Number(args[2]) + Number(args[3]) * stride) : 0
-        if (index >= start && index < start + length) value = data[offset + index - start]
+        if (index >= start && index < start + length) packet = data[offset + index - start]
       }
       proto.texImage2D = function (...args: unknown[]) {
         record(this, args, false)
@@ -115,56 +145,103 @@ export async function measureLocalControl(
       const press = (e: Event) => {
         if (!e.isTrusted) return
         down = performance.now()
+        timeline.press(down)
+        tick = requestAnimationFrame(sampleVisibility)
         for (const m of readDiagnostics()) performance.clearMarks(m.name)
         control.startCounts()
       }
       const input = (e: Event) => {
         if (down && !up && e.isTrusted)
-          inputs.push({ at: performance.now(), value: Math.fround(range.valueAsNumber) })
+          timeline.input(performance.now(), Math.fround(range.valueAsNumber))
+      }
+      const move = (e: PointerEvent) => {
+        if (down && !up && e.isTrusted && e.buttons === 1) timeline.move()
       }
       const release = (e: Event) => {
         if (!e.isTrusted || !down) return
         up = performance.now()
+        timeline.release(up)
         active = counts()
         bytes = writes = bitmapBytes = bitmapWrites = 0
         control.startCounts()
       }
       range.addEventListener('pointerdown', press, true)
       range.addEventListener('input', input, true)
+      window.addEventListener('pointermove', move, true)
       window.addEventListener('pointerup', release, true)
       const painted = async (c: HTMLCanvasElement) => {
-        const serial = c.dataset.presentationSerial
-        // A Texture commit can first mount a non-editable bitmap canvas.
-        if (c.dataset.backend !== 'webgl2' || c.dataset.editing !== 'ready') return
-        const released = !!up
-        const sample = inputs.find((i) => i.value === value)
-        if (!serial || (!released && (!sample || c !== initial || name === 'Texture'))) return
+        const d = c.dataset
+        const receipt = d.textureDraft
+        const draft = receipt && JSON.parse(receipt)
+        const confirmed = () =>
+          !d.textureDraft &&
+          !!up &&
+          d.frameGeometryRevision === String(revision) &&
+          d.gesturing === 'false' &&
+          d.editing === 'ready' &&
+          (!stack ||
+            (d.maskedTextureKey !== stack &&
+              d.preparedMaskState === 'ready' &&
+              d.maskedTextureKey === d.preparedMaskKey))
+        if (d.backend !== 'webgl2' || !d.presentationSerial || (!draft && d.editing !== 'ready'))
+          return
+        const normalDraw = confirmed()
+        const stamp = receipt ?? d.presentationSerial
+        const local = draft?.local
+        if (draft) {
+          gesture ||= draft.gesture
+          if (
+            !gesture ||
+            draft.gesture !== gesture ||
+            draft.photoId !== photoId ||
+            draft.revision !== revision - 1 ||
+            draft.stack !== stack ||
+            draft.target !== target ||
+            draft.width !== c.width ||
+            draft.height !== c.height ||
+            draft.dpr !== devicePixelRatio ||
+            !draft.recipe ||
+            !Number.isSafeInteger(draft.serial) ||
+            draft.serial < draftSerial ||
+            !local ||
+            local.id !== id
+          ) {
+            timeline.reject()
+            return
+          }
+        }
+        const final = timeline.finish().inputs.at(-1)?.value
+        const value = draft
+          ? Math.fround(local[name])
+          : normalDraw && (stack || c !== initial)
+            ? final
+            : packet
+        // A point upload by itself cannot witness an ordered spatial result.
+        if (
+          value === undefined ||
+          (!draft && !normalDraw && (stack || c !== initial || src !== d.src))
+        )
+          return
+        const input = timeline.submitted(value)
+        if (input < 0) return
+        const draw = ++serial
         await control.fence(c)
         await new Promise(requestAnimationFrame)
         if (
-          c !== main() ||
-          getComputedStyle(c).visibility !== 'visible' ||
-          document.hidden ||
-          c.dataset.presentationSerial !== serial ||
-          c.dataset.comparison !== 'after'
+          !visible(c) ||
+          (d.textureDraft ?? d.presentationSerial) !== stamp ||
+          d.comparison !== 'after'
         )
           return
-        if (!released && !up && sample) sample.seen ??= performance.now()
-        if (
-          released &&
-          !normal &&
-          c.dataset.frameGeometryRevision === String(revision) &&
-          c.dataset.editing === 'ready' &&
-          c.dataset.gesturing === 'false' &&
-          (name === 'Texture'
-            ? !!c.dataset.maskedTextureKey &&
-              c.dataset.maskedTextureKey === c.dataset.preparedMaskKey
-            : value === inputs.at(-1)?.value || c !== initial)
-        )
-          normal = performance.now()
+        if (draft) draftSerial = draft.serial
+        timeline.paint(input, draw, performance.now(), normalDraw && confirmed())
+        normal = timeline.finish().normal
       }
       const observer = new MutationObserver((records) => {
-        if (down && !normal && records.some((r) => r.target === main())) void painted(main())
+        if (!down || normal) return
+        for (const target of new Set(records.map((r) => r.target)))
+          if (target instanceof HTMLCanvasElement && (target === initial || target === main()))
+            void painted(target)
       })
       observer.observe(document.querySelector('[data-testid="preview-viewport"]')!, {
         subtree: true,
@@ -173,25 +250,33 @@ export async function measureLocalControl(
           'data-presentation-serial',
           'data-frame-geometry-revision',
           'data-editing',
+          'data-texture-draft',
+          'data-gesturing',
         ],
       })
       return {
         read: async () => {
           while (!normal && performance.now() - up < 5000) await new Promise(requestAnimationFrame)
-          return { inputs, down, up, normal, active, refine: counts(), adapter }
+          return { result: timeline.finish(), active, refine: counts(), adapter }
         },
         close: () => {
           observer.disconnect()
+          cancelAnimationFrame(tick)
           proto.texImage2D = upload
           proto.texSubImage2D = sub
           range.removeEventListener('pointerdown', press, true)
           range.removeEventListener('input', input, true)
+          window.removeEventListener('pointermove', move, true)
           window.removeEventListener('pointerup', release, true)
         },
       }
     },
     {
       control,
+      timeline,
+      target,
+      photoId,
+      id,
       name,
       index: (6 + ordinal * MASK_DESCRIPTOR_VEC4S) * 4 + (name === 'Exposure' ? 4 : 10),
       stride: MASK_GPU_TEXTURE_WIDTH,
@@ -199,9 +284,14 @@ export async function measureLocalControl(
     },
   )
   try {
-    await sweep(session, x, y)
+    await sweep(session, x, y, reverse)
     await navigationReady(page, photoId, before.revision + 1)
-    const { inputs, down, up, normal, ...counts } = await trace.evaluate((t) => t.read())
+    const { result, ...counts } = await trace.evaluate((t) => t.read())
+    const { inputs, up, normal } = result
+    const peakKiB = await memory.evaluate((stop) => stop())
+    const settled = await displayedPixels(page.getByTestId('main-preview'))
+    const metrics = { ...counts, name, ...feedbackMetrics(result), peakKiB, settled }
+    await writeReading(metrics)
     expect(inputs.length).toBeGreaterThan(0)
     expect(normal).toBeGreaterThan(up)
     const after = await read()
@@ -215,46 +305,39 @@ export async function measureLocalControl(
           ? root.light.exposureEv
           : root.color.saturation
     expect(Math.fround(saved!)).toBe(inputs.at(-1)!.value)
-    const responses = inputs.filter((i) => i.seen)
-    const times = [down, ...responses.map((i) => i.seen!), up]
-    return {
-      ...counts,
-      name,
-      inputs: inputs.length,
-      responses: responses.length,
-      durationMs: up - down,
-      latencyMs: responses.length ? distribution(responses.map((i) => i.seen! - i.at)) : null,
-      longestSilenceMs: Math.max(...times.slice(1).map((t, i) => t - times[i])),
-      lastInputToNormalMs: normal - inputs.at(-1)!.at,
-    }
+    expect(result.stale).toBe(0)
+    return metrics
   } finally {
+    await memory.evaluate((stop) => stop())
+    await memory.dispose()
     await trace.evaluate((t) => t.close())
+    await timeline.dispose()
     await control.evaluate((o) => o.close())
     await trace.dispose()
     await control.dispose()
   }
 }
 
-async function sweep({ page }: DesktopSession, x: number, y: number) {
+async function sweep({ page }: DesktopSession, x: number, y: number, reverse = false) {
   await page.mouse.down()
   try {
     const start = performance.now()
     for (let i = 0; i < 24; i++) {
       const delay = start + (i * 1000) / 60 - performance.now()
       if (delay > 0) await wait(delay)
-      await page.mouse.move(x + (i + 1) * 2, y)
+      await page.mouse.move(x + (reverse && i >= 12 ? 23 - (i - 12) * 4 : (i + 1) * 2), y)
     }
   } finally {
     await page.mouse.up()
   }
 }
 
-/** Depth focus and radius currently submit on release. Observe the actual
- * photograph request, not the outline, map or adjustment chrome. */
+/** Observe Photo, never the map, focus outline or moving slider label. */
 export async function measureDepthControl(
   session: DesktopSession,
   slider: Locator,
   focus: boolean,
+  photoId: string,
 ) {
   const { page, app } = session
   await slider.scrollIntoViewIfNeeded()
@@ -267,70 +350,156 @@ export async function measureDepthControl(
   await page.mouse.move(x, y)
   const main = page.getByTestId('main-preview')
   const id = await main.getAttribute('data-preview-request-id')
-  const trace = await page.evaluateHandle((id) => {
-    const main = () => document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]')!
-    let down = 0,
-      up = 0,
-      last = 0,
-      moves = 0,
-      normal = 0
-    const press = (e: PointerEvent) => {
-      if (e.isTrusted) down = performance.now()
-    }
-    const move = (e: PointerEvent) => {
-      if (e.isTrusted && down && !up && e.buttons) {
-        moves++
-        last = performance.now()
+  const timeline = await page.evaluateHandle(feedbackTimeline)
+  const memory = await workingSet(session)
+  const trace = await slider.evaluateHandle(
+    (el, { id, timeline, focus, photoId }) => {
+      const main = () => document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]')!
+      const viewport = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
+      const initial = main().dataset
+      const source = initial.presentedSourceIdentity,
+        target = initial.targetGeneration
+      const bounds = document
+        .querySelector<HTMLElement>('[data-testid="depth-focus-bar"]')!
+        .getBoundingClientRect()
+      const start = Number(el.getAttribute('aria-valuenow'))
+      let down = 0,
+        up = 0,
+        origin = 0,
+        draw = 0,
+        latest = 0,
+        frame = 0,
+        last = '',
+        gesture = ''
+      const press = (e: PointerEvent) => {
+        if (e.isTrusted) {
+          origin = e.clientX
+          down = performance.now()
+          timeline.press(down)
+        }
       }
-    }
-    const release = (e: PointerEvent) => {
-      if (e.isTrusted) up = performance.now()
-    }
-    window.addEventListener('pointerdown', press, true)
-    window.addEventListener('pointermove', move, true)
-    window.addEventListener('pointerup', release, true)
-    let changed = false
-    const sample = () => {
-      const c = main(),
-        d = c?.dataset
-      if (!up && d?.previewRequestId && d.previewRequestId !== id) changed = true
-      if (
-        up &&
-        d?.previewRequestId &&
-        d.previewRequestId !== id &&
-        d.completedEditSerial &&
-        d.requestedSerial === d.completedEditSerial &&
-        d.presentedSourceIdentity === d.requestedSourceIdentity &&
-        d.quality === 'normal' &&
-        getComputedStyle(c).visibility === 'visible' &&
-        document.querySelector<HTMLElement>('[data-testid="depth-surface"]')?.dataset.ready ===
-          'true'
-      )
-        normal = performance.now()
-      else if (performance.now() - down < 60000 || !down) requestAnimationFrame(sample)
-    }
-    requestAnimationFrame(sample)
-    return async () => {
-      while (!normal && performance.now() - down < 60000) await new Promise(requestAnimationFrame)
-      window.removeEventListener('pointerdown', press, true)
-      window.removeEventListener('pointermove', move, true)
-      window.removeEventListener('pointerup', release, true)
-      return { moves, changed, down, up, normal, last }
-    }
-  }, id)
-  await sweep(session, x, y)
-  await expect(main).not.toHaveAttribute('data-preview-request-id', id!, { timeout: 30000 })
+      const move = (e: PointerEvent) => {
+        if (e.isTrusted && down && !up && e.buttons) {
+          timeline.move()
+          if (focus)
+            timeline.input(
+              performance.now(),
+              start + Math.round(((e.clientX - origin) * 100) / bounds.width),
+            )
+        }
+      }
+      const input = (e: Event) => {
+        if (!focus && e.isTrusted)
+          timeline.input(performance.now(), (el as HTMLInputElement).valueAsNumber)
+      }
+      const release = (e: PointerEvent) => {
+        if (e.isTrusted) {
+          up = performance.now()
+          timeline.release(up)
+        }
+      }
+      el.addEventListener('input', input, true)
+      window.addEventListener('pointerdown', press, true)
+      window.addEventListener('pointermove', move, true)
+      window.addEventListener('pointerup', release, true)
+      const visible = (c: Element) =>
+        c.isConnected && !document.hidden && getComputedStyle(c).visibility === 'visible'
+      const observe = async (c: HTMLCanvasElement) => {
+        const d = c.dataset
+        const stamp = d.depthDraft
+        const draft = stamp && JSON.parse(stamp)
+        const canonical = () =>
+          !!up &&
+          !draft &&
+          d.previewRequestId &&
+          d.previewRequestId !== id &&
+          d.presentedSourceIdentity !== source &&
+          d.completedEditSerial &&
+          d.requestedSerial === d.completedEditSerial &&
+          d.presentedSourceIdentity === d.requestedSourceIdentity &&
+          d.targetGeneration === target &&
+          d.quality === 'normal' &&
+          d.presentedPolicy === 'reference' &&
+          document.querySelector<HTMLElement>('[data-testid="depth-surface"]')?.dataset.ready ===
+            'true'
+        if (!draft && !canonical()) return
+        if (draft) {
+          gesture ||= draft.gesture
+          if (
+            !gesture ||
+            draft.gesture !== gesture ||
+            draft.source !== source ||
+            draft.photoId !== photoId ||
+            String(draft.target) !== target ||
+            !draft.recipe ||
+            !Number.isSafeInteger(draft.serial) ||
+            draft.serial < latest
+          ) {
+            timeline.reject()
+            return
+          }
+        }
+        const recipe = draft && JSON.parse(draft.recipe)
+        const value = draft
+          ? focus
+            ? recipe.far
+            : recipe.background
+          : timeline.finish().inputs.at(-1)?.value
+        const index = timeline.submitted(value)
+        const serial = stamp ?? d.presentationSerial
+        if (index < 0 || !serial || serial === last) return
+        last = serial
+        const order = ++draw
+        const gpu = c.getContext('webgpu')?.getConfiguration()?.device
+        if (!gpu) return
+        await gpu.queue.onSubmittedWorkDone()
+        await new Promise(requestAnimationFrame)
+        if (!visible(c) || serial !== (d.depthDraft ?? d.presentationSerial)) return
+        if (draft) latest = draft.serial
+        timeline.paint(index, order, performance.now(), !!canonical())
+      }
+      const sample = () => {
+        if (down && !timeline.finish().normal) {
+          const draft = viewport.querySelector<HTMLCanvasElement>('canvas[data-depth-draft]')
+          const c = draft && visible(draft) ? draft : main()
+          if (c && visible(c)) void observe(c)
+          else if (
+            !Array.from(
+              viewport.querySelectorAll(
+                '[data-testid="retained-preview"],[data-testid="edited-view"]',
+              ),
+            ).some(visible)
+          )
+            timeline.blank()
+        }
+        if (!timeline.finish().normal && (!down || performance.now() - down < 60000))
+          frame = requestAnimationFrame(sample)
+      }
+      frame = requestAnimationFrame(sample)
+      return async () => {
+        while (!timeline.finish().normal && performance.now() - down < 60000)
+          await new Promise(requestAnimationFrame)
+        cancelAnimationFrame(frame)
+        el.removeEventListener('input', input, true)
+        window.removeEventListener('pointerdown', press, true)
+        window.removeEventListener('pointermove', move, true)
+        window.removeEventListener('pointerup', release, true)
+        return timeline.finish()
+      }
+    },
+    { id, timeline, focus, photoId },
+  )
+  await sweep(session, x, y, true)
   const result = await trace.evaluate((read) => read())
+  const peakKiB = await memory.evaluate((stop) => stop())
+  await memory.dispose()
   await trace.dispose()
-  expect(result.changed).toBe(false)
+  await timeline.dispose()
+  const metrics = { control: focus ? 'focus' : 'radius', peakKiB, ...feedbackMetrics(result) }
+  await writeReading(metrics)
+  await expect(main).not.toHaveAttribute('data-preview-request-id', id!, { timeout: 30000 })
+  expect(result.stale).toBe(0)
   expect(result.moves).toBeGreaterThan(0)
   expect(result.normal).toBeGreaterThan(result.up)
-  return {
-    control: focus ? 'focus' : 'radius',
-    inputs: result.moves,
-    responses: 0,
-    latencyMs: null,
-    longestSilenceMs: result.up - result.down,
-    lastInputToNormalMs: result.normal - result.last,
-  }
+  return metrics
 }
