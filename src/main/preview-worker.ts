@@ -22,6 +22,7 @@ import { NativeRawSourceClient } from './native-raw-source'
 import { decodeOutputProof } from './export/proof-decode'
 import {
   prepareMaskStack,
+  rasterProofSpare,
   retainedMaskBytes,
   type MaskPreviewScratch,
   type MaskStackPreparationResult,
@@ -107,14 +108,21 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
   // same stack. Keep just the field, charging it to the proof's own frozen
   // admission. Other jobs and other parents still drop all scratch.
   let proof = data.type === 'prepared-full' ? data.frame?.preparedMaskStack : undefined
-  if (
-    proof &&
-    maskScratch?.field &&
-    maskScratch.sourceKey === proof.stack.parent.identity &&
-    proof.stack.domain === 'raster' &&
-    proof.admission.policy.ram.effectiveBytes - proof.admission.reservation.ramBytes >
-      proof.stack.candidate.byteLength * 12 + maskScratch.field.data.byteLength
-  ) {
+  let spare = 0
+  if (proof && maskScratch?.field && data.type === 'prepared-full' && data.options?.adjustments) {
+    try {
+      if (maskScratch.sourceKey === proof.stack.parent.identity && proof.stack.domain === 'raster')
+        spare = rasterProofSpare(
+          proof.stack.parent.asset,
+          data.options.adjustments,
+          proof.admission,
+        )
+    } catch {
+      // This is a retention decision only. A malformed request must still
+      // take the ordinary worker validation and terminal-error path below.
+    }
+  }
+  if (proof && maskScratch?.field && spare >= maskScratch.field.data.byteLength) {
     maskScratch = {
       sourceKey: maskScratch.sourceKey,
       parent: maskScratch.parent,

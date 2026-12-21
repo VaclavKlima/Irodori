@@ -49,6 +49,16 @@ async function readBytes(file: FileHandle, offset: number, length: number, signa
   return bytes
 }
 
+export function preparedMaskReaderMemory(
+  image: { width: number; height: number },
+  adjustments: PreparedMaskStackContext['adjustments'],
+) {
+  const capacity = image.width * Math.min(64, image.height)
+  // Candidate and union bands plus read/hash/upload snapshots coexist with the caller's input.
+  const workRamBytes = capacity * 80 + 16 * 1024 ** 2 + localMaskAllocationBytes(adjustments, image)
+  return { capacity, workRamBytes }
+}
+
 /** Bounded file ownership shared by prepared preview and frozen renditions.
  * The actual legacy strip stream must hash to the receipt's parent before publication.
  */
@@ -61,15 +71,7 @@ export async function openPreparedMaskReader(
   const { stack, admission } = structuredClone(request)
   validatePreparedMaskStack(stack, context)
   validateExportAdmission(admission)
-  const capacity = stack.candidate.width * Math.min(64, stack.candidate.height)
-  // Candidate and union bands plus read/hash/upload snapshots coexist with the caller's input.
-  const workRamBytes =
-    capacity * 80 +
-    16 * 1024 ** 2 +
-    localMaskAllocationBytes(context.adjustments, {
-      width: stack.candidate.width,
-      height: stack.candidate.height,
-    })
+  const { capacity, workRamBytes } = preparedMaskReaderMemory(stack.candidate, context.adjustments)
   const ramBytes = workRamBytes + retainedBytes
   const gpuLimitBytes = Math.min(
     EXPORT_GPU_LIMIT_BYTES,

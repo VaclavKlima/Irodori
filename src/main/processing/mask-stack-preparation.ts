@@ -4,11 +4,16 @@ import { join, resolve } from 'node:path'
 import type { AdjustmentParameters, DisplayTransform } from '../../shared/adjustments'
 import type { DetailAdmission } from '../../shared/detail-resources'
 import { validateExportAdmission } from '../../shared/export-resources'
-import { hasMaskAdjustments, type PreparedMaskCoverage } from '../../shared/masks'
+import { hasMaskAdjustments, maskCapabilities, type PreparedMaskCoverage } from '../../shared/masks'
 import { maskEdgeMemoryPlan } from '../../shared/mask-edges'
 import { activeNativeMaskEdges } from '../mask-edges/native'
 import { maskCoverageNodes, validateMaskCoverageSize } from '../../shared/masks-gpu'
-import { hasMaskedTexture, maskedTextureKey } from '../../shared/masked-texture'
+import {
+  hasMaskedTexture,
+  maskedTextureKey,
+  pointOnlyMaskAdjustments,
+} from '../../shared/masked-texture'
+import { preparedMaskReaderMemory } from './prepared-mask-reader'
 import {
   createOrderedPointGpu,
   type OrderedPrefix,
@@ -87,6 +92,40 @@ export function retainedMaskBytes(scratch?: MaskPreviewScratch) {
   return bytes
 }
 
+function edgeWorkingSet(
+  asset: PreparedMaskStackParent['asset'],
+  adjustments: AdjustmentParameters,
+  admission: DetailAdmission,
+) {
+  const geometry = adjustments.maskGeometry ?? asset.maskGeometry
+  const edges = activeNativeMaskEdges(adjustments).filter((mask) => !mask.preparedCoverage)
+  if (!edges.length) return 0
+  const plan = maskEdgeMemoryPlan(
+    geometry?.canonicalWidth ?? asset.width,
+    geometry?.canonicalHeight ?? asset.height,
+    edges,
+    admission,
+  )
+  return plan.accepted ? plan.ownRam : Infinity
+}
+
+/** The next request can have a different frozen reservation. Recompute the
+ * reader plus the actual point-only edge stage before lending it a field. */
+export function rasterProofSpare(
+  asset: PreparedMaskStackParent['asset'],
+  adjustments: AdjustmentParameters,
+  admission: DetailAdmission,
+) {
+  const { workRamBytes } = preparedMaskReaderMemory(asset, adjustments)
+  return (
+    admission.policy.ram.effectiveBytes -
+    admission.reservation.ramBytes -
+    workRamBytes -
+    asset.width * asset.height * 12 -
+    edgeWorkingSet(asset, pointOnlyMaskAdjustments(adjustments), admission)
+  )
+}
+
 /** Complete native crop preparation. Every root sees its complete preceding spatial/point prefix.
  * No output is published until the immutable source and the final receipt validate.
  */
@@ -155,10 +194,41 @@ export async function prepareMaskStack(
     )
   const prefixBytes = count * 20
   const edgeBytes = 128 * 1024 ** 2
-  const spare =
-    job.admission.policy.ram.effectiveBytes -
-    job.admission.reservation.ramBytes -
-    (asset.byteLength * 11 + count * 24 + metadataBytes + 1024 ** 2)
+  const nativeBytes = asset.byteLength * 3 + count * 12 + metadataBytes
+  const remaining = job.admission.policy.ram.effectiveBytes - job.admission.reservation.ramBytes
+  // Edges run before point processing; neither stage may have to compete
+  // with a speculative checkpoint. A small crop still owns a full-size
+  // coverage decode, packet, upload and encoded coverage on the point path.
+  const geometry = job.adjustments.maskGeometry ?? asset.maskGeometry
+  const canonicalPixels =
+    (geometry?.canonicalWidth ?? asset.width) * (geometry?.canonicalHeight ?? asset.height)
+  const atlas = masks.some((root) =>
+    maskCoverageNodes(root).some(
+      (node) =>
+        node.base ||
+        node.range ||
+        node.preparedCoverage ||
+        node.edge.featherPx ||
+        node.edge.shiftPx,
+    ),
+  )
+  const pointBytes =
+    asset.byteLength * 8 +
+    count * 12 +
+    1024 ** 2 +
+    2 * maskCapabilities.maxRetainedBytes +
+    metadataBytes +
+    (atlas ? canonicalPixels * 4 + 4 * 1024 ** 2 + maskCapabilities.maxLiveBaseEncodedBytes * 4 : 0)
+  const spare = scratch
+    ? Math.min(
+        remaining -
+          nativeBytes -
+          Math.max(pointBytes, edgeWorkingSet(asset, job.adjustments, job.admission)),
+        job.domain === 'raster'
+          ? rasterProofSpare(asset, job.adjustments, job.admission)
+          : Infinity,
+      )
+    : 0
   const keepEdges = cacheable && spare >= edgeBytes
   const keepPrefix =
     keepEdges &&
@@ -254,27 +324,9 @@ export async function prepareMaskStack(
     signal.throwIfAborted()
   }
   const data = await readParent()
-  // Source, rolling prefix/candidate and union are additional live owners during each bounded GPU pass.
-  const nativeBytes = asset.byteLength * 3 + count * 12 + metadataBytes + nativeScratch
-  let admission = reserve(nativeBytes)
-  if (scratch?.fit) {
-    // A small crop can still have a much larger canonical edge grid.
-    // Native admission takes precedence over optional inter-job reuse.
-    const withFit = reserve(nativeBytes + retainedMaskBytes({ fit: scratch.fit }))
-    const geometry = job.adjustments.maskGeometry ?? asset.maskGeometry
-    const edges = activeNativeMaskEdges(job.adjustments).filter((mask) => !mask.preparedCoverage)
-    if (
-      edges.length &&
-      !maskEdgeMemoryPlan(
-        geometry?.canonicalWidth ?? asset.width,
-        geometry?.canonicalHeight ?? asset.height,
-        edges,
-        withFit,
-      ).accepted
-    )
-      scratch.fit = undefined
-    else admission = withFit
-  }
+  if (scratch?.fit && retainedMaskBytes({ fit: scratch.fit }) > spare - nativeScratch)
+    scratch.fit = undefined
+  const admission = reserve(nativeBytes + nativeScratch + retainedMaskBytes({ fit: scratch?.fit }))
   const pointJob: TexturePointJob = {
     width: asset.width,
     height: asset.height,

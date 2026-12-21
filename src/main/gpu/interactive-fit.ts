@@ -311,8 +311,13 @@ export async function publishInteractiveFit(
     // Never unlink the winner of an exclusive-create collision. The worker
     // owns this request directory, but only the file it actually created.
     if (owned) {
-      const current = await lstat(path)
-      if (current.dev === owned.dev && current.ino === owned.ino) await rm(path)
+      try {
+        const current = await lstat(path)
+        if (current.dev === owned.dev && current.ino === owned.ino) await rm(path)
+      } catch (cleanup) {
+        signal.throwIfAborted()
+        if ((cleanup as NodeJS.ErrnoException).code !== 'ENOENT') throw cleanup
+      }
     }
     signal.throwIfAborted()
     const code = (error as NodeJS.ErrnoException).code

@@ -1,22 +1,25 @@
 /* eslint-disable no-empty-pattern -- Playwright requires destructured fixture arguments. */
 import { expect, test } from '@playwright/test'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rm, writeFile, type FileHandle } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import sharp from 'sharp'
 import {
   prepareMaskStack,
+  rasterProofSpare,
   retainedMaskBytes,
   type MaskPreviewScratch,
   type MaskStackPreparationJob,
 } from '../src/main/processing/mask-stack-preparation'
 import { PreviewProcess } from '../src/main/preview-process'
+import { processingMetadata } from '../src/main/processing/metadata'
+import { publishInteractiveFit } from '../src/main/gpu/interactive-fit'
 import {
   neutralAdjustments,
   srgbTransform,
   type AdjustmentParameters,
 } from '../src/shared/adjustments'
-import { cropGeometry, type CropSettings } from '../src/shared/crop'
+import { cropGeometry, identityCrop, type CropSettings } from '../src/shared/crop'
 import { SDR_TARGET } from '../src/shared/hdr'
 import { croppedMaskGeometry, identityMaskGeometry } from '../src/shared/mask-geometry'
 import {
@@ -256,6 +259,133 @@ test('one reconstructed Texture field survives amount edits, never a changed ent
   expect(await run(-22, 0.5, 8, 'e'.repeat(64))).toBe(false)
   scratch.field!.data[0] = NaN
   expect(await run(-21, 0.5, 8, 'e'.repeat(64))).toBe(false)
+})
+
+test('optional Fit partial writes clean up only the owned inode, preserving cancellation', async ({}, info) => {
+  const file = await open(info.outputPath('probe'), 'wx')
+  const prototype = Object.getPrototypeOf(file) as FileHandle
+  await file.close()
+  const original = prototype.writeFile
+  for (const mode of ['partial', 'removed', 'replaced', 'cancelled']) {
+    const output = info.outputPath(mode)
+    await mkdir(output)
+    const path = join(output, 'interactive-fit.rgba16')
+    const controller = new AbortController()
+    const reports: string[] = []
+    prototype.writeFile = async function (this: FileHandle) {
+      await this.write(Buffer.from('partial'))
+      if (mode !== 'partial') await rm(path)
+      if (mode === 'replaced') {
+        const other = await open(path, 'wx')
+        try {
+          await other.write(Buffer.from('foreign'))
+        } finally {
+          await other.close()
+        }
+      }
+      if (mode === 'cancelled') controller.abort()
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+    }
+    try {
+      const task = publishInteractiveFit(
+        output,
+        { bytes: Buffer.alloc(64) } as Parameters<typeof publishInteractiveFit>[1],
+        async (event) => {
+          reports.push(event.status)
+        },
+        controller.signal,
+      )
+      if (mode === 'cancelled') await expect(task).rejects.toMatchObject({ name: 'AbortError' })
+      else await task
+    } finally {
+      prototype.writeFile = original
+    }
+    expect(reports).toEqual(mode === 'cancelled' ? [] : ['declined'])
+    if (mode === 'replaced') expect(await readFile(path, 'utf8')).toBe('foreign')
+    else await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  }
+})
+
+test('native edge preparation and the following raster proof outrank optional fields on a small crop', async ({}, info) => {
+  test.setTimeout(180000)
+  const entry = reference.cases.find((c) => c.id === 'raster-single-active')!
+  const width = 1024,
+    height = 1024,
+    M = 1024 ** 2
+  const f = await fixture(info.outputPath('native-crop'), {
+    ...entry,
+    width,
+    height,
+    rgba: new Array(width * height * 4).fill(0.25),
+    crop: {
+      sourceWidth: 6000,
+      sourceHeight: 4000,
+      settings: { ...identityCrop, width: width / 6000, height: height / 4000 },
+    },
+  })
+  const mask = {
+    ...f.job.adjustments.localMasks![0],
+    name: 'a'.repeat(64000),
+    edge: { featherPx: 1, shiftPx: 0 },
+    gradient: { kind: 'linear' as const, start: { x: 0.1, y: 0.3 }, end: { x: 0.8, y: 0.7 } },
+  }
+  const adjustments = { ...f.job.adjustments, localMasks: [mask] }
+  const policy = f.job.admission.policy
+  const admission = (remaining: number) => ({
+    policy,
+    reservation: { ramBytes: policy.ram.effectiveBytes - remaining * M, vramBytes: 0 },
+  })
+  const job = { ...f.job, adjustments, admission: admission(480) }
+  const signal = new AbortController().signal
+  const scratch: MaskPreviewScratch = {}
+  const run = async (name: string, remaining: number, cache?: MaskPreviewScratch) => {
+    const output = info.outputPath(name)
+    await mkdir(output)
+    const result = await prepareMaskStack(
+      output,
+      { ...job, admission: admission(remaining) },
+      signal,
+      cache,
+    )
+    return result.request!
+  }
+  const cold = await run('cache-off', 480)
+  const cached = await run('limited', 480, scratch)
+  expect(scratch.field).toBeUndefined()
+  expect(cached.stack.candidate.sha256).toBe(cold.stack.candidate.sha256)
+  expect(cached.stack.union.sha256).toBe(cold.stack.union.sha256)
+  // The cache-off arm does not reserve the optional 128 MiB edge cache.
+  await expect(run('refused', 340, scratch)).rejects.toThrow(/budget/)
+  const worker = new PreviewProcess(resolve('out/main/preview-worker.js'))
+  const options = {
+    workingAsset: job.parent.asset,
+    adjustments,
+    metadata: processingMetadata({}, []),
+    settings: { ...noLensSettings },
+    revision: 1,
+  }
+  try {
+    const proof = async (name: string, remaining: number) => {
+      const output = info.outputPath(name)
+      await mkdir(output)
+      const result = await worker.renderPreparedFull(output, options, signal, 'gpu', {
+        ...cached,
+        admission: admission(remaining),
+      })
+      return result.sha256
+    }
+    const narrow = Math.ceil(
+      480 - rasterProofSpare(job.parent.asset, adjustments, admission(480)) / M,
+    )
+    const control = await proof('proof-off', narrow)
+    const output = info.outputPath('prime')
+    await mkdir(output)
+    await worker.prepareMaskStack(output, { ...job, admission: f.job.admission }, signal)
+    expect(await proof('proof-on', narrow)).toBe(control)
+    await expect(proof('proof-refused', narrow - 1)).rejects.toThrow(/budget|admission/)
+  } finally {
+    await worker.close()
+  }
 })
 
 test('Fit-only file collision leaves the native ordered stack and foreign file intact', async ({}, info) => {
