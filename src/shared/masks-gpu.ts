@@ -17,6 +17,7 @@ import {
   maskBaseReference,
   validateMaskBaseContent,
   validateMaskLight,
+  validateMaskColor,
   hasMaskAdjustments,
   maskCreativeColorActive,
   validateMaskStroke,
@@ -333,6 +334,54 @@ export function validateLocalMaskGain(parameters: Pick<AdjustmentParameters, 'lo
   }
 }
 
+/** The same numeric fields are used for a complete descriptor and a
+ * previously validated root. Never repack tiles to update these values. */
+function pointControls(mask: ResolvedMask) {
+  validateMaskLight(mask.light)
+  const balance = maskColorBalanceMatrices(mask.color)
+  // The first row's padding (maskData[9].w) is also the runtime +0
+  // rounding word for compensated color math.
+  return [
+    mask.light.exposureEv,
+    mask.light.contrast,
+    mask.light.highlights,
+    mask.light.shadows,
+    mask.light.whites,
+    mask.light.blacks,
+    mask.color.saturation,
+    Number(balance !== null),
+    ...[balance?.srgb ?? identityMatrix, balance?.rec2020 ?? identityMatrix].flatMap((matrix) =>
+      [0, 1, 2].flatMap((row) => [...matrix.slice(row * 3, row * 3 + 3), 0]),
+    ),
+  ]
+}
+
+/** Offsets in Float32 elements. These vec4s are detached from both the
+ * shared layout and any previous submission, including the histogram. */
+export function packedMaskValues(layout: Float32Array, ordinal: number, mask: ResolvedMask) {
+  validateMaskColor(mask.color)
+  const start = (6 + ordinal * MASK_DESCRIPTOR_VEC4S) * 4
+  const extra = start + 11 * 4
+  const creative = layout[extra + 3]
+  if (!!creative !== maskCreativeColorActive(mask.color)) return
+  const vibrance = mask.color.vibrance ?? 0
+  return [
+    { offset: start + 4, data: new Float32Array(pointControls(mask)) },
+    {
+      offset: extra,
+      data: new Float32Array([layout[extra], layout[extra + 1], vibrance, creative]),
+    },
+    ...(creative
+      ? [
+          {
+            offset: creative * 4,
+            data: packCreativeColor(prepareCreativeColor({ ...mask.color, vibrance })!),
+          },
+        ]
+      : []),
+  ]
+}
+
 /** Geometry-only preparation: image samples and mask coverage are evaluated on the GPU. */
 export function packLocalMasks(
   parameters: Pick<AdjustmentParameters, 'localMasks' | 'maskGeometry'>,
@@ -432,7 +481,6 @@ export function packLocalMasks(
     referenceCount = 0
   for (let ordinal = 0; ordinal < masks.length; ordinal++) {
     const mask = masks[ordinal]
-    validateMaskLight(mask.light)
     if (mask.gradient) {
       validateMaskGradient(mask.gradient, width, height)
       if (mask.base) throw new Error('A gradient and generated object base are mutually exclusive.')
@@ -461,13 +509,6 @@ export function packLocalMasks(
             gradient.feather / 100,
             0,
           ]
-    const balance = maskColorBalanceMatrices(mask.color)
-    // The first balance row's padding (maskData[9].w) is also the runtime +0
-    // rounding word for compensated color math, independent of the selected root.
-    const packedBalance = [
-      balance?.srgb ?? identityMatrix,
-      balance?.rec2020 ?? identityMatrix,
-    ].flatMap((matrix) => [0, 1, 2].flatMap((row) => [...matrix.slice(row * 3, row * 3 + 3), 0]))
     const bins: Array<Array<[number, number]>> = Array.from({ length: cells }, () => [])
     for (const stroke of mask.strokes) {
       validateMaskStroke(stroke)
@@ -521,15 +562,7 @@ export function packLocalMasks(
       Number(mask.inverted),
       Number(mask.enabled),
       mask.base ? atlas.bases.findIndex((base) => base.hash === mask.base!.hash) + 1 : 0,
-      mask.light.exposureEv,
-      mask.light.contrast,
-      mask.light.highlights,
-      mask.light.shadows,
-      mask.light.whites,
-      mask.light.blacks,
-      mask.color.saturation,
-      Number(balance !== null),
-      ...packedBalance,
+      ...pointControls(mask),
       ...packedGradient,
       0,
       0,
@@ -718,7 +751,7 @@ fn applyLocalMasks(input:vec3f,pixel:vec2f,white:f32,scene:bool)->vec3f {
 `
 }
 
-export function localMasksGlslFor(bases = false) {
+export function localMasksGlslFor(bases = false, textureDraft = false) {
   return `
 uniform highp sampler2D localMaskData;
 ${
@@ -789,12 +822,12 @@ float maskCoverage(int index,vec2 canonical){
 }
 vec3 applyLocalMasks(vec3 inputRgb,vec2 pixel,float white){
  vec2 point=maskCanonical(pixel);vec3 rgb=inputRgb;
- for(int remaining=int(maskDataAt(0).x);remaining>0;remaining--){
+ for(int remaining=int(maskDataAt(0).x);remaining>${textureDraft ? 'draftStop' : '0'};remaining--){
   int index=remaining-1,offset=6+index*${MASK_DESCRIPTOR_VEC4S};vec4 descriptor=maskDataAt(offset),light=maskDataAt(offset+1),config=maskDataAt(offset+2);vec2 endpoints=config.xy,color=config.zw;
   vec2 extra=maskDataAt(offset+11).zw;
-  if(descriptor.z==0. || (all(equal(light,vec4(0.))) && all(equal(config,vec4(0.))) && all(equal(extra,vec2(0.)))))continue;
+  if(descriptor.z==0. || (${textureDraft ? 'draftLayers[index]==0 && ' : ''}all(equal(light,vec4(0.))) && all(equal(config,vec4(0.))) && all(equal(extra,vec2(0.)))))continue;
   float coverage=maskCoverage(index,point);if(coverage<=0.)continue;
-  vec3 changed=rgb;
+  vec3 changed=${textureDraft ? 'draftCandidate(rgb,pixel,index)' : 'rgb'};
   if(color.y!=0.){changed=vec3(dot(maskDataAt(offset+3).xyz,changed),dot(maskDataAt(offset+4).xyz,changed),dot(maskDataAt(offset+5).xyz,changed));}
   if(any(notEqual(light,vec4(0.))) || any(notEqual(endpoints,vec2(0.)))){
    changed=max(changed*exp2(light.x),vec3(0.));changed=maskApplyContrast(changed,light.y,white);

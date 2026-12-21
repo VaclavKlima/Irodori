@@ -25,16 +25,17 @@ interface Input {
   published?: number
   fenced?: number
   observed?: number
+  frame?: Record<string, number>
 }
 
-function observeDrag(
+async function observeDrag(
   slider: Locator,
   control: Awaited<ReturnType<typeof navigationObserver>>,
   photoId: string,
   revision: number,
 ) {
   return slider.evaluateHandle(
-    (element, { control, photoId, revision }) => {
+    (element, { control, photoId, revision, target }) => {
       const range = element as HTMLInputElement
       const viewport = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
       const canvas = () =>
@@ -55,6 +56,8 @@ function observeDrag(
       let handoffFrames = 0
       let heldFrames = 0
       let staleTextureDraws = 0
+      let gesture = ''
+      let observedSerial = 0
       let ticking = 0
       const sampleTexture = () => {
         const c = canvas()
@@ -114,29 +117,55 @@ function observeDrag(
       const presented = async () => {
         const c = canvas()
         const d = c.dataset
-        const serial = d.presentationSerial
+        const draft = d.textureDraft && JSON.parse(d.textureDraft)
+        const serial = d.textureDraft || d.presentationSerial
         const active = !up
-        const ev = Number(d.exposure)
+        const ev = draft ? draft.exposure : Number(d.exposure)
         const sample = active ? inputs.find((i) => i.ev === ev) : inputs.at(-1)
         if (!sample || sample.ev !== ev || !serial || d.backend !== backend) return
+        if (draft) {
+          if (!active) return
+          gesture ||= draft.gesture
+          if (
+            !gesture ||
+            draft.gesture !== gesture ||
+            draft.photoId !== photoId ||
+            draft.revision !== revision - 1 ||
+            draft.stack !== maskedTextureKey ||
+            draft.epoch !== Number(d.editingEpoch) ||
+            draft.dpr !== devicePixelRatio ||
+            draft.width !== c.width ||
+            draft.height !== c.height ||
+            !Number.isSafeInteger(draft.serial) ||
+            draft.serial <= observedSerial ||
+            draft.target !== target ||
+            !draft.recipe ||
+            JSON.parse(draft.recipe).exposureEv !== ev
+          ) {
+            staleTextureDraws++
+            return
+          }
+        }
         if (active) {
           if (c !== initial || sample.observed || d.gesturing !== 'true') return
           sample.published ??= performance.now()
+          if (hdr && d.frameTimings) sample.frame = JSON.parse(d.frameTimings)
         }
         const matches = () =>
           c.isConnected &&
-          d.presentationSerial === serial &&
-          d.editing === 'ready' &&
+          (d.textureDraft || d.presentationSerial) === serial &&
+          (draft || d.editing === 'ready') &&
           d.comparison === 'after' &&
           viewport.dataset.mode === 'fit' &&
           !document.hidden &&
-          c.style.visibility !== 'hidden' &&
+          getComputedStyle(c).visibility === 'visible' &&
           (!hdr ||
             (d.completedEditSerial &&
               d.presentedSourceIdentity === d.requestedSourceIdentity &&
               (!active || d.presentedSourceIdentity === presentedSourceIdentity) &&
               d.targetGeneration === targetGeneration)) &&
-          (!maskedTextureKey ||
+          (draft ||
+            !maskedTextureKey ||
             (d.preparedMaskState === 'ready' &&
               !!d.maskedTextureKey &&
               d.preparedMaskKey === d.maskedTextureKey &&
@@ -158,7 +187,10 @@ function observeDrag(
         requestAnimationFrame(() => {
           if (!matches()) return
           if (active) {
-            if (!up) sample.observed ??= performance.now()
+            if (!up) {
+              sample.observed ??= performance.now()
+              if (draft) observedSerial = draft.serial
+            }
           } else if (!normal && confirmed()) {
             normal = performance.now()
             if (history) finish()
@@ -173,7 +205,7 @@ function observeDrag(
       observer.observe(viewport, {
         subtree: true,
         attributes: true,
-        attributeFilter: ['data-presentation-serial'],
+        attributeFilter: ['data-presentation-serial', 'data-texture-draft'],
       })
       return {
         // Wait inside the renderer. Don't poll history, capture pixels or
@@ -212,7 +244,14 @@ function observeDrag(
         },
       }
     },
-    { control, photoId, revision },
+    {
+      control,
+      photoId,
+      revision,
+      target: await slider.evaluate(
+        async () => (await window.irodori.getDisplayState()).generation,
+      ),
+    },
   )
 }
 
@@ -278,6 +317,42 @@ const ms = (value: number) => Math.round(value * 10) / 10
 const gaps = (times: number[]) => times.slice(1).map((t, i) => t - times[i])
 const stats = (times: number[]) => (times.length ? distribution(times.map(ms)) : null)
 
+/** Observe handler durations on the main clock. These overlap: never add
+ * them or subtract them from renderer timestamps. Do not copy the replies. */
+async function observeRelease({ app }: DesktopSession) {
+  return app.evaluateHandle(({ ipcMain, app }) => {
+    type Handler = (...args: unknown[]) => unknown
+    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })
+      ._invokeHandlers
+    const originals = new Map<string, Handler>()
+    const spans: { channel: string; durationMs: number }[] = []
+    for (const channel of ['edits:update', 'edits:get', 'preview:hdr', 'masks:coverage']) {
+      const original = handlers.get(channel)!
+      originals.set(channel, original)
+      handlers.set(channel, async (...args) => {
+        const start = performance.now()
+        try {
+          return await original(...args)
+        } finally {
+          spans.push({ channel, durationMs: performance.now() - start })
+        }
+      })
+    }
+    let peakKiB = 0
+    const sample = setInterval(() => {
+      peakKiB = Math.max(
+        peakKiB,
+        app.getAppMetrics().reduce((n, m) => n + m.memory.workingSetSize, 0),
+      )
+    }, 100)
+    return () => {
+      clearInterval(sample)
+      for (const [channel, original] of originals) handlers.set(channel, original)
+      return { spans, peakKiB }
+    }
+  })
+}
+
 export async function measureMaskedExposure(
   session: DesktopSession,
   initial: EditHistory,
@@ -292,7 +367,17 @@ export async function measureMaskedExposure(
   const geometry = await canvas.evaluate((el) => {
     const c = el as HTMLCanvasElement
     const v = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
+    const gl = c.dataset.backend === 'webgl2' ? c.getContext('webgl2') : null
+    const debug = gl?.getExtension('WEBGL_debug_renderer_info')
+    const adapter =
+      gl && debug
+        ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)
+        : c.getContext('webgpu')?.getConfiguration()?.device.adapterInfo
     return {
+      adapter:
+        typeof adapter === 'string'
+          ? adapter
+          : adapter && [adapter.vendor, adapter.architecture, adapter.description, adapter.device],
       backend: c.dataset.backend,
       dpr: devicePixelRatio,
       content: [innerWidth, innerHeight],
@@ -327,7 +412,24 @@ export async function measureMaskedExposure(
     )
     return createHash('sha256').update(sample).digest('hex')
   }
-  const pixels = await witness()
+  // The working frame can establish geometry before the generated atlas
+  // has decoded. Compare Undo only to a fenced draw with the masks active.
+  const warmWitness = async () => {
+    if (geometry.backend === 'webgl2' && settings.maskStack.length) {
+      await expect(canvas).toHaveAttribute('data-local-masks-loading', 'false')
+      await expect(canvas).toHaveAttribute('data-color-program', 'ready')
+      await expect(canvas).toHaveAttribute('data-histogram-samples', '65536')
+      const observer = await navigationObserver(page)
+      try {
+        await observer.evaluate((o) => o.settle('fit'))
+      } finally {
+        await observer.evaluate((o) => o.close())
+        await observer.dispose()
+      }
+    }
+    return witness()
+  }
+  const pixels = await warmWitness()
   const readHistory = () => page.evaluate((id) => window.irodori.getEditHistory(id), photoId)
   const drags = []
   const inputGaps: number[] = [],
@@ -336,6 +438,14 @@ export async function measureMaskedExposure(
     gpu: number[] = []
   let revision = initial.revision
   for (const direction of [1, -1]) {
+    const spans = await observeRelease(session)
+    let result, release
+    try {
+      result = await drag(session, photoId, ++revision, direction)
+    } finally {
+      release = await spans.evaluate((read) => read())
+      await spans.dispose()
+    }
     const {
       inputs,
       moves,
@@ -348,7 +458,7 @@ export async function measureMaskedExposure(
       staleTextureDraws,
       handoffFrames,
       heldFrames,
-    } = await drag(session, photoId, ++revision, direction)
+    } = result
     const last = inputs.at(-1)!
     const saved = await readHistory()
     expect(saved.revision).toBe(revision)
@@ -365,6 +475,7 @@ export async function measureMaskedExposure(
       expect(hiddenFrames).toBe(0)
       expect(heldFrames).toBeGreaterThan(0)
       expect(staleTextureDraws).toBe(0)
+      await expect(canvas).not.toHaveAttribute('data-texture-draft', /.+/)
       await expect(canvas).not.toHaveAttribute('data-masked-texture-key', key!)
     }
     expect(settled).not.toBe(pixels)
@@ -377,14 +488,19 @@ export async function measureMaskedExposure(
       if (i.observed) latency.push(i.observed - i.at)
       if (i.fenced) gpu.push(i.fenced - i.at)
     }
+    const reversed = inputs.slice(16).find((i) => i.observed)?.observed
     drags.push({
+      release,
       moves,
       inputs: inputs.length,
       coalescedOrPendingAtUp: inputs.filter((i) => !i.published).length,
       fenced: inputs.filter((i) => i.fenced).length,
       observed: updates.length,
       durationMs: ms(up - down),
-      longestSilenceMs: ms(Math.max(...gaps([inputs[0].at, ...updates, up]))),
+      longestSilenceMs: ms(Math.max(...gaps([down, ...updates, up]))),
+      latencyMs: stats(inputs.flatMap((i) => (i.observed ? [i.observed - i.at] : []))),
+      frames: inputs.flatMap((i) => (i.frame ? [i.frame] : [])),
+      reversalMs: reversed ? ms(reversed - inputs[16].at) : null,
       ev: last.ev,
       revision,
       releaseToHistoryEventMs: ms(history - up),
@@ -407,12 +523,13 @@ export async function measureMaskedExposure(
     if (texture) {
       await expect(canvas).toHaveAttribute('data-masked-texture-key', key!)
     }
-    expect(await witness()).toBe(pixels)
+    expect(await warmWitness()).toBe(pixels)
   }
   // Never span release, Undo or a new gesture with a gap. Texture can withhold
   // all active draws until the new stack is prepared; absent samples stay null.
   return {
     ...geometry,
+    original: pixels,
     drags,
     inputGapMs: stats(inputGaps),
     fenceLatencyMs: stats(gpu),

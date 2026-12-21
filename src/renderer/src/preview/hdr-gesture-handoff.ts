@@ -93,14 +93,17 @@ export class HdrGestureHandoff {
         this.invalidate()
         return false
       }
-      this.active.commit = structuredClone(commit)
+      this.active.commit = {
+        ...commit,
+        parameters: snapshotPresentationParameters(commit.parameters),
+      }
     } else {
       const alreadyVisible =
         this.visible?.context === observed.context &&
         this.visible.epoch === commit.fromEpoch &&
         sameAdjustments(this.visible.parameters, commit.parameters)
       this.active = {
-        commit: structuredClone(commit),
+        commit: { ...commit, parameters: snapshotPresentationParameters(commit.parameters) },
         context: observed.context,
         feedback: alreadyVisible ? 'presented' : 'needed',
         refinement: 'needed',

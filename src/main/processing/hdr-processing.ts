@@ -261,7 +261,7 @@ async function prepare(
             timings,
           )
           if (!result) return
-          await publishInteractiveFit(output, result, onFirstSurface)
+          await publishInteractiveFit(output, result, onFirstSurface, signal)
           timings.workerInteractiveFitMs = performance.now() - start
         }
       : undefined

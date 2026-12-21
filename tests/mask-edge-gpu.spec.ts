@@ -9,6 +9,7 @@ import { RawGpuRenderer } from '../src/main/gpu/raw-renderer'
 import {
   fitMaskGeometry,
   interactiveFitLevel,
+  publishInteractiveFit,
   renderInteractiveFit,
   renderMaskFit,
 } from '../src/main/gpu/interactive-fit'
@@ -46,6 +47,34 @@ const mask = (): ResolvedMask => ({
   strokes: [],
 })
 const signal = () => new AbortController().signal
+
+test('Fit publication does not turn cancellation or a failed consumer into a storage miss', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'fit-publication-'))
+  const bytes = Buffer.alloc(8)
+  const result = {
+    bytes,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    histogram: undefined,
+  }
+  const abort = new AbortController()
+  abort.abort()
+  const failure = Object.assign(new Error('consumer disconnected'), { code: 'ENOSPC' })
+  let reports = 0
+  const report = async () => {
+    reports++
+    throw failure
+  }
+  try {
+    await expect(publishInteractiveFit(directory, result, report, abort.signal)).rejects.toBe(
+      abort.signal.reason,
+    )
+    expect(reports).toBe(0)
+    await expect(publishInteractiveFit(directory, result, report, signal())).rejects.toBe(failure)
+    expect(reports).toBe(1)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 test('only the disposable Fit grid coarsens when a crop crosses the 32 MiB plane cap', () => {
   const image = { width: 3957, height: 2643 }

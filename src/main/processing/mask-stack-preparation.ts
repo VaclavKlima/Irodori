@@ -48,6 +48,7 @@ export interface MaskStackPreparationResult {
   readonly adapter?: string
   readonly textureJobs: number
   readonly reusedPrefix?: boolean
+  readonly reusedField?: boolean
   readonly memory?: { readonly ramBytes: number; readonly gpuBytes: number }
 }
 const digest = (data: ArrayBufferView) =>
@@ -57,6 +58,7 @@ const digest = (data: ArrayBufferView) =>
 /** Private to a single serialized preview worker. Never shared with export or another source. */
 export interface MaskPreviewScratch {
   parent?: string
+  field?: { key: string; sha256: string; data: Float32Array<ArrayBuffer> }
   prefix?: { key: string; pixels: OrderedPrefix }
   edges?: Map<string, PreparedMaskCoverage>
   fit?: MaskFitSession
@@ -76,6 +78,7 @@ export function retainedMaskBytes(scratch?: MaskPreviewScratch) {
   const prefix = scratch?.prefix?.pixels
   const fit = scratch?.fit
   let bytes =
+    (scratch?.field?.data.byteLength ?? 0) +
     (prefix ? prefix.data.byteLength + prefix.union.byteLength : 0) +
     (fit?.pixels?.byteLength ?? 0) +
     (fit?.key.length ?? 0) * 2
@@ -165,7 +168,28 @@ export async function prepareMaskStack(
   // Fit's 32 MiB plane cap plus the same conservative allowance for an
   // independent 32 MiB encoded coverage cache as native edges above.
   const fitBytes = 32 * 1024 ** 2 + edgeBytes
-  const nativeScratch = (keepEdges ? edgeBytes : 0) + (keepPrefix ? prefixBytes : 0)
+  const prefixScratch = (keepEdges ? edgeBytes : 0) + (keepPrefix ? prefixBytes : 0)
+  // The field enters before the first Texture's coverage, amount and point
+  // edits. Include all earlier operations, the verified parent and geometry.
+  // Prefer existing checkpoints and refuse speculative work under pressure.
+  const fieldBytes = Math.ceil(asset.width / 2) * Math.ceil(asset.height / 2) * 8
+  const earlier = masks.slice(firstTexture + 1)
+  const fieldKey =
+    scratch &&
+    firstTexture >= 0 &&
+    fieldBytes <= 32 * 1024 ** 2 &&
+    spare >= prefixScratch + fieldBytes * 3 + (job.interactiveFit ? fitBytes : 0) &&
+    !earlier.some((root) =>
+      maskCoverageNodes(root).some(
+        (node) => node.base || node.range || node.preparedCoverage || node.preparedRangeBase,
+      ),
+    )
+      ? preparedMaskStackContext({
+          ...job,
+          adjustments: { ...job.adjustments, localMasks: earlier },
+        })
+      : undefined
+  const nativeScratch = prefixScratch + (fieldKey ? fieldBytes * 3 : 0)
   const prefixKey = keepPrefix
     ? preparedMaskStackContext({
         ...job,
@@ -173,6 +197,13 @@ export async function prepareMaskStack(
       })
     : undefined
   if (scratch) {
+    if (
+      scratch.field &&
+      (scratch.field.key !== fieldKey ||
+        scratch.field.data.byteLength !== fieldBytes ||
+        digest(scratch.field.data) !== scratch.field.sha256)
+    )
+      scratch.field = undefined
     if (!keepEdges || scratch.parent !== asset.sha256) scratch.edges = undefined
     if (!prefixKey || scratch.prefix?.key !== prefixKey) scratch.prefix = undefined
     if (
@@ -208,7 +239,10 @@ export async function prepareMaskStack(
       await preview(
         readParent,
         reserve(
-          (scratch?.fit ? fitBytes : 0) + (keepEdges ? edgeBytes : 0) + (saved ? prefixBytes : 0),
+          (scratch?.fit ? fitBytes : 0) +
+            (keepEdges ? edgeBytes : 0) +
+            (saved ? prefixBytes : 0) +
+            (scratch?.field?.data.byteLength ?? 0),
         ),
         scratch?.fit,
       )
@@ -268,6 +302,7 @@ export async function prepareMaskStack(
       pointJob,
       signal,
       prefixKey ? { index: firstTexture, saved } : undefined,
+      fieldKey && !saved ? { index: firstTexture, data: scratch?.field?.data } : undefined,
     )
     const { data: candidate, union, textureJobs } = result
     const memory = {
@@ -319,6 +354,13 @@ export async function prepareMaskStack(
     validatePreparedMaskStack(stack, job)
     if (scratch && prefixKey && result.saved)
       scratch.prefix = { key: prefixKey, pixels: result.saved }
+    const reusedField = !!result.reconstructed && result.reconstructed === scratch?.field?.data
+    if (scratch && fieldKey && result.reconstructed && !reusedField)
+      scratch.field = {
+        key: fieldKey,
+        data: result.reconstructed,
+        sha256: digest(result.reconstructed),
+      }
     complete = true
     return {
       request: { stack, admission: job.admission },
@@ -326,6 +368,7 @@ export async function prepareMaskStack(
       adapter: point.adapter,
       textureJobs,
       reusedPrefix: !!saved,
+      reusedField,
       memory,
     }
   } finally {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { writeFile } from 'node:fs/promises'
+import { lstat, open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import {
@@ -293,8 +293,49 @@ export async function publishInteractiveFit(
   output: string,
   result: NonNullable<Awaited<ReturnType<typeof displayEditedMip>>>,
   report: (progress: HdrFirstSurfaceProgress) => Promise<void>,
+  signal: AbortSignal,
 ) {
-  await writeFile(join(output, 'interactive-fit.rgba16'), result.bytes, { flag: 'wx' })
+  signal.throwIfAborted()
+  const path = join(output, 'interactive-fit.rgba16')
+  let owned
+  try {
+    const file = await open(path, 'wx')
+    try {
+      owned = await file.stat()
+      await file.writeFile(result.bytes, { signal })
+    } finally {
+      await file.close()
+    }
+    signal.throwIfAborted()
+  } catch (error) {
+    // Never unlink the winner of an exclusive-create collision. The worker
+    // owns this request directory, but only the file it actually created.
+    if (owned) {
+      const current = await lstat(path)
+      if (current.dev === owned.dev && current.ino === owned.ino) await rm(path)
+    }
+    signal.throwIfAborted()
+    const code = (error as NodeJS.ErrnoException).code
+    if (
+      !code ||
+      ![
+        'EEXIST',
+        'ENOSPC',
+        'EDQUOT',
+        'EACCES',
+        'EPERM',
+        'EROFS',
+        'EFBIG',
+        'EMFILE',
+        'ENFILE',
+      ].includes(code)
+    )
+      throw error
+    await report({ status: 'declined', reason: `Optional Fit publication failed: ${code}` })
+    signal.throwIfAborted()
+    return
+  }
+  // A damaged result, lost device or failed consumer is not a storage miss.
   await report({ status: 'interactive-fit', sha256: result.sha256, histogram: result.histogram })
 }
 
@@ -561,7 +602,16 @@ async function renderFit(
       : undefined
     const filtered = performance.now()
     timings.workerFitDetailMs = filtered - sampled
-    let data = detail?.frame.data ?? sample.data
+    const data = detail?.frame.data ?? sample.data
+    if (!primeOnly) {
+      texture = device.createTexture({
+        size: [width, height],
+        format: 'rgba32float',
+        usage:
+          (roots.length ? GPUTextureUsage.STORAGE_BINDING : GPUTextureUsage.COPY_DST) |
+          GPUTextureUsage.TEXTURE_BINDING,
+      })
+    }
     if (roots.length) {
       const localMasks = await fitMasks(roots, native, geometry, step, signal)
       const edges = activeNativeMaskEdges({ localMasks })
@@ -596,9 +646,7 @@ async function renderFit(
             edgeCache: session?.edges,
             whiteBalance: hdrAdjustmentMatrix(adjustments, whiteBalance) ?? undefined,
           }
-          data = roots.some((m) => m.texture)
-            ? await point.composeFit(job, level, signal)
-            : (await point.legacy(job, signal)).data
+          await point.composeFit(job, level, signal, texture!)
         } finally {
           await point.close()
         }
@@ -607,13 +655,9 @@ async function renderFit(
     const composed = performance.now()
     timings.workerFitMasksMs = composed - filtered
     signal.throwIfAborted()
-    if (!primeOnly) {
-      texture = device.createTexture({
-        size: [width, height],
-        format: 'rgba32float',
-        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
-      })
-      device.queue.writeTexture({ texture }, data, { bytesPerRow: width * 16 }, [width, height])
+    if (texture) {
+      if (!roots.length)
+        device.queue.writeTexture({ texture }, data, { bytesPerRow: width * 16 }, [width, height])
       const image = { width: crop.width, height: crop.height }
       result = await displayEditedMip(
         {

@@ -1,5 +1,10 @@
 # Comparing masks on an edited RAW ([#46](https://github.com/VaclavKlima/Irodori/issues/46))
 
+The [PR #252 review comparison](edited-preview-review.md) follows this
+checkpoint. It covers live raster Texture feedback, numeric mask drafts,
+uncached Fit publication, native readiness and the remaining stalls.
+The measurements below describe the earlier implementations.
+
 **Mac implementation:** the [active Fit session](#implementation-boundaries)
 reduced the median for [four unseen combinations](#matched-mask-eye-results-on-the-m4-pro)
 from 803 to 255 ms on the final ten-click run, with zero animation

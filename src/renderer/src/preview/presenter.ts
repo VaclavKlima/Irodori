@@ -11,8 +11,17 @@ import {
 import { rasterAdjustmentShader } from '../../../shared/raster-adjustments-shader'
 import { hasLocalMasks, localMasksGlslFor, MASK_GPU_TEXTURE_WIDTH } from '../../../shared/masks-gpu'
 import { WebGlMaskBaseAtlas } from './mask-base-assets'
-import { snapshotPresentationParameters, snapshotPreviewGeometry } from './preview-adjustments'
-import { emptyMaskAtlas, PreviewMaskPlans } from './preview-mask-plan'
+import {
+  previewValues,
+  snapshotPresentationParameters,
+  snapshotPreviewGeometry,
+} from './preview-adjustments'
+import {
+  emptyMaskAtlas,
+  maskValueWrites,
+  PreviewMaskPlans,
+  type PreviewMaskPlan,
+} from './preview-mask-plan'
 import { preparedToneCurves, type CompiledToneCurves } from '../../../shared/tone-curves'
 import { packToneCurves, TONE_CURVE_PARAMETER_BYTES } from '../../../shared/tone-curves-gpu'
 import { neutralColorMixer } from '../../../shared/color-mixer'
@@ -27,6 +36,8 @@ import { imageStatistics, type ImageStatistics } from '../../../shared/statistic
 import { reduceHdrMask } from '../../../shared/hdr-statistics'
 import { pointOnlyMaskAdjustments } from '../../../shared/masked-texture'
 import { PreparedRasterOverlay } from './prepared-raster-overlay'
+import { rasterDraftPlan, RasterTextureDraft } from './raster-texture-draft'
+import { HdrEditQueue } from './hdr-edit-queue'
 import {
   rasterOverlayBytes,
   rasterPreviewGpuBytes,
@@ -35,6 +46,12 @@ import {
 } from '../../../shared/raster-preview-resources'
 type ClippingMask = ReturnType<typeof reduceHdrMask>
 type ComparisonMode = 'after' | 'before' | 'split'
+interface DraftOwner {
+  photoId: string
+  revision: number
+  target: number
+  epoch: number
+}
 
 const vertex = `#version 300 es
 void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0, 1); }`
@@ -159,12 +176,18 @@ export class PreviewPresenter {
         this.localMaskBaseReservation.vramBytes +
         this.histogramBytes +
         this.clippingReservation.vramBytes +
+        this.draftBytes +
         this.preparedGpuBytes +
         this.retiringBeforeBytes,
     }
   }
   private gl: WebGL2RenderingContext | null = null
   private preparedOverlay?: PreparedRasterOverlay
+  private draftProgramSource?: string
+  private draft?: RasterTextureDraft
+  private draftBytes = 0
+  private draftGesture?: string
+  private readonly drafts = new HdrEditQueue<() => void>()
   private preparedController?: AbortController
   private preparedWork?: Promise<void>
   private preparedGpuBytes = 0
@@ -184,7 +207,7 @@ export class PreviewPresenter {
   private localMaskBytes = 0
   private localMaskTexture?: WebGLTexture
   private readonly localMaskPlans = new PreviewMaskPlans()
-  private localMaskUploaded?: Float32Array<ArrayBuffer>
+  private localMaskUploaded?: PreviewMaskPlan
   private localMaskBaseKey = ''
   private localMaskBaseAtlas?: WebGlMaskBaseAtlas
   private localMaskBaseReservation = { ramBytes: 0, vramBytes: 0 }
@@ -390,6 +413,7 @@ export class PreviewPresenter {
           pixelGridGlsl,
           'if(maskValidation&&!maskInvalid)discard;\nif(histogramPass)return;\n' + pixelGridGlsl,
         )
+      if (this.working?.preparedMasks) this.draftProgramSource = source
       for (const [kind, code] of [
         [gl.VERTEX_SHADER, vertex],
         [gl.FRAGMENT_SHADER, source],
@@ -477,6 +501,7 @@ export class PreviewPresenter {
         this.localMaskBaseReservation.vramBytes +
         this.histogramBytes +
         this.clippingReservation.vramBytes +
+        this.draftBytes +
         this.preparedGpuBytes +
         this.retiringBeforeBytes,
     )
@@ -496,6 +521,10 @@ export class PreviewPresenter {
   setWorking(frame: WorkingFrame) {
     if (!this.gl) throw new Error('Floating-point GPU raster presentation is unavailable.')
     if (this.working === frame) return
+    this.endTextureDraft()
+    this.draft?.dispose()
+    this.draft = undefined
+    this.draftBytes = 0
     this.completedGeometry = undefined
     this.histogramPublished = ''
     if (this.histogramBusy) this.histogramQueued = true
@@ -725,6 +754,7 @@ export class PreviewPresenter {
     if (enabled && !changedContext) this.redrawLatest()
   }
   private redrawLatest() {
+    if (this.draftGesture) return
     const latest = this.view
     if (latest && latest.clippingContext === this.clippingContext)
       this.draw(latest.image, latest.viewport, latest.view, latest.parameters)
@@ -803,16 +833,110 @@ export class PreviewPresenter {
     gl.uniform1i(location('clippingPass'), 0)
     return program
   }
+  /** One in-flight GL submission. Inputs arriving before its fence replace
+   * only the pending request, never the pixels of a newer gesture. */
+  drawTextureDraft(parameters: AdjustmentParameters, owner: DraftOwner) {
+    const base = this.view
+    if (
+      !this.draft ||
+      !base ||
+      !base.view.fit ||
+      this.comparison.mode !== 'after' ||
+      !this.preparedOverlay ||
+      this.preparedPending ||
+      this.disposed ||
+      base.parameters.localMasks !== parameters.localMasks
+    )
+      return
+    this.draftGesture ??= crypto.randomUUID()
+    const draft = this.draft
+    this.drafts.request(() => {
+      if (this.view !== base || draft !== this.draft || !this.draftGesture) return
+      this.render(
+        base.image,
+        base.viewport,
+        base.view,
+        { ...parameters, maskGeometry: base.parameters.maskGeometry },
+        { draft, owner },
+      )
+    }, 'interactive')
+    this.submitDraft()
+  }
+  private submitDraft() {
+    const next = this.drafts.take()
+    if (!next) return
+    const gl = this.gl
+    if (!gl || this.disposed) {
+      this.drafts.finish(next)
+      return
+    }
+    try {
+      next.value()
+    } catch (error) {
+      this.endTextureDraft()
+      this.lost(String(error))
+    } finally {
+      // Queue completion alone does not mean the browser has composited the
+      // buffer. Give a completed draw one paint opportunity before reuse.
+      void glCompletion(gl).then(() => {
+        if (this.disposed) return
+        requestAnimationFrame(() =>
+          setTimeout(() => {
+            this.drafts.finish(next)
+            if (!this.disposed && this.drafts.hasPending) this.submitDraft()
+          }, 0),
+        )
+      })
+    }
+  }
+  endTextureDraft() {
+    if (!this.draftGesture) return
+    this.draftGesture = undefined
+    this.drafts.invalidate()
+    delete this.canvas.dataset.textureDraft
+  }
   draw(image: Size, viewport: Size, view: View, input: AdjustmentParameters) {
+    if (this.disposed) return
+    if (
+      this.gl &&
+      !this.preparedOverlay &&
+      this.comparison.mode === 'after' &&
+      view.fit &&
+      this.canvas.dataset.gesturing === 'true' &&
+      previewValues(input.localMasks)
+    ) {
+      const frame = this.working
+      const parameters = snapshotPresentationParameters(input)
+      this.drafts.request(() => {
+        if (this.working === frame && this.canvas.dataset.gesturing === 'true')
+          this.render(image, viewport, view, parameters)
+      }, 'interactive')
+      this.submitDraft()
+      return
+    }
+    this.drafts.invalidate()
+    this.render(image, viewport, view, input)
+  }
+  private draftSerial = 0
+  private render(
+    image: Size,
+    viewport: Size,
+    view: View,
+    input: AdjustmentParameters,
+    feedback?: { draft: RasterTextureDraft; owner: DraftOwner },
+  ) {
     if (this.disposed || !viewport.width || !viewport.height) return
+    const draft = feedback?.draft
     const parameters = snapshotPresentationParameters(input)
-    this.view = { image, viewport, view, parameters, clippingContext: this.clippingContext }
+    if (!draft)
+      this.view = { image, viewport, view, parameters, clippingContext: this.clippingContext }
     if (
       this.preparedPending ||
       (this.preparedFailedFrame && this.preparedFailedFrame === this.working)
     )
       return
     if (
+      !draft &&
       this.preparedOverlay &&
       this.preparedOverlay.descriptor.pointKey !== adjustmentPixelKey(parameters)
     ) {
@@ -843,7 +967,9 @@ export class PreviewPresenter {
         this.working &&
         this.comparison.mode !== 'before' &&
         (creativeColorActive(colour) || !curves.identity || masks),
-      program = creative ? this.prepareCreativeProgram() : (this.spatialProgram ?? this.program)
+      program =
+        draft?.program ??
+        (creative ? this.prepareCreativeProgram() : (this.spatialProgram ?? this.program))
     if (creative && !program) {
       this.view = {
         image: { ...image },
@@ -895,6 +1021,29 @@ export class PreviewPresenter {
     if (this.canvas.width !== width) this.canvas.width = width
     if (this.canvas.height !== height) this.canvas.height = height
     if (gl && program) {
+      if (
+        !draft &&
+        !this.draft &&
+        this.draftProgramSource &&
+        maskPlan &&
+        this.preparedOverlay &&
+        this.budget?.editorAdapter !== undefined &&
+        view.fit &&
+        this.comparison.mode === 'after'
+      ) {
+        const plan = rasterDraftPlan(image, parameters.localMasks!)
+        if (plan) {
+          this.draftBytes = plan.bytes
+          try {
+            this.checkSize(image.width, image.height, RASTER_FLOAT_MIP_BYTES_PER_PIXEL)
+          } catch {
+            // Optional feedback must not crowd out the canonical working image.
+            this.draftBytes = 0
+          }
+          if (this.draftBytes)
+            this.draft = new RasterTextureDraft(gl, this.draftProgramSource, plan)
+        }
+      }
       gl.viewport(0, 0, width, height)
       gl.useProgram(program)
       const location = (name: string) => gl.getUniformLocation(program, name)
@@ -910,37 +1059,61 @@ export class PreviewPresenter {
           this.localMaskTexture ??= gl.createTexture() ?? undefined
           if (!this.localMaskTexture) throw new Error('Local mask GPU texture allocation failed.')
           gl.bindTexture(gl.TEXTURE_2D, this.localMaskTexture)
-          if (this.localMaskUploaded !== maskPlan.packed) {
-            const packed = maskPlan.packed,
-              height = Math.ceil(packed.length / 4 / MASK_GPU_TEXTURE_WIDTH),
-              data = new Float32Array(height * MASK_GPU_TEXTURE_WIDTH * 4)
-            if (height > gl.getParameter(gl.MAX_TEXTURE_SIZE))
-              throw new Error('Local mask geometry exceeds GPU texture limits.')
-            this.localMaskBytes = data.byteLength
-            this.checkSize(image.width, image.height, ((16 * 4) / 3) * (this.beforeSource ? 2 : 1))
-            data.set(packed)
-            gl.texImage2D(
-              gl.TEXTURE_2D,
-              0,
-              gl.RGBA32F,
-              MASK_GPU_TEXTURE_WIDTH,
-              height,
-              0,
-              gl.RGBA,
-              gl.FLOAT,
-              data,
-            )
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-            this.localMaskUploaded = packed
+          if (this.localMaskUploaded !== maskPlan) {
+            const writes = maskValueWrites(this.localMaskUploaded, maskPlan)
+            if (writes) {
+              for (const { offset, data } of writes) {
+                const texel = offset / 4
+                gl.texSubImage2D(
+                  gl.TEXTURE_2D,
+                  0,
+                  texel % MASK_GPU_TEXTURE_WIDTH,
+                  Math.floor(texel / MASK_GPU_TEXTURE_WIDTH),
+                  1,
+                  1,
+                  gl.RGBA,
+                  gl.FLOAT,
+                  data,
+                )
+              }
+            } else {
+              const packed = maskPlan.packed,
+                height = Math.ceil(packed.length / 4 / MASK_GPU_TEXTURE_WIDTH),
+                data = new Float32Array(height * MASK_GPU_TEXTURE_WIDTH * 4)
+              if (height > gl.getParameter(gl.MAX_TEXTURE_SIZE))
+                throw new Error('Local mask geometry exceeds GPU texture limits.')
+              this.localMaskBytes = data.byteLength
+              this.checkSize(
+                image.width,
+                image.height,
+                ((16 * 4) / 3) * (this.beforeSource ? 2 : 1),
+              )
+              data.set(packed)
+              gl.texImage2D(
+                gl.TEXTURE_2D,
+                0,
+                gl.RGBA32F,
+                MASK_GPU_TEXTURE_WIDTH,
+                height,
+                0,
+                gl.RGBA,
+                gl.FLOAT,
+                data,
+              )
+              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+            }
+            this.localMaskUploaded = maskPlan
           }
           gl.uniform1i(location('localMaskData'), 2)
         }
       }
       if (creative) gl.uniform4fv(location('creativeColorData[0]'), packCreativeColor(colour!))
-      if (creative && this.uploadedCurves !== curves) {
+      // Uniform values belong to the linked program, not the GL context.
+      // A draft neither inherits nor invalidates the canonical curve upload.
+      if (creative && (draft || this.uploadedCurves !== curves)) {
         gl.uniform4fv(location('toneCurveData[0]'), packToneCurves(curves))
-        this.uploadedCurves = curves
+        if (!draft) this.uploadedCurves = curves
       }
       const bindPresentation = (activeProgram: WebGLProgram, mode: ComparisonMode) => {
         gl.useProgram(activeProgram)
@@ -993,8 +1166,9 @@ export class PreviewPresenter {
         )
       }
       bindPresentation(program, this.comparison.mode)
+      draft?.prepare(image)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
-      if (this.preparedOverlay && this.working)
+      if (!draft && this.preparedOverlay && this.working)
         this.preparedOverlay.draw(image, viewport, view, this.working.transform, this.comparison)
       if (creative && this.comparison.mode === 'split') {
         // Full Before and split Before share the same program, source and sampling.
@@ -1072,7 +1246,11 @@ export class PreviewPresenter {
                 latest.viewport,
                 latest.view,
               ])
-          if (this.working === validatedSource && currentKey === validationKey && invalid)
+          if (
+            this.working === validatedSource &&
+            (draft || currentKey === validationKey) &&
+            invalid
+          )
             this.lost(
               'Local adjustment processing produced non-finite pixels. Reduce the local adjustments.',
             )
@@ -1083,6 +1261,26 @@ export class PreviewPresenter {
             this.redrawLatest()
         }
         this.localMaskQueryTimer = setTimeout(poll, 1)
+      }
+      // Drafts never advance normal receipts, geometry, analysis or the
+      // prepared overlay. The original drawing buffer can stay for handoff.
+      if (feedback) {
+        this.canvas.dataset.textureDraft = JSON.stringify({
+          ...feedback.owner,
+          gesture: this.draftGesture,
+          serial: ++this.draftSerial,
+          exposure: parameters.exposureEv,
+          recipe: adjustmentPixelKey({
+            ...parameters,
+            localMasks: undefined,
+            maskGeometry: undefined,
+          }),
+          dpr,
+          width,
+          height,
+          stack: this.preparedOverlay!.descriptor.key,
+        })
+        return
       }
       if (
         !this.comparisonReadOnly &&
@@ -1520,6 +1718,7 @@ export class PreviewPresenter {
   }
   dispose() {
     if (this.disposed) return
+    this.endTextureDraft()
     this.localMaskBaseAtlas?.dispose()
     const gl = this.gl,
       drained = Promise.all([
@@ -1536,6 +1735,8 @@ export class PreviewPresenter {
       this.uploadedSourceGpuBytes = 0
     })
     this.disposed = true
+    this.draft?.dispose()
+    this.draft = undefined
     this.localMaskPlans.clear()
     this.localMaskUploaded = undefined
     this.preparedController?.abort()

@@ -204,6 +204,119 @@ test('preview reuses only an unchanged lower Texture prefix and matches a fresh 
   expect(lower.request!.stack.key).not.toBe(warm.request!.stack.key)
 })
 
+test('one reconstructed Texture field survives amount edits, never a changed entering prefix', async ({}, info) => {
+  const entry = reference.cases.find((c) => c.id === 'raster-single-active')!
+  const f = await fixture(info.outputPath('amount'), entry)
+  const scratch: MaskPreviewScratch = {}
+  const root = f.job.adjustments.localMasks![0]
+  const lower = {
+    ...root,
+    id: crypto.randomUUID(),
+    texture: 0,
+    light: { ...root.light, contrast: 4 },
+  }
+  let serial = 0
+  const run = async (
+    amount: number,
+    exposureEv = 0,
+    contrast = 4,
+    identity = f.job.parent.identity,
+  ) => {
+    const job = {
+      ...f.job,
+      parent: { ...f.job.parent, identity },
+      adjustments: {
+        ...f.job.adjustments,
+        exposureEv,
+        localMasks: [
+          { ...root, texture: amount },
+          { ...lower, light: { ...lower.light, contrast } },
+        ],
+      },
+    }
+    const compute = async (owner?: MaskPreviewScratch) => {
+      const path = info.outputPath(`field-${++serial}`)
+      await mkdir(path)
+      return prepareMaskStack(path, job, new AbortController().signal, owner)
+    }
+    const result = await compute(scratch)
+    const control = await compute()
+    expect(result.request!.stack.key).toBe(control.request!.stack.key)
+    expect(result.request!.stack.candidate.sha256).toBe(control.request!.stack.candidate.sha256)
+    expect(result.request!.stack.union.sha256).toBe(control.request!.stack.union.sha256)
+    return !!result.reusedField
+  }
+  expect(await run(25)).toBe(false)
+  expect(scratch.field?.data.byteLength).toBe(
+    Math.ceil(entry.width / 2) * Math.ceil(entry.height / 2) * 8,
+  )
+  expect(await run(-25)).toBe(true)
+  expect(await run(-24, 0.5)).toBe(false)
+  expect(await run(-23, 0.5, 8)).toBe(false)
+  expect(await run(-22, 0.5, 8, 'e'.repeat(64))).toBe(false)
+  scratch.field!.data[0] = NaN
+  expect(await run(-21, 0.5, 8, 'e'.repeat(64))).toBe(false)
+})
+
+test('Fit-only file collision leaves the native ordered stack and foreign file intact', async ({}, info) => {
+  const entry = reference.cases.find((c) => c.id === 'scene-signed-partial-alpha')!
+  const width = 128,
+    height = 96
+  const f = await fixture(info.outputPath('fit-collision'), {
+    ...entry,
+    width,
+    height,
+    rgba: Array.from({ length: width * height * 4 }, (_, i) => entry.rgba[i % entry.rgba.length]),
+  })
+  let worker = new PreviewProcess(resolve('out/main/preview-worker.js'))
+  const run = async (fit: boolean) => {
+    const path = info.outputPath(fit ? 'collision' : 'control')
+    await mkdir(path)
+    const file = join(path, 'interactive-fit.rgba16')
+    const progress: string[] = []
+    if (fit) await writeFile(file, 'foreign')
+    const result = await worker.prepareMaskStack(
+      path,
+      {
+        ...f.job,
+        interactiveFit: fit
+          ? {
+              revision: 1,
+              originalSha256: f.job.parent.identity,
+              viewport: {
+                viewport: {
+                  width: width / 4,
+                  height: height / 4,
+                },
+                dpr: 1,
+                target: SDR_TARGET,
+              },
+            }
+          : undefined,
+      },
+      new AbortController().signal,
+      async (message) => {
+        progress.push(message.status === 'declined' ? message.reason : message.status)
+      },
+    )
+    if (fit) {
+      expect(progress).toEqual([expect.stringMatching(/Fit.*EEXIST/)])
+      expect(await readFile(file, 'utf8')).toBe('foreign')
+    }
+    const { candidate, union } = result.request!.stack
+    return [candidate.sha256, union.sha256, result.textureJobs]
+  }
+  try {
+    const control = await run(false)
+    // Both arms start cold. A shared worker could reuse a lower Texture prefix.
+    await worker.close()
+    worker = new PreviewProcess(resolve('out/main/preview-worker.js'))
+    expect(await run(true)).toEqual(control)
+  } finally {
+    await worker.close()
+  }
+})
+
 test('a retained mask Fit cannot authorize native pixels or bypass a tighter admission', async ({}, info) => {
   const entry = reference.cases.find((c) => c.id === 'scene-signed-partial-alpha')!
   const f = await fixture(info.outputPath('fit-owner'), entry)

@@ -1664,6 +1664,7 @@ test('a cold Fit offer is bounded, valid only for its active revision and never 
   const selected = nativePreparationOptions()
   selected.noiseReduction = { version: 1, luminance: 12, chroma: 32 }
   const root = test.info().outputPath('cold-fit')
+  let publishedChecks = 0
   const fit = { viewport: { width: 32, height: 24 }, dpr: 2, target: SDR_TARGET }
   const pixels = Buffer.alloc(64 * 48 * 8, 24)
   const sha256 = createHash('sha256').update(pixels).digest('hex')
@@ -1700,6 +1701,15 @@ test('a cold Fit offer is bounded, valid only for its active revision and never 
     },
     undefined,
     async () => structuredClone(selected),
+    undefined,
+    undefined,
+    () => {
+      publishedChecks++
+      return {
+        revision: selected.revision,
+        sourceSha256: mode === 'replaced' ? ids[2] : selected.sourceSha256,
+      }
+    },
   )
   cache.installFirstSurface({
     policy: async () => nativePreparationPolicy(4096, 1),
@@ -1722,7 +1732,7 @@ test('a cold Fit offer is bounded, valid only for its active revision and never 
         dpr: 8,
       }),
     ).rejects.toThrow(/extent/)
-    for (mode of ['valid', 'short', 'corrupt', 'stale', 'retry']) {
+    for (mode of ['valid', 'short', 'corrupt', 'replaced', 'stale', 'retry']) {
       const token = randomUUID()
       await expect(
         cache.requestHdr(ids[0], token, mode === 'retry', 'sdr', undefined, reservation, fit),
@@ -1732,6 +1742,7 @@ test('a cold Fit offer is bounded, valid only for its active revision and never 
       expect(await readdir(join(root, PREVIEW_VERSION))).toEqual([])
       await cache.release(token)
     }
+    expect(publishedChecks).toBe(3)
     mode = 'cancel'
     const token = randomUUID()
     const pending = cache.requestHdr(ids[0], token, false, 'sdr', undefined, reservation, fit)

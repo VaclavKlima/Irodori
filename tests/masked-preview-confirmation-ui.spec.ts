@@ -8,10 +8,105 @@ import { setEditorContentSize } from './editor-window-size.helpers'
 import { identityCrop } from '../src/shared/crop'
 import { PREVIEW_ASSET_VERSION } from '../src/shared/preview-frame'
 import { join } from 'node:path'
-import { readdir, readFile } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { testUiMode } from '../scripts/test-ui-mode.mjs'
 import { createHash } from 'node:crypto'
 import { foregroundTest } from './foreground'
+import { measureDepthControl } from './masked-controls.helpers'
+
+test(
+  'live Depth Blur focus and radius on the saved eight-mask RAW',
+  foregroundTest('Measure trusted controls through the displayed depth Photo, not the map.'),
+  async ({ irodori }, info) => {
+    test.setTimeout(210000)
+    const { page, app } = irodori
+    await setEditorContentSize(app, page, 1440, 900)
+    const { raw, saved } = await prepareEightMasks(irodori, true)
+    await page.getByRole('button', { name: `Select ${raw.filename}`, exact: true }).click()
+    const main = page.getByTestId('main-preview')
+    await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
+    await expect(main).toHaveAttribute('data-presented-settings-revision', String(saved.revision), {
+      timeout: 60000,
+    })
+    // A downstream change must reuse the same already blurred linear file,
+    // not merely regenerate equal pixels. The mask rendition must change.
+    const parent = async () => {
+      const cache = join(
+        irodori.userDataDir,
+        'folder-library-v1/cache/previews',
+        PREVIEW_ASSET_VERSION,
+      )
+      const parents = []
+      for (const name of (await readdir(cache)).filter((n) => n.startsWith(raw.id))) {
+        const path = join(cache, name)
+        const entry = JSON.parse(await readFile(join(path, 'entry.json'), 'utf8'))
+        if (!entry.linear || entry.crop || entry.detailSource) continue
+        const { ino, mtimeMs } = await stat(join(path, 'linear.f32'))
+        parents.push({ ino, mtimeMs, hash: entry.linear.sha256 })
+      }
+      expect(parents).toHaveLength(1)
+      return parents[0]
+    }
+    const source = await parent()
+    const original = await main.getAttribute('data-masked-texture-key')
+    const warm = await page.evaluate(
+      async ({ photoId, revision }) => {
+        const started = performance.now()
+        const next = await window.irodori.updateEdits(photoId, { exposureEv: 0.1 }, revision)
+        let fitMs: number | undefined
+        while (performance.now() - started < 60000) {
+          await new Promise(requestAnimationFrame)
+          const quick = document.querySelector<HTMLElement>('[data-testid="edited-view"]')
+          if (
+            quick?.dataset.revision === String(next.revision) &&
+            getComputedStyle(quick).visibility === 'visible'
+          )
+            fitMs ??= performance.now() - started
+          const c = document.querySelector<HTMLElement>('[data-testid="main-preview"]')
+          if (
+            c?.dataset.presentedSettingsRevision === String(next.revision) &&
+            c.dataset.editing === 'ready' &&
+            c.dataset.quality === 'normal' &&
+            getComputedStyle(c).visibility === 'visible'
+          )
+            return { fitMs, nativeMs: performance.now() - started }
+        }
+        throw new Error('No downstream native result on the saved blur.')
+      },
+      { photoId: raw.id, revision: saved.revision },
+    )
+    expect(await parent()).toEqual(source)
+    await expect(main).not.toHaveAttribute('data-masked-texture-key', original!)
+    info.annotations.push({ type: 'depth-parent', description: JSON.stringify(warm) })
+    await page.evaluate(({ photoId, revision }) => window.irodori.undoEdit(photoId, revision), {
+      photoId: raw.id,
+      revision: saved.revision + 1,
+    })
+    await expect(main).toHaveAttribute(
+      'data-presented-settings-revision',
+      String(saved.revision + 2),
+      { timeout: 60000 },
+    )
+    await expect(main).toHaveAttribute('data-masked-texture-key', original!)
+    expect(await parent()).toEqual(source)
+    await activateButton(page.getByRole('tab', { name: 'Blur', exact: true }))
+    const panel = page.getByRole('region', { name: 'Depth Blur' })
+    await activateButton(panel.getByRole('button', { name: 'Edit depth map' }))
+    const surface = page.getByTestId('depth-surface')
+    await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60000 })
+    await activateButton(panel.getByRole('button', { name: 'Photo', exact: true }))
+    await expect(surface).toHaveAttribute('data-depth-view', 'photo', { timeout: 60000 })
+    await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60000 })
+    for (const name of ['Far focus boundary', 'Background blur']) {
+      const result = await measureDepthControl(
+        irodori,
+        panel.getByRole('slider', { name, exact: true }),
+        name.startsWith('Far'),
+      )
+      info.annotations.push({ type: 'depth-control', description: JSON.stringify(result) })
+    }
+  },
+)
 
 test('cold Fit shows the saved eight-mask RAW before native detail without caching the draft', async ({
   irodori,
@@ -140,17 +235,36 @@ async function checkNavigation(irodori: DesktopSession, info: TestInfo) {
     const samples = []
     for (const photo of photos) {
       const sample = await select(photo.filename).evaluate(async (button, id) => {
+        const early = () => document.querySelector<HTMLElement>('[data-testid="edited-view"]')
+        const visible = (el: Element) => getComputedStyle(el).visibility === 'visible'
+        const prior = early()?.dataset.fencedAt
+        let hiddenFrames = 0,
+          priorFrames = 0,
+          staleFrames = 0
         const start = performance.now()
         ;(button as HTMLButtonElement).click()
         while (performance.now() - start < 20000) {
           await new Promise(requestAnimationFrame)
-          const quick = document.querySelector<HTMLElement>('[data-testid="edited-view"]')
-          if (quick?.dataset.photoId === id && getComputedStyle(quick).visibility === 'visible') {
+          const quick = early()
+          const shown = quick && visible(quick)
+          if (!shown) {
+            const others = document.querySelectorAll(
+              '[data-testid="main-preview"],[data-testid="retained-preview"],[data-testid="bitmap-handoff"],[data-testid="preview-placeholder"]',
+            )
+            if (!Array.from(others).some(visible)) hiddenFrames++
+          } else if (quick.dataset.photoId !== id || quick.dataset.revision !== '2') {
+            if (prior && quick.dataset.fencedAt === prior) priorFrames++
+            else staleFrames++
+          }
+          if (shown && quick.dataset.photoId === id) {
             const { cache, revision, targetGeneration } = quick.dataset
             await new Promise(requestAnimationFrame)
             const elapsed = performance.now() - start
             const target = await window.irodori.getDisplayState()
             return {
+              hiddenFrames,
+              priorFrames,
+              staleFrames,
               cache,
               revision,
               elapsed,
@@ -174,6 +288,7 @@ async function checkNavigation(irodori: DesktopSession, info: TestInfo) {
         throw new Error('No matching early frame for the selected photograph.')
       }, photo.id)
       expect(sample).toMatchObject({
+        staleFrames: 0,
         revision: '2',
         histogram: true,
         editing: false,

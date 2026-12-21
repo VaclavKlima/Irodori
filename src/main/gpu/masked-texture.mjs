@@ -275,6 +275,16 @@ export async function createTextureGpu(borrowed) {
         current.numeric = allocate(resident ? 4 : pixels * 4, storage)
         current.invalid = allocate(4, storage)
         current.invalidRead = allocate(4, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST)
+        const fieldBytes = sizes[1][0] * sizes[1][1] * 8
+        current.reconstructed = allocate(fieldBytes, storage)
+        if (resident?.field) {
+          if (!(resident.field instanceof Float32Array) || resident.field.byteLength !== fieldBytes)
+            throw new Error('Invalid reconstructed Texture field.')
+          device.queue.writeBuffer(current.reconstructed, 0, resident.field)
+          // The feature pass and all 97 anchors ran for this exact input.
+          // Composite still checks the newly scaled result on the device.
+          return { estimatedGpuBytes, estimatedRamBytes }
+        }
         current.original = sizes.map(([w, h]) => allocate(w * h * 8, storage))
         current.remapped = sizes.map(([w, h]) => allocate(w * h * 8, storage))
         current.temporary = allocate(temporaryBytes, storage)
@@ -282,7 +292,6 @@ export async function createTextureGpu(borrowed) {
           undefined,
           ...[1, 2].map((j) => allocate(sizes[j][0] * sizes[j][1] * 8, storage)),
         ]
-        current.reconstructed = allocate(sizes[1][0] * sizes[1][1] * 8, storage)
         if (!resident)
           device.queue.writeBuffer(current.source, 0, data.buffer, data.byteOffset, data.byteLength)
         const started = performance.now()
@@ -395,6 +404,7 @@ export async function createTextureGpu(borrowed) {
         await fence(signal)
         current.preparationMs = performance.now() - started
         return {
+          ...(resident?.capture && { reconstructed: current.reconstructed }),
           adapter,
           estimatedGpuBytes,
           estimatedRamBytes,

@@ -106,23 +106,40 @@ function productionPrefix(domain, adjustments, useMasks, bases = false) {
   return { source, creative, curves, color, compiledCurves }
 }
 
-const controlsDeclaration = `
+function proofControls(destination) {
+  return `
 struct ProofControl { size:vec4u }
 @group(0) @binding(7) var<uniform> proof:ProofControl;
+${destination ? '@group(0) @binding(9) var composed:texture_storage_2d<rgba32float,write>;' : ''}
 fn proofFinite(rgb:vec3f)->bool { return all((bitcast<vec3u>(rgb)&vec3u(0x7f800000u))!=vec3u(0x7f800000u)); }
 fn proofStore(index:u32,rgb:vec3f,alpha:f32) {
  let bits=bitcast<u32>(alpha);
  if(!proofFinite(rgb)||(bits&0x7fffffffu)>0x3f800000u||((bits&0x80000000u)!=0u&&bits!=0x80000000u)){atomicAdd(&result.peak,1u);}
- result.values[index*4u]=bitcast<u32>(rgb.r);
+ ${
+   destination
+     ? 'textureStore(composed,vec2u(index%proof.size.y,index/proof.size.y),vec4f(rgb,alpha));'
+     : `result.values[index*4u]=bitcast<u32>(rgb.r);
  result.values[index*4u+1u]=bitcast<u32>(rgb.g);
  result.values[index*4u+2u]=bitcast<u32>(rgb.b);
- result.values[index*4u+3u]=bitcast<u32>(alpha);
+ result.values[index*4u+3u]=bitcast<u32>(alpha);`
+ }
 }
 `
+}
 const numericDeclaration = '@group(0) @binding(8) var<storage,read> numericCoverage:array<f32>;'
 
 // The full shader's helper/parameter declarations remain the actual producer's.
-function shaderFor(kind, domain, prefix, numeric, resident = false, textured = false, fit = false) {
+function shaderFor(
+  kind,
+  domain,
+  prefix,
+  numeric,
+  resident = false,
+  textured = false,
+  fit = false,
+  destination = false,
+) {
+  const controlsDeclaration = proofControls(destination)
   const scene = domain !== 'raster',
     white = scene ? '1.' : 'u.values[8].x'
   const globalExpression =
@@ -342,6 +359,15 @@ export async function createOrderedPointGpu(borrowed) {
                 },
               ]
             : []),
+          ...(spec.destination
+            ? [
+                {
+                  binding: 9,
+                  visibility: globalThis.GPUShaderStage.COMPUTE,
+                  storageTexture: { access: 'write-only', format: 'rgba32float' },
+                },
+              ]
+            : []),
           ...spec.outputs.map((output) => ({
             binding: output.binding,
             visibility: globalThis.GPUShaderStage.COMPUTE,
@@ -410,6 +436,7 @@ export async function createOrderedPointGpu(borrowed) {
             resource: (spec.maskAtlas.texture ?? atlas).createView({ dimension: '2d-array' }),
           })
         }
+        if (spec.destination) entries.push({ binding: 9, resource: spec.destination.createView() })
         const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }),
           encoder = device.createCommandEncoder(),
           pass = encoder.beginComputePass()
@@ -465,7 +492,7 @@ export async function createOrderedPointGpu(borrowed) {
     }
   }
 
-  async function point(kind, job, signal, resident) {
+  async function point(kind, job, signal, resident, destination) {
     const pixels = shape(job),
       root = kind === 'root',
       input = root ? job.previous : job.data
@@ -532,7 +559,9 @@ export async function createOrderedPointGpu(borrowed) {
     const outputs = [
       {
         binding: 2,
-        bytes: 4 + pixels * 16,
+        // The output texture is caller-owned and already admitted by Fit.
+        // Retain the status word and minimum array element of the proof.
+        bytes: destination ? 8 : 4 + pixels * 16,
         copyTo: kind === 'legacy' ? undefined : resident?.previous,
       },
     ]
@@ -569,7 +598,9 @@ export async function createOrderedPointGpu(borrowed) {
         !!resident,
         !!resident?.candidate || fit,
         fit,
+        !!destination,
       ),
+      destination,
       entry: kind === 'global' ? 'proofGlobal' : kind === 'legacy' ? 'proofLegacy' : 'proofRoot',
       inputs,
       outputs,
@@ -580,7 +611,7 @@ export async function createOrderedPointGpu(borrowed) {
     check(words[0] === 0, 'nonfinite point/composite output; no precision repair')
     return {
       ...result,
-      data: new Float32Array(words.slice(1).buffer),
+      data: destination ? undefined : new Float32Array(words.slice(1).buffer),
       ...(root && !resident
         ? { coverage: new Float32Array(copyWords(result.results[1]).buffer) }
         : {}),
@@ -590,7 +621,7 @@ export async function createOrderedPointGpu(borrowed) {
 
   // The resident stack shares the same production WGSL as the individual operator
   // tests. It owns one rolling prefix and one union, not one RGBA plane per mask.
-  async function compose(job, signal, checkpoint, fitLevel) {
+  async function compose(job, signal, checkpoint, fitLevel, destination, field) {
     const pixels = shape(job)
     rgba(job.data, pixels)
     const packed = await masks(job, signal)
@@ -626,6 +657,7 @@ export async function createOrderedPointGpu(borrowed) {
     )
     const resident = { fitLevel }
     let texture,
+      reconstructed,
       textureJobs = 0
     async function readPlane(buffer) {
       charge(residentBytes + buffer.size, 2 * buffer.size)
@@ -703,6 +735,7 @@ export async function createOrderedPointGpu(borrowed) {
         if (roots[index].texture && !activeTexture.has(index)) continue
         if (activeTexture.has(index) && !fitLevel) {
           const textureAdmission = charge(residentBytes + plane)
+          const cached = field?.index === index ? field : undefined
           texture ??= await createTextureGpu({ device, adapter })
           resident.candidate = device.createBuffer({ size: plane, usage: storage })
           const prep = await texture.prepare(
@@ -711,12 +744,30 @@ export async function createOrderedPointGpu(borrowed) {
               height: job.height,
               admission: textureAdmission,
               primaries: job.domain === 'raster' ? 'srgb' : 'rec2020',
-              resident: { source: resident.previous, output: resident.candidate },
+              resident: {
+                source: resident.previous,
+                output: resident.candidate,
+                field: cached?.data,
+                capture: !!cached && !cached.data,
+              },
             },
             signal,
           )
           charge(residentBytes + plane + prep.estimatedGpuBytes, prep.estimatedRamBytes)
           await texture.apply({ amount: roots[index].texture }, signal)
+          if (cached?.data) reconstructed = cached.data
+          else if (prep.reconstructed) {
+            const bytes = prep.reconstructed.size
+            const peakGpu = residentBytes + plane + prep.estimatedGpuBytes + bytes
+            const peakRam = prep.estimatedRamBytes + bytes * 2
+            if (
+              peakGpu + admission.reservation.vramBytes <= admission.policy.vram.effectiveBytes &&
+              peakRam + admission.reservation.ramBytes <= admission.policy.ram.effectiveBytes
+            ) {
+              charge(peakGpu, peakRam)
+              reconstructed = await readPlane(prep.reconstructed)
+            }
+          }
           await texture.discard()
           textureJobs++
         }
@@ -739,11 +790,19 @@ export async function createOrderedPointGpu(borrowed) {
       }
       // Preserve the exact ordinary point result outside the Texture union,
       // including hidden RGB. Selection happens before the only final readback.
-      const final = await point('legacy', pass, signal, resident)
+      const final = await point('legacy', pass, signal, resident, destination)
       remember(final)
-      const union = fitLevel ? undefined : await readPlane(resident.union)
+      const union = destination ? undefined : await readPlane(resident.union)
       await checkScopes()
-      return { data: final.data, union, saved, textureJobs, memory: peak }
+      return {
+        data: final.data,
+        union,
+        saved,
+        reconstructed,
+        textureJobs,
+        memory: peak,
+        written: !!destination,
+      }
     } finally {
       await texture?.close()
       await device.queue.onSubmittedWorkDone().catch(() => undefined)
@@ -760,14 +819,29 @@ export async function createOrderedPointGpu(borrowed) {
   }
   return {
     adapter,
-    compose: (job, signal, checkpoint) => compose(job, signal, checkpoint),
-    async composeFit(job, level, signal) {
+    compose: (job, signal, checkpoint, field) =>
+      compose(job, signal, checkpoint, undefined, undefined, field),
+    async composeFit(job, level, signal, destination) {
       check(
-        borrowed && job.domain === 'scene-linear' && [1, 2, 3, 4].includes(level),
+        borrowed &&
+          job.domain === 'scene-linear' &&
+          [1, 2, 3, 4].includes(level) &&
+          destination.width === job.width &&
+          destination.height === job.height &&
+          destination.format === 'rgba32float',
         'invalid Fit request',
       )
-      const stack = await compose(job, signal, undefined, level >= 2 ? level : undefined)
-      return stack.data ?? (await point('legacy', job, signal)).data
+      if (job.maskParameters.localMasks.some((root) => root.texture)) {
+        const stack = await compose(
+          job,
+          signal,
+          undefined,
+          level >= 2 ? level : undefined,
+          destination,
+        )
+        if (stack.written) return
+      }
+      await point('legacy', job, signal, undefined, destination)
     },
     global: (job, signal) => point('global', job, signal),
     root: (job, signal) => point('root', job, signal),

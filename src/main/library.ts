@@ -464,6 +464,14 @@ export class PhotoLibrary {
       (id, signal) => this.processingOptions(id, signal),
       undefined,
       this.scheduler,
+      (id) => {
+        if (this.closed || !this.find(id)) return
+        this.assertRecovered(true)
+        return {
+          revision: this.readEdits(id).revision,
+          sourceSha256: this.folderSources.get(id)?.sourceHash ?? id,
+        }
+      },
     )
     this.fullPreviews.configureMaskRanges(async (id, options, masks, signal, force) => {
       const source = await this.exportSource(id)

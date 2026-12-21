@@ -30,15 +30,18 @@ export function createOrderedPointGpu(borrowed?: { device: GPUDevice; adapter: s
     job: TexturePointJob,
     level: number,
     signal: AbortSignal,
-  ): Promise<Float32Array<ArrayBuffer>>
+    destination: GPUTexture,
+  ): Promise<void>
   compose(
     job: TexturePointJob,
     signal: AbortSignal,
     checkpoint?: { index: number; saved?: OrderedPrefix },
+    field?: { index: number; data?: Float32Array<ArrayBuffer> },
   ): Promise<{
     data?: Float32Array<ArrayBuffer>
     union?: Float32Array<ArrayBuffer>
     saved?: OrderedPrefix
+    reconstructed?: Float32Array<ArrayBuffer>
     memory: TexturePointResult['memory']
     textureJobs: number
   }>

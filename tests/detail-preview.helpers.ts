@@ -12,10 +12,13 @@ import { sha } from './export.helpers'
 import { ReferencePreviewEngine } from './reference-preview-engine'
 
 /** CC0-1.0 synthetic inputs; no user library or real camera metadata. */
-export async function detailPreviewFixture(hdr = false, authored = false) {
+export async function detailPreviewFixture(
+  hdr = false,
+  authored = false,
+  size = { width: 19, height: 17 },
+) {
   const root = await mkdtemp(join(tmpdir(), 'irodori-detail-preview-')),
-    width = 19,
-    height = 17,
+    { width, height } = size,
     frame = detailFrame(width, height, hdr),
     original = join(root, 'original.png'),
     engine = new ReferencePreviewEngine(),

@@ -44,8 +44,11 @@ async function offerFit(
 ) {
   signal.throwIfAborted()
   if (result)
-    await publishInteractiveFit(output, result, async (progress) =>
-      send({ type: 'first-surface', jobId, progress }),
+    await publishInteractiveFit(
+      output,
+      result,
+      async (progress) => send({ type: 'first-surface', jobId, progress }),
+      signal,
     )
 }
 
@@ -100,7 +103,37 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
     await close()
     return
   }
-  if (data.type !== 'mask-stack-working') releaseMaskScratch()
+  // The raster proof immediately following a Texture job consumes this
+  // same stack. Keep just the field, charging it to the proof's own frozen
+  // admission. Other jobs and other parents still drop all scratch.
+  let proof = data.type === 'prepared-full' ? data.frame?.preparedMaskStack : undefined
+  if (
+    proof &&
+    maskScratch?.field &&
+    maskScratch.sourceKey === proof.stack.parent.identity &&
+    proof.stack.domain === 'raster' &&
+    proof.admission.policy.ram.effectiveBytes - proof.admission.reservation.ramBytes >
+      proof.stack.candidate.byteLength * 12 + maskScratch.field.data.byteLength
+  ) {
+    maskScratch = {
+      sourceKey: maskScratch.sourceKey,
+      parent: maskScratch.parent,
+      field: maskScratch.field,
+    }
+    const ramBytes = retainedMaskBytes(maskScratch)
+    const { admission } = proof
+    proof = {
+      ...proof,
+      admission: {
+        ...admission,
+        reservation: {
+          ...admission.reservation,
+          ramBytes: admission.reservation.ramBytes + ramBytes,
+        },
+      },
+    }
+    send({ type: 'mask-scratch', ramBytes })
+  } else if (data.type !== 'mask-stack-working') releaseMaskScratch()
   if (
     data.type === 'raw-source-stream' ||
     data.type === 'raw-source-exit' ||
@@ -134,7 +167,7 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
           data.output,
           data.options,
           data.frame.preparedBackend,
-          data.frame.preparedMaskStack,
+          proof,
           controller.signal,
         ),
         owned = { controller, pending }

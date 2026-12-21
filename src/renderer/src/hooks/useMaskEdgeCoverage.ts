@@ -10,7 +10,11 @@ import {
   type MaskMutation,
   type ResolvedMask,
 } from '../../../shared/masks'
-import { preparedPreviewMasks } from '../preview/preview-adjustments'
+import {
+  preparedPreviewMasks,
+  previewValues,
+  withPreviewValues,
+} from '../preview/preview-adjustments'
 
 interface Options {
   photoId: string | undefined
@@ -149,10 +153,14 @@ export function useMaskEdgeCoverage({
     !ready && failure?.identity === identity && failure.confirmation === confirmation
       ? failure.message
       : ''
-  const localMasks = useMemo(
-    () => preparedPreviewMasks(parameters.localMasks, current),
-    [parameters.localMasks, current],
-  )
+  const numeric = previewValues(parameters.localMasks)
+  const base = numeric?.base ?? parameters.localMasks
+  const planes = useMemo(() => preparedPreviewMasks(base, current), [base, current])
+  const localMasks = useMemo(() => {
+    if (!numeric || !planes) return planes
+    const root = parameters.localMasks![numeric.index]
+    return withPreviewValues(planes, root.id, root)
+  }, [planes, numeric, parameters.localMasks])
   const prepared = useMemo<AdjustmentParameters>(
     () => ({ ...parameters, localMasks }),
     [parameters, localMasks],

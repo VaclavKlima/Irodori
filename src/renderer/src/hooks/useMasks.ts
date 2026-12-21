@@ -30,6 +30,7 @@ import type { MaskGeometry } from '../../../shared/mask-geometry'
 import type { MaskDetailTab, MaskWorkspace } from '../../../shared/workspace'
 import type { EditController } from './useEdits'
 import { inspectionGeometryMatches } from '../preview/inspection-geometry'
+import { withPreviewValues } from '../preview/preview-adjustments'
 
 type Draft = {
   photoId: string
@@ -512,6 +513,20 @@ export function useMasks(
   const resolved = useMemo<readonly ResolvedMask[]>(() => {
     const currentDraft =
       draft && draft.photoId === photoId && draft.revision === state?.revision ? draft : null
+    if (
+      currentDraft &&
+      !activeRangeSession &&
+      !currentDraft.order &&
+      !currentDraft.stroke &&
+      !currentDraft.gradient &&
+      !currentDraft.range &&
+      !currentDraft.edge &&
+      !currentDraft.newComponent
+    ) {
+      // Spatial Texture is still committed once, not a point edit.
+      if (!currentDraft.light && !currentDraft.color) return confirmed
+      return withPreviewValues(confirmed, currentDraft.maskId, currentDraft)
+    }
     let result = !currentDraft
       ? confirmed
       : confirmed.map((root) => {

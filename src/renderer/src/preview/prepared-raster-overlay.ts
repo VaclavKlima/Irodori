@@ -80,7 +80,7 @@ void main(){
  ${pixelGridGlsl}
 }`
 
-function program(gl: WebGL2RenderingContext, fragment: string) {
+export function rasterProgram(gl: WebGL2RenderingContext, fragment: string) {
   const p = gl.createProgram()
   if (!p) throw new Error('Prepared raster program allocation failed.')
   try {
@@ -215,7 +215,7 @@ export class PreparedRasterOverlay {
       if (memory.levels > 1) {
         scratch = gl.createTexture() ?? undefined
         fbo = gl.createFramebuffer() ?? undefined
-        mip = program(gl, mipFragment)
+        mip = rasterProgram(gl, mipFragment)
         if (!scratch || !fbo) throw new Error('Prepared raster union mip allocation failed.')
         const previous = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null,
           viewport = gl.getParameter(gl.VIEWPORT) as Int32Array,
@@ -265,7 +265,7 @@ export class PreparedRasterOverlay {
           gl.useProgram(currentProgram)
         }
       }
-      owner.drawProgram = program(gl, fragment)
+      owner.drawProgram = rasterProgram(gl, fragment)
       if (gl.getError() !== gl.NO_ERROR) throw new Error('Prepared raster upload/mips failed.')
       await rasterOverlayCompletion(gl)
       signal.throwIfAborted()

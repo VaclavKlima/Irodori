@@ -73,6 +73,39 @@ export function snapshotPreviewMasks(masks: readonly ResolvedMask[]): readonly R
   return detached(masks)
 }
 
+// Only this constructor can attest that a draft changed no coverage input.
+// In particular an equal hash, a matching id, or a frozen caller-owned
+// array is not sufficient. Neither key nor value retains a previous draft.
+const controls = new WeakMap<
+  readonly ResolvedMask[],
+  {
+    base: readonly ResolvedMask[]
+    index: number
+  }
+>()
+export function withPreviewValues(
+  roots: readonly ResolvedMask[],
+  id: string,
+  values: Partial<Pick<ResolvedMask, 'light' | 'color'>>,
+): readonly ResolvedMask[] {
+  const base = snapshotPreviewMasks(roots)
+  const index = base.findIndex((root) => root.id === id)
+  if (index < 0) return base
+  const root = base[index]
+  const draft = base.slice()
+  draft[index] = {
+    ...root,
+    light: values.light ? detached(values.light) : root.light,
+    color: values.color ? detached(values.color) : root.color,
+  }
+  freezeTree(draft)
+  controls.set(draft, { base, index })
+  return draft
+}
+export function previewValues(masks: AdjustmentParameters['localMasks']) {
+  return masks && controls.get(masks)
+}
+
 export function snapshotPreviewGeometry(geometry: MaskGeometry | undefined) {
   return geometry && detached(geometry)
 }

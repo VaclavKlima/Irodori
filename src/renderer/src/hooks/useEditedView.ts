@@ -9,6 +9,7 @@ import {
 } from '../preview/edited-view'
 import { hdrDevice, configureHdrCanvas, observeHdrDeviceLoss } from '../preview/hdr-device'
 import { presentationBlit } from '../preview/hdr-pipelines'
+import { beginFitLookup, matchingFit } from '../preview/fit-lookup'
 import {
   editedViewOwners,
   liveRendererImageBytes,
@@ -103,8 +104,10 @@ function useEditedCanvas(
   // An anticipated eye change may probe a known cache key, but it may not
   // publish or persist a worker offer until the actual edit is confirmed.
   const activeToken = useRef(confirmed ? requestId : undefined)
+  const inbox = useRef<ReturnType<typeof beginFitLookup> | null>(null)
   useLayoutEffect(() => {
     activeToken.current = confirmed ? requestId : undefined
+    inbox.current?.revalidate()
   }, [confirmed, requestId])
   const [shown, setShown] = useState<{
     request: typeof request
@@ -115,51 +118,39 @@ function useEditedCanvas(
   useLayoutEffect(() => {
     const surface = canvas.current
     if (!surface || !view || !target || revision === undefined) return
-    // The source request can skip optional Fit work only for this lookup.
-    // A slow cache must not hold up native preparation.
-    let finishLookup!: (hit: boolean) => void
-    const lookup = new Promise<boolean>((resolve) => {
-      finishLookup = resolve
-    })
-    if (view.fit && !replay) fitLookupRef.current = lookup
-    const deadline = view.fit && !replay ? setTimeout(() => finishLookup(false), 120) : undefined
     let active = true
     let context: GPUCanvasContext | null = null
     let owner: ReturnType<typeof editedViewOwners.register> | undefined
-    let cancelWait: (() => void) | undefined
     let stopObserving: (() => void) | undefined
-    // Only subscribe on a miss. An approximate pass must not race or replace
-    // an exact frame, and waiting for it must not reserve a canvas.
-    const waitForFit = () =>
-      new Promise<InteractiveFit | undefined>((resolve) => {
-        const unsubscribe = window.irodori.onInteractiveFit((offer) => {
-          if (
-            !active ||
-            offer.requestId !== activeToken.current ||
-            offer.photoId !== view.photoId ||
-            offer.sourceSha256 !== sourceSha256 ||
-            offer.revision !== revision ||
-            offer.target.generation !== target.generation ||
-            offer.target.mode !== target.mode ||
-            offer.target.peak !== target.peak ||
-            offer.target.colorSpace !== target.colorSpace ||
-            offer.target.outputVersion !== target.outputVersion ||
-            offer.target.headroom !== target.headroom ||
-            offer.dpr !== view.dpr ||
-            offer.dpr !== (window.devicePixelRatio || 1) ||
-            offer.viewport.width !== view.viewport.width ||
-            offer.viewport.height !== view.viewport.height
-          )
-            return
-          unsubscribe()
-          cancelWait = undefined
-          resolve(offer)
-        })
-        cancelWait = () => {
-          unsubscribe()
-          resolve(undefined)
-        }
-      })
+    let ramLimit: number | undefined
+    const matches = (offer: InteractiveFit) =>
+      active &&
+      matchingFit(
+        offer,
+        {
+          photoId: view.photoId,
+          sourceSha256,
+          requestId: activeToken.current,
+          revision,
+          viewport: view.viewport,
+          dpr: view.dpr,
+          target,
+        },
+        window.devicePixelRatio || 1,
+      )
+    // Subscribe before even device acquisition. The worker has admitted the
+    // viewport transfer, including its bridge copies. Charge the one retained
+    // plane immediately, and re-admit the upload against the live policy.
+    const lookup =
+      view.fit && !replay
+        ? beginFitLookup(window.irodori.onInteractiveFit, matches, (bytes) => {
+            if (ramLimit !== undefined && liveRendererImageBytes().ramBytes + bytes > ramLimit)
+              return
+            return editedViewOwners.register(() => ({ ramBytes: bytes, vramBytes: 0 })).release
+          })
+        : null
+    inbox.current = lookup
+    if (lookup) fitLookupRef.current = lookup.progress
     const restore = async () => {
       const { width, height, key } = view
       const bytes = width * height * 8
@@ -167,8 +158,8 @@ function useEditedCanvas(
       if (!active || Math.max(width, height) > device.limits.maxTextureDimension2D) return
       stopObserving = observeHdrDeviceLoss(device, () => {
         active = false
-        cancelWait?.()
-        finishLookup(false)
+        lookup?.close(false)
+        owner?.retire(work)
         setShown(undefined)
       })
       const { vendor, architecture, description, device: name } = device.adapterInfo
@@ -179,10 +170,11 @@ function useEditedCanvas(
         device: name,
       })
       if (!active) return
+      ramLimit = policy.ram.effectiveBytes
       const lease = presentationCache.acquireEdited(device, key)
       if (replay && !lease) return
       let upload: GPUTexture | undefined
-      let token: string | undefined
+      let fit: InteractiveFit | undefined
       let histogram = lease?.identity.editedView?.histogram
       let cachedFit = false
       let pending: { ref: EditedViewRef; pixels: Uint8Array<ArrayBuffer> } | undefined
@@ -210,13 +202,11 @@ function useEditedCanvas(
           if (active && !pixels) {
             owner.release()
             owner = undefined
-            finishLookup(false)
-            const fit = await waitForFit()
-            if (!active || !fit || fit.requestId !== activeToken.current) return
+            fit = await lookup?.miss()
+            if (!fit || !matches(fit)) return
             owner = reserve()
             if (!owner) return
             pixels = fit.pixels
-            token = fit.requestId
             histogram = fit.histogram
             pending = { ref, pixels }
           }
@@ -232,7 +222,7 @@ function useEditedCanvas(
           ])
         }
         const blit = await presentationBlit(device)
-        if (!active || (token && token !== activeToken.current)) return
+        if (!active || (fit && !matches(fit))) return
         context = surface.getContext('webgpu')
         if (!context) return
         surface.width = width
@@ -254,11 +244,16 @@ function useEditedCanvas(
         pass.end()
         device.queue.submit([encoder.finish()])
         await device.queue.onSubmittedWorkDone()
-        if (!active || (token && token !== activeToken.current)) return
+        if (!active || (fit && !matches(fit))) {
+          context.unconfigure()
+          context = null
+          return
+        }
         reservation.ramBytes = 0
         reservation.vramBytes = bytes * 2
+        const token = fit?.requestId
         const source = lease ? 'gpu' : token ? 'interactive-fit' : cachedFit ? 'fit-cache' : 'disk'
-        finishLookup(!token)
+        lookup?.close(!token)
         Object.assign(surface.dataset, {
           cache: source,
           photoId: view.photoId,
@@ -280,17 +275,13 @@ function useEditedCanvas(
     }
     const work = restore()
       .catch(() => undefined)
-      .finally(() => {
-        clearTimeout(deadline)
-        finishLookup(false)
-      })
+      .finally(() => lookup?.close(false))
     return () => {
       active = false
       stopObserving?.()
-      clearTimeout(deadline)
-      finishLookup(false)
-      if (fitLookupRef.current === lookup) fitLookupRef.current = null
-      cancelWait?.()
+      lookup?.close(false)
+      inbox.current = null
+      if (fitLookupRef.current === lookup?.progress) fitLookupRef.current = null
       context?.unconfigure()
       owner?.retire(work)
     }

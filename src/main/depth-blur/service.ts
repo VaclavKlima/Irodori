@@ -167,6 +167,10 @@ export class DepthBlurService {
     if (source.processing.revision !== revision) throw new Error('The photograph revision changed.')
     if ((await hashFile(source.path, signal)) !== sourceHash)
       throw new Error('The original photograph differs from its registered content fingerprint.')
+    // exportSource has already read and verified an active saved base.
+    // Keep that one immutable payload for the draft, never for the
+    // pre-blur geometry request or for another revision.
+    const verified = source.processing.depthBlur
     delete source.processing.depthBlur
     const context = await this.deps.previews.contextFrozen(source, signal, () =>
       this.check(o, revision),
@@ -185,7 +189,19 @@ export class DepthBlurService {
         saved.base.photoHeight !== height
       )
         throw new Error('The saved map no longer matches the original photograph.')
-      render = { edit: structuredClone(saved), words: this.deps.saved(o.photoId, saved.base) }
+      const base = verified?.edit.base
+      const words =
+        verified &&
+        base?.hash === saved.base.hash &&
+        base.sourceHash === sourceHash &&
+        base.width === saved.base.width &&
+        base.height === saved.base.height &&
+        base.photoWidth === width &&
+        base.photoHeight === height &&
+        base.model === saved.base.model
+          ? verified.words
+          : this.deps.saved(o.photoId, saved.base)
+      render = { edit: structuredClone(saved), words }
     } else {
       const admission = await this.deps.admission(signal)
       depthAllocation(admission, width * height * 24 + 512 * 1024 ** 2, 768 * 1024 ** 2)

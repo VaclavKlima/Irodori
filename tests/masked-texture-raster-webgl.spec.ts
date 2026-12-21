@@ -1,6 +1,110 @@
 import { build } from 'esbuild'
 import { test, expect } from './electron.fixture'
 
+test('ordered raster draft preserves alpha, hidden RGB and every point-only pixel outside the union', async ({
+  irodori: { page },
+}) => {
+  const bundle = await build({
+    stdin: {
+      resolveDir: process.cwd(),
+      contents: `
+import {PreviewPresenter} from './src/renderer/src/preview/presenter'
+import {neutralAdjustments,srgbTransform,adjustmentPixelKey} from './src/shared/adjustments'
+import {neutralMaskLight,neutralMaskColor,neutralMaskEdge} from './src/shared/masks'
+import {identityMaskGeometry} from './src/shared/mask-geometry'
+import {snapshotPreviewAdjustments} from './src/renderer/src/preview/preview-adjustments'
+window.draftPixels=async()=>{
+  const size={width:128,height:64},n=size.width*size.height
+  const data=new Float32Array(4*n)
+  for(let i=0;i<n;i++){
+    const x=i%size.width, y=Math.floor(i/size.width)
+    const value=(x%16<8?.09:.14)+(y%16<8?0:.03)
+    data.set([value,value*.8,value*.5,x>76&&x<90&&y>20&&y<40?0:1],i*4)
+  }
+  const mask=(center,texture)=>({
+    id:crypto.randomUUID(),name:'test',enabled:true,inverted:false,head:null,strokes:[],
+    edge:{...neutralMaskEdge},light:{...neutralMaskLight,contrast:6},color:{...neutralMaskColor},texture,
+    gradient:{kind:'radial',center:{x:center,y:.5},radiusX:.22,radiusY:.45,rotation:0,feather:15}
+  })
+  const masks=[mask(.78,-50),mask(.55,70)]
+  const base=snapshotPreviewAdjustments({...neutralAdjustments,localMasks:masks,maskGeometry:identityMaskGeometry(size.width,size.height)})
+  const bytes=new Uint8Array(data.buffer)
+  const union=new Uint8Array(n*4)
+  const files=new Map(),fetch=window.fetch
+  const plane=async body=>{
+    const sha256=[...new Uint8Array(await crypto.subtle.digest('SHA-256',body))].map(x=>x.toString(16).padStart(2,'0')).join('')
+    const byteLength=body.byteLength
+    const url='https://irodori.invalid/'+sha256
+    files.set(url,body)
+    return {url,sha256,byteLength,strips:[{sha256,byteLength}]}
+  }
+  const candidate=await plane(bytes),coverage=await plane(union)
+  window.fetch=(url,options)=>{
+    const data=files.get(String(url))
+    return data?Promise.resolve(new Response(data,{headers:{'content-length':String(data.byteLength)}})):fetch.call(window,url,options)
+  }
+  const descriptor={key:'a'.repeat(64),context:'b'.repeat(64),consumed:'global-and-local-point-v1',
+    parentSha256:candidate.sha256,pointKey:adjustmentPixelKey(base),candidate,union:coverage}
+  const owners=[]
+  const read=gl=>{
+    const out=new Uint8Array(n*4)
+    gl.readPixels(0,0,size.width,size.height,gl.RGBA,gl.UNSIGNED_BYTE,out)
+    if(gl.getError()!==gl.NO_ERROR)throw new Error('Draft readback failed')
+    return out
+  }
+  try{
+    const run=async(prepared)=>{
+      const canvas=document.createElement('canvas')
+      let failure=''
+      const presenter=new PreviewPresenter(canvas,{gpuBytes:512*1024**2,editorAdapter:null},reason=>{failure=reason})
+      owners.push(presenter)
+      const gl=canvas.getContext('webgl2')
+      gl.disable(gl.DITHER)
+      presenter.setWorking({...size,data,transform:srgbTransform,sourceSha256:candidate.sha256,...(prepared?{preparedMasks:descriptor}:{})})
+      const scale=1/devicePixelRatio
+      presenter.draw(size,{width:size.width*scale,height:size.height*scale},{scale,fit:true,x:0,y:0},
+        prepared?base:{...base,exposureEv:.5,localMasks:masks.map(m=>({...m,texture:0}))})
+      const until=performance.now()+15000
+      while(!failure&&!canvas.dataset.presentationSerial&&performance.now()<until)await new Promise(r=>setTimeout(r,5))
+      if(failure||!canvas.dataset.presentationSerial)throw new Error(failure||'No raster draw')
+      if(prepared){
+        const serial=canvas.dataset.presentationSerial
+        presenter.drawTextureDraft({...base,exposureEv:.5},{epoch:1,target:1,photoId:'draft',revision:1})
+        if(failure||!canvas.dataset.textureDraft||canvas.dataset.presentationSerial!==serial)
+          throw new Error(failure||'Missing draft or changed confirmed receipt')
+      }
+      return read(gl)
+    }
+    const control=await run(false),draft=await run(true)
+    let alpha=0,hidden=0,outside=0,changed=0
+    for(let i=0;i<n;i++){
+      const x=i%size.width
+      if(control[i*4+3]!==draft[i*4+3])alpha++
+      const different=[0,1,2].some(c=>control[i*4+c]!==draft[i*4+c])
+      if(!different)continue
+      if(!control[i*4+3])hidden++
+      if(x<40)outside++
+      changed++
+    }
+    return {alpha,hidden,outside,changed}
+  }finally{
+    window.fetch=fetch
+    for(const owner of owners){owner.dispose();await owner.whenDisposed}
+  }
+}`,
+    },
+    bundle: true,
+    write: false,
+    format: 'iife',
+  })
+  await page.evaluate(bundle.outputFiles[0].text)
+  const result = await page.evaluate(() =>
+    (window as unknown as { draftPixels: () => Promise<{ changed: number }> }).draftPixels(),
+  )
+  expect(result).toMatchObject({ alpha: 0, hidden: 0, outside: 0 })
+  expect(result.changed).toBeGreaterThan(0)
+})
+
 const moduleCode = `
 import {PreviewPresenter} from './src/renderer/src/preview/presenter';
 import {neutralAdjustments,srgbTransform,adjustmentPixelKey} from './src/shared/adjustments';

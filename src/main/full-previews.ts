@@ -610,6 +610,9 @@ export class FullPreviews {
     private options?: (id: string, signal: AbortSignal) => Promise<ProcessingOptions>,
     private activity?: (busy: boolean) => void,
     private scheduler?: WorkScheduler,
+    private fitIdentity?: (
+      id: string,
+    ) => Pick<ProcessingOptions, 'revision' | 'sourceSha256'> | undefined,
   ) {
     this.directory = join(root, PREVIEW_VERSION)
     this.editedViews = new EditedViewCache(join(root, 'edited-views'), Math.floor(budget / 4))
@@ -3582,7 +3585,11 @@ export class FullPreviews {
         createHash('sha256').update(pixels).digest('hex') !== progress.sha256
       )
         return
-      const current = await this.options?.(id, abort.signal)
+      // Publication authorizes the frozen recipe; it never consumes another
+      // copy of the depth map, generated bases or resolved stroke trees.
+      const current = this.fitIdentity
+        ? this.fitIdentity(id)
+        : await this.options?.(id, abort.signal)
       if (
         abort.signal.aborted ||
         this.active !== request ||

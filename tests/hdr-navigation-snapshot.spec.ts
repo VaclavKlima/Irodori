@@ -2,8 +2,13 @@ import { expect, test } from '@playwright/test'
 import { HdrPresenter } from '../src/renderer/src/preview/hdr-presenter'
 import { HdrEditQueue } from '../src/renderer/src/preview/hdr-edit-queue'
 import { HdrGestureHandoff } from '../src/renderer/src/preview/hdr-gesture-handoff'
-import { snapshotPreviewAdjustments } from '../src/renderer/src/preview/preview-adjustments'
-import { PreviewMaskPlans } from '../src/renderer/src/preview/preview-mask-plan'
+import {
+  snapshotPreviewAdjustments,
+  withPreviewValues,
+} from '../src/renderer/src/preview/preview-adjustments'
+import { PreviewMaskPlans, maskValueWrites } from '../src/renderer/src/preview/preview-mask-plan'
+import { packLocalMasks } from '../src/shared/masks-gpu'
+import { rasterDraftPlan } from '../src/renderer/src/preview/raster-texture-draft'
 import { neutralAdjustments, type AdjustmentParameters } from '../src/shared/adjustments'
 import { SDR_TARGET } from '../src/shared/hdr'
 import { identityMaskGeometry } from '../src/shared/mask-geometry'
@@ -80,6 +85,25 @@ function preparedMask() {
   return { ...neutralAdjustments, localMasks: [mask], maskGeometry: identityMaskGeometry(8, 6) }
 }
 
+test('raster draft prefixes follow bottom-to-top enabled indices and reject oversized scratch', () => {
+  const mask = preparedMask().localMasks[0]
+  const roots = [
+    { ...mask, texture: 12 },
+    { ...mask, enabled: false, texture: 4 },
+    mask,
+    { ...mask, texture: -20 },
+  ]
+  const plan = rasterDraftPlan({ width: 2344, height: 2708 }, roots)!
+  expect(plan.steps).toEqual([
+    { index: 2, amount: -20 },
+    { index: 0, amount: 12 },
+  ])
+  expect([...plan.layers.slice(0, 3)]).toEqual([2, 0, 1])
+  expect(plan.bytes).toBe(586 * 677 * 24)
+  expect(rasterDraftPlan({ width: 8192, height: 8192 }, roots)).toBeUndefined()
+  expect(rasterDraftPlan({ width: 2344, height: 2708 }, [mask])).toBeUndefined()
+})
+
 test('warmed global drafts and navigation reuse detached coverage, packing and atlas validation', () => {
   const submit = navigation()
   const plans = new PreviewMaskPlans()
@@ -148,6 +172,66 @@ test('mutable callers and same-hash replacements cannot bypass PNG validation or
   const equivalent = plans.prepare(structuredClone(input), image)!
   expect(equivalent).not.toBe(changed)
   expect(equivalent.atlas.key).toBe(changed.atlas.key)
+})
+
+test('96 local drafts share immutable coverage, update one root and preserve in-flight packets', () => {
+  const plans = new PreviewMaskPlans()
+  const input = snapshotPreviewAdjustments({
+    ...preparedMask(),
+    localMasks: Array.from({ length: 4 }, (_, i) => {
+      const root = preparedMask().localMasks[0]
+      return {
+        ...root,
+        preparedCoverage: { ...generatedMask(8, 6, () => 80 + i), key: String(i).repeat(64) },
+      }
+    }),
+  })
+  const roots = input.localMasks!
+  const initial = plans.prepare(input, image)!
+  let previous = initial
+  const gpu = initial.packed.slice()
+  const original = gpu.slice()
+  const packets = []
+  const atob = globalThis.atob
+  let scans = 0
+  globalThis.atob = (body) => {
+    scans++
+    return atob(body)
+  }
+  try {
+    for (let i = 1; i <= 96; i++) {
+      const localMasks = withPreviewValues(roots, roots[1].id, {
+        light: { ...roots[1].light, exposureEv: i / 100 },
+        color: { ...roots[1].color, saturation: i },
+      })
+      const plan = plans.prepare({ ...input, localMasks }, image)!
+      expect(plan.atlas).toBe(initial.atlas)
+      const writes = maskValueWrites(previous, plan)!
+      expect(writes.reduce((n, w) => n + w.data.byteLength, 0)).toBeLessThanOrEqual(32)
+      for (const { offset, data } of writes) gpu.set(data, offset)
+      if (i === 1 || i === 96) packets.push({ plan, localMasks, submitted: gpu.slice() })
+      previous = plan
+    }
+  } finally {
+    globalThis.atob = atob
+  }
+  expect(scans).toBe(0)
+  expect(initial.packed).toEqual(original)
+  for (const { plan, localMasks, submitted } of packets) {
+    expect(plan.packed).toEqual(submitted)
+    expect(submitted).toEqual(packLocalMasks({ ...input, localMasks }, image))
+  }
+  for (const { offset, data } of maskValueWrites(previous, initial)!) gpu.set(data, offset)
+  expect(gpu).toEqual(original)
+  const neutral = withPreviewValues(roots, roots[1].id, { light: neutralMaskLight })
+  expect(plans.prepare({ ...input, localMasks: neutral }, image)!.atlas).not.toBe(initial.atlas)
+  expect(plans.prepare({ ...input, localMasks: [...roots].reverse() }, image)!.atlas).not.toBe(
+    initial.atlas,
+  )
+  const edge = { ...roots[1], edge: { featherPx: 4, shiftPx: 0 }, preparedCoverage: undefined }
+  expect(() => plans.prepare({ ...input, localMasks: [edge] }, image)).toThrow(
+    /coverage is not ready/,
+  )
 })
 
 test('point-mask preparation tracks local drafts, source geometry, output dimensions and disposal', () => {

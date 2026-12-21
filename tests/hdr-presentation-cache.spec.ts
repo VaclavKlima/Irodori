@@ -22,6 +22,8 @@ import {
 import { neutralAdjustments } from '../src/shared/adjustments'
 import { SDR_TARGET } from '../src/shared/hdr'
 import { editedRecipe, editedView, diskViewRef } from '../src/renderer/src/preview/edited-view'
+import { beginFitLookup, matchingFit } from '../src/renderer/src/preview/fit-lookup'
+import { fitViewportBytes, type InteractiveFit } from '../src/shared/edited-view'
 import { initialSettings, type EditState } from '../src/shared/edits'
 import type { Photo } from '../src/shared/contracts'
 import {
@@ -41,6 +43,132 @@ import {
   type CompletedHdrPresentation,
   type HdrPresentationIdentityInput,
 } from '../src/renderer/src/preview/hdr-presentation-cache'
+
+function lookupFixture() {
+  const viewport = { width: 4, height: 3 }
+  const expected = {
+    viewport,
+    dpr: 2,
+    target: SDR_TARGET,
+    revision: 3,
+    photoId: 'photo',
+    requestId: 'live',
+    sourceSha256: 'a'.repeat(64),
+  }
+  const offer = { ...expected, pixels: new Uint8Array(fitViewportBytes(expected)) }
+  const listeners = new Set<(offer: InteractiveFit) => void>()
+  let bytes = 0
+  const lookup = beginFitLookup(
+    (receive) => {
+      listeners.add(receive)
+      return () => listeners.delete(receive)
+    },
+    (fit) => matchingFit(fit, expected, 2),
+    (size) => {
+      bytes += size
+      return () => {
+        bytes -= size
+      }
+    },
+  )
+  return {
+    lookup,
+    offer,
+    expected,
+    deliver: (value: InteractiveFit = offer) => {
+      for (const listener of listeners) listener(value)
+    },
+    retained: () => [listeners.size, bytes],
+  }
+}
+
+for (const order of [
+  'miss then offer',
+  'deadline then offer then miss',
+  'deadline then offer then exact',
+]) {
+  test(`Fit publication: ${order}`, async () => {
+    const { lookup, offer, deliver, retained } = lookupFixture()
+    try {
+      if (order.startsWith('deadline')) {
+        expect(await lookup.progress).toBe(false)
+        deliver()
+        deliver({ ...offer, pixels: offer.pixels.slice() })
+        expect(retained()[1]).toBe(offer.pixels.byteLength)
+      }
+      if (order.endsWith('exact')) {
+        lookup.close(true)
+        expect(await lookup.miss()).toBeUndefined()
+      } else {
+        const next = lookup.miss()
+        if (order.startsWith('miss')) deliver()
+        expect(await next).toBe(offer)
+        expect(await lookup.miss()).toBeUndefined()
+      }
+      expect(retained()).toEqual([0, 0])
+    } finally {
+      lookup.close(false)
+    }
+  })
+}
+
+test('Fit publication rejects stale authorization, expiry, unmount and device loss without leaks', async () => {
+  const { lookup, offer, deliver, retained, expected } = lookupFixture()
+  for (const other of [
+    { photoId: 'other' },
+    { requestId: 'old' },
+    { revision: 4 },
+    { sourceSha256: 'b'.repeat(64) },
+    { target: { ...offer.target, generation: 99 } },
+    { viewport: { width: 3, height: 4 } },
+    { dpr: 1 },
+    { pixels: offer.pixels.slice(1) },
+  ]) {
+    deliver({ ...offer, ...other })
+    expect(retained()).toEqual([1, 0])
+  }
+  expect(matchingFit(offer, expected, 1)).toBe(false)
+  deliver()
+  expected.requestId = 'next'
+  lookup.revalidate()
+  expect(retained()).toEqual([1, 0])
+  deliver({ ...offer, requestId: 'next' })
+  lookup.expire()
+  expect(retained()).toEqual([0, 0])
+  expect(await lookup.miss()).toBeUndefined()
+  for (const waiting of [false, true]) {
+    const other = lookupFixture()
+    const work = waiting ? other.lookup.miss() : undefined
+    other.deliver()
+    other.lookup.close(false)
+    other.deliver()
+    expect(await work).toBeUndefined()
+    expect(other.retained()).toEqual([0, 0])
+  }
+})
+
+test('Fit publication charges nothing when declined and an exact hit releases native immediately', async () => {
+  const { lookup, offer } = lookupFixture()
+  lookup.close(true)
+  expect(await lookup.progress).toBe(true)
+  let send!: (value: InteractiveFit) => void
+  const refused = beginFitLookup(
+    (receive) => {
+      send = receive
+      return () => {}
+    },
+    () => true,
+    () => undefined,
+  )
+  send(offer)
+  refused.close(false)
+  expect(await refused.miss()).toBeUndefined()
+})
+
+test('Fit publication admits 3072 × 2048 physical pixels, not one column more', () => {
+  expect(fitViewportBytes({ viewport: { width: 1536, height: 1024 }, dpr: 2 })).toBe(48 * 1024 ** 2)
+  expect(fitViewportBytes({ viewport: { width: 1536.5, height: 1024 }, dpr: 2 })).toBe(0)
+})
 
 function input(): HdrPresentationIdentityInput {
   return {

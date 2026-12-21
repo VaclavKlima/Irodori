@@ -26,7 +26,12 @@ import { preparedToneCurves, type CompiledToneCurves } from '../../../shared/ton
 import { packToneCurves, TONE_CURVE_PARAMETER_BYTES } from '../../../shared/tone-curves-gpu'
 import { WebGpuMaskBaseAtlas } from './mask-base-assets'
 import { snapshotPresentationParameters, snapshotPreviewGeometry } from './preview-adjustments'
-import { emptyMaskAtlas, PreviewMaskPlans, type PreviewMaskPlan } from './preview-mask-plan'
+import {
+  emptyMaskAtlas,
+  maskValueWrites,
+  PreviewMaskPlans,
+  type PreviewMaskPlan,
+} from './preview-mask-plan'
 import {
   preparedMaskUnionMipShader,
   uploadPreparedMaskTexture,
@@ -133,6 +138,17 @@ export interface HdrFirstSurfaceLineage {
   workingSha256: string
 }
 export type HdrFirstSurfacePhase = 'fenced' | 'painted' | 'invalidated'
+function uploadMaskPlan(
+  queue: GPUQueue,
+  buffer: GPUBuffer,
+  previous: PreviewMaskPlan | undefined,
+  plan: PreviewMaskPlan,
+) {
+  const writes = maskValueWrites(previous, plan)
+  if (!writes) queue.writeBuffer(buffer, 0, plan.packed)
+  else for (const { offset, data } of writes) queue.writeBuffer(buffer, offset * 4, data)
+}
+
 interface FirstSurfaceReceiver {
   offer: HdrFirstSurfaceOffer
   isCurrent: () => boolean
@@ -327,10 +343,10 @@ export class HdrPresenter {
   private localMaskBuffer?: GPUBuffer
   private localMaskStatus?: GPUBuffer
   private localMaskStatusReadback?: GPUBuffer
-  private localMaskUploaded?: Float32Array<ArrayBuffer>
+  private localMaskUploaded?: PreviewMaskPlan
   private localMaskReservation: HdrManagedBytes = { ramBytes: 0, vramBytes: 0 }
   private localHistogramMasks?: GPUBuffer
-  private localHistogramUploaded?: Float32Array<ArrayBuffer>
+  private localHistogramUploaded?: PreviewMaskPlan
   private localHistogramBuffer?: GPUBuffer
   private localHistogramReadback?: GPUBuffer
   private localHistogramReservation: HdrManagedBytes = { ramBytes: 0, vramBytes: 0 }
@@ -2561,7 +2577,7 @@ export class HdrPresenter {
     const curves = preparedToneCurves(parameters.curves)
     const maskPlan = mode !== 'before' ? this.localMaskPlans.prepare(parameters, image) : undefined
     const masks = !!maskPlan
-    const maskData = maskPlan?.packed
+    const maskData = maskPlan?.layout ?? maskPlan?.packed
     const basePlan = maskPlan?.atlas ?? emptyMaskAtlas,
       bases = basePlan.bases.length > 0
     this.localMaskReservation = {
@@ -2662,9 +2678,9 @@ export class HdrPresenter {
         this.localMaskUploaded = undefined
         this.cacheGroups.clear()
       }
-      if (this.localMaskUploaded !== maskData) {
-        device.queue.writeBuffer(this.localMaskBuffer!, 0, maskData)
-        this.localMaskUploaded = maskData
+      if (maskPlan && this.localMaskUploaded !== maskPlan) {
+        uploadMaskPlan(device.queue, this.localMaskBuffer!, this.localMaskUploaded, maskPlan)
+        this.localMaskUploaded = maskPlan
       }
       this.localMaskStatus ??= device.createBuffer({
         size: 4,
@@ -3443,7 +3459,7 @@ export class HdrPresenter {
     const request = this.histogramQueue.take()
     if (!request || this.abort.signal.aborted) return
     const { parameters, presentation, key, creative, curves, maskPlan } = request.value
-    const masks = maskPlan?.packed
+    const masks = maskPlan?.layout ?? maskPlan?.packed
     const before = presentation.mode === 'before' && !!presentation.beforeIdentity,
       frame = before ? this.comparisonFrame! : this.frame!,
       sourceTexture = before ? this.comparisonTexture! : this.texture!
@@ -3524,9 +3540,14 @@ export class HdrPresenter {
           size: histogramWords * 4,
           usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
         })
-        if (this.localHistogramUploaded !== masks) {
-          device.queue.writeBuffer(this.localHistogramMasks!, 0, masks)
-          this.localHistogramUploaded = masks
+        if (maskPlan && this.localHistogramUploaded !== maskPlan) {
+          uploadMaskPlan(
+            device.queue,
+            this.localHistogramMasks!,
+            this.localHistogramUploaded,
+            maskPlan,
+          )
+          this.localHistogramUploaded = maskPlan
         }
         histogramBuffer = this.localHistogramBuffer
         histogramReadback = this.localHistogramReadback

@@ -1589,10 +1589,9 @@ function CurrentPhotoPreview({
     viewport: model.viewport,
     view: model.view,
   })
-  // A raster Texture overlay depends on the global controls. Never draw the
-  // new controls over the old overlay. During a drag keep the existing canvas;
-  // after release the normal source invalidation detaches it. Allow its
-  // painted buffer only for the next revision of the same upstream recipe.
+  // The committed Texture overlay already contains the global controls.
+  // Only an ordered draft can recolor this canvas. Keep its painted buffer
+  // across release only for the next revision of the same upstream recipe.
   const fitAfter =
     canShowPhoto &&
     !live.error &&
@@ -1630,6 +1629,44 @@ function CurrentPhotoPreview({
     !!rasterFrame.texture &&
     (!textureParametersReady || !rasterReady || !sourceReady) &&
     rasterFrame.fitAfter === fitAfter
+  const liveTexture =
+    holdingRaster &&
+    rasterReady &&
+    sourceReady &&
+    !textureParametersReady &&
+    maskEdgeCoverage?.ready !== false &&
+    gesturing &&
+    !masks?.gesturing &&
+    !!rasterRecipe &&
+    !authoredHdr &&
+    !working?.hdr &&
+    !suspended
+  useLayoutEffect(() => {
+    const active = presenter.current
+    if (!(active instanceof PreviewPresenter)) return
+    return () => active.endTextureDraft()
+  }, [canvasKey, fitAfter, editingEpoch, confirmedEdits?.revision, presenterGeneration])
+  useLayoutEffect(() => {
+    const active = presenter.current
+    if (!(active instanceof PreviewPresenter)) return
+    if (!liveTexture || !confirmedEdits) {
+      active.endTextureDraft()
+      return
+    }
+    active.drawTextureDraft(providedAdjustments, {
+      photoId: confirmedEdits.photoId,
+      revision: confirmedEdits.revision,
+      target: displayTarget.generation,
+      epoch: editingEpoch,
+    })
+  }, [
+    liveTexture,
+    providedAdjustments,
+    confirmedEdits,
+    displayTarget.generation,
+    editingEpoch,
+    presenterGeneration,
+  ])
   const [rasterGesture, setRasterGesture] = useState<{
     frame: NonNullable<typeof rasterFrame>
     recipe: string
