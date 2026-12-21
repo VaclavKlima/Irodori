@@ -39,9 +39,14 @@ import { useComparisonPreview } from '../hooks/useComparisonPreview'
 import type { CropController } from '../hooks/useCrop'
 import { useForegroundActivity } from '../hooks/useForegroundActivity'
 import { useFullPreview } from '../hooks/useFullPreview'
-import { useEditedView } from '../hooks/useEditedView'
+import { useEditedView, type DisplayedView } from '../hooks/useEditedView'
 import { usePreviewLookahead } from '../hooks/usePreviewLookahead'
 import { editedRecipe, editedView } from '../preview/edited-view'
+import {
+  snapshotPreviewAdjustments,
+  snapshotPreviewGeometry,
+  snapshotPreviewMasks,
+} from '../preview/preview-adjustments'
 import { fitViewportBytes } from '../../../shared/edited-view'
 import { useHdrAnalysis } from '../hooks/useHdrAnalysis'
 import { usePanDrag } from '../hooks/usePanDrag'
@@ -116,6 +121,15 @@ interface Model {
   image: Size
   viewport: Size
   view: View
+}
+interface HdrPublication {
+  owner?: string
+  target?: string
+  revision: number
+  after: boolean
+}
+function rasterFitKey(viewport: Size, generation: number) {
+  return JSON.stringify([viewport.width, viewport.height, window.devicePixelRatio || 1, generation])
 }
 interface Props {
   comparison?: EditComparisonSession | null
@@ -348,6 +362,7 @@ function CurrentPhotoPreview({
   const hdrRetirement = useRef<Promise<void>>(Promise.resolve())
   const failPresentation = useRef<((reason: string) => void) | undefined>(undefined)
   const firstSurfacePolicyOwner = useRef<HdrPresenter | null>(null)
+  const retiringEye = useRef<DisplayedView>(undefined)
   const [retainedFrame, setRetained] = useState<{
     sourceSpace: string
     revision: number
@@ -355,6 +370,7 @@ function CurrentPhotoPreview({
     binding: string
     hdrOwner?: string
     targetGeneration?: string
+    eye?: DisplayedView
   } | null>(null)
   const [geometryRevision, setGeometryRevision] = useState(0)
   const invalidatedBy = useRef(0)
@@ -383,7 +399,8 @@ function CurrentPhotoPreview({
         mounted.current &&
         surface &&
         previous?.dataset.editing === 'ready' &&
-        Number(previous.dataset.frameGeometryRevision ?? 0) >= invalidatedBy.current
+        (retiringEye.current ||
+          Number(previous.dataset.frameGeometryRevision ?? 0) >= invalidatedBy.current)
       ) {
         const identity = {
           sourceSpace: previous.dataset.frameSourceSpace ?? 'confirmed',
@@ -402,7 +419,7 @@ function CurrentPhotoPreview({
               activePresenter instanceof HdrPresenter
                 ? activePresenter.recoverCompletedFrame(surface)
                 : surface.dataset.presentationSerial === previous.dataset.presentationSerial
-            if (recovered) setRetained(identity)
+            if (recovered) setRetained({ ...identity, eye: retiringEye.current })
           } else {
             const scale = Math.min(1, 1024 / Math.max(previous.width, previous.height))
             surface.width = Math.max(1, Math.round(previous.width * scale))
@@ -642,7 +659,27 @@ function CurrentPhotoPreview({
           },
     [providedAdjustments, full.preview],
   )
-  const drawAdjustments = useMemo(() => snapshotAdjustments(adjustments), [adjustments])
+  // Don't detach a second set of encoded planes for a draw which the
+  // ordered Texture guard cannot submit. Before still owns its full context.
+  const drawableMasks =
+    textureParametersReady || tools.mode === 'before' ? adjustments.localMasks : undefined
+  const drawMasks = useMemo(
+    () => drawableMasks && snapshotPreviewMasks(drawableMasks),
+    [drawableMasks],
+  )
+  const drawGeometry = useMemo(
+    () => snapshotPreviewGeometry(adjustments.maskGeometry),
+    [adjustments.maskGeometry],
+  )
+  const drawAdjustments = useMemo(
+    () =>
+      snapshotPreviewAdjustments({
+        ...adjustments,
+        localMasks: drawMasks,
+        maskGeometry: drawGeometry,
+      }),
+    [adjustments, drawMasks, drawGeometry],
+  )
   const diagnosticAdjustments = useMemo(
     () => snapshotAdjustments({ ...adjustments, localMasks: undefined, maskGeometry: undefined }),
     [adjustments],
@@ -692,10 +729,15 @@ function CurrentPhotoPreview({
     !suspended,
   )
   const [displayedUrl, setDisplayedUrl] = useState('')
-  const [rasterFrame, setRasterFrame] = useState<{ key: string; url?: string } | null>(null)
+  const [rasterFrame, setRasterFrame] = useState<{
+    key: string
+    url?: string
+    texture?: string
+    fitAfter?: string
+  } | null>(null)
   const [loadedPlaceholder, setLoadedPlaceholder] = useState('')
-  const [readyHdrOwner, setPresentedOwner] = useState<string>()
-  const [presentedRevision, setPresentedRevision] = useState<number>()
+  const [readyHdrOwner, setPresentedOwner] = useState<HdrPublication>()
+  const presentedRevision = readyHdrOwner?.revision
   const [analysisPresentationSerial, setAnalysisPresentationSerial] = useState(0)
   const [rasterHistogramError, setRasterHistogramError] = useState<string | undefined>()
   const [rasterClippingFailure, setRasterClippingFailure] = useState<{
@@ -706,9 +748,13 @@ function CurrentPhotoPreview({
   const hdrLoaded = useCallback(() => {
     const presentedOwner = presenter.current
     if (presentedOwner) publishMaskPresentation(presentedOwner)
-    setPresentedOwner(image.current?.dataset.hdrPresentationOwner)
-    const revision = image.current?.dataset.presentedSettingsRevision
-    setPresentedRevision(revision === undefined ? undefined : Number(revision))
+    const data = image.current?.dataset
+    setPresentedOwner({
+      owner: data?.hdrPresentationOwner,
+      target: data?.targetGeneration,
+      revision: Number(data?.presentedSettingsRevision),
+      after: data?.comparison === 'after' && data.hdrRanges === 'false',
+    })
     const target = currentTarget.current,
       caps = target.capabilities
     if (
@@ -736,8 +782,8 @@ function CurrentPhotoPreview({
       setAnalysisPresentationSerial((value) => value + 1)
     }
   }, [hdrJpeg, publishMaskPresentation])
-  const [cachedOwner, setCachedOwner] = useState<string>()
-  const [firstSurfaceReady, setFirstSurfaceReady] = useState(false)
+  const [cachedOwner, setCachedOwner] = useState<HdrPublication>()
+  const [firstSurfaceFenced, setFirstSurfaceReady] = useState(false)
   const [firstSurfacePainted, setFirstSurfacePainted] = useState(false)
   const firstSurfaceId = useRef('')
   const selectedAt = useRef(0)
@@ -818,7 +864,17 @@ function CurrentPhotoPreview({
         const owner = presenter.current
         if (owner) publishMaskPresentation(owner)
       }
-      setCachedOwner(presented ? image.current?.dataset.hdrPresentationOwner : undefined)
+      const data = image.current?.dataset
+      setCachedOwner(
+        presented
+          ? {
+              owner: data?.hdrPresentationOwner,
+              revision: Number(data?.cachedSettingsRevision),
+              target: data?.cachedTargetGeneration,
+              after: true,
+            }
+          : undefined,
+      )
     },
     [publishMaskPresentation],
   )
@@ -891,16 +947,13 @@ function CurrentPhotoPreview({
   const canvasKey = `${hdrPresentationOwner}-${presenterRoute}`
   // A replaced canvas must never inherit its predecessor's ready flag, even
   // for the render before passive teardown. Keep the matching Fit visible.
-  const hdrReady = hdrSurface && readyHdrOwner === hdrPresentationOwner
-  const cachedDisplayReady = hdrSurface && cachedOwner === hdrPresentationOwner
-  useEffect(() => {
-    if (!hdrReady) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setRetained(null)
-  }, [hdrReady])
+  const nativeDrawn = hdrSurface && readyHdrOwner?.owner === hdrPresentationOwner
+  const cachedDrawn = hdrSurface && cachedOwner?.owner === hdrPresentationOwner
   const rasterReady =
     rasterFrame?.key === canvasKey &&
-    (presenterRoute !== 'raster-preview' || rasterFrame.url === full.preview?.url)
+    (presenterRoute === 'raster-preview'
+      ? rasterFrame.url === full.preview?.url
+      : rasterFrame.texture === full.preview?.preparedMaskStack?.key)
   const retryOwner = useRef(hdrPresentationOwner)
   useLayoutEffect(() => {
     retryOwner.current = hdrPresentationOwner
@@ -909,17 +962,20 @@ function CurrentPhotoPreview({
   const requestedView = useMemo(
     () =>
       recipe && mode === 'after' && !hdrRanges && (!initialView || initialView.fit || model.loaded)
-        ? editedView(
-            recipe,
-            model.viewport,
-            model.view,
-            displayTarget,
-            window.devicePixelRatio || 1,
-          )
+        ? editedView(recipe, model.viewport, model.view, displayTarget, dpr)
         : undefined,
-    [recipe, mode, hdrRanges, initialView, model.loaded, model.viewport, model.view, displayTarget],
+    [
+      recipe,
+      mode,
+      hdrRanges,
+      initialView,
+      model.loaded,
+      model.viewport,
+      model.view,
+      displayTarget,
+      dpr,
+    ],
   )
-  const editedCanvas = useRef<HTMLCanvasElement>(null)
   const eyeRequest = masks?.eyeRequest
   const pendingView = useMemo(() => {
     if (
@@ -936,10 +992,7 @@ function CurrentPhotoPreview({
     )
       return
     const next = editedRecipe(photo, { ...eyeRequest, photoId: photo.id })
-    return (
-      next &&
-      editedView(next, model.viewport, model.view, displayTarget, window.devicePixelRatio || 1)
-    )
+    return next && editedView(next, model.viewport, model.view, displayTarget, dpr)
   }, [
     eyeRequest,
     photo,
@@ -954,7 +1007,64 @@ function CurrentPhotoPreview({
     model.viewport,
     model.view,
     displayTarget,
+    dpr,
   ])
+  // Only mask eyes may carry a previous view across a revision. Use the same
+  // source, recipe, Fit and target identity as the cache, ignoring just root
+  // visibility. This key is never used to look up or authorize new pixels.
+  const allowEye =
+    !!fitViewport &&
+    !draft &&
+    !gpuCapabilityFailure &&
+    !gpuError &&
+    !full.error &&
+    !live.error &&
+    !maskEdgeCoverage?.error &&
+    !masks?.error
+  const eyeScope = useMemo(() => {
+    if (!allowEye || !photo) return
+    const state = eyeRequest ? { ...eyeRequest, photoId: photo.id } : confirmedEdits
+    if (!state?.settings.maskStack.length) return
+    const base = editedRecipe(photo, {
+      ...state,
+      settings: {
+        ...state.settings,
+        maskStack: state.settings.maskStack.map((mask) => ({ ...mask, enabled: true })),
+      },
+    })
+    return base && editedView(base, model.viewport, model.view, displayTarget, dpr)?.key
+  }, [allowEye, eyeRequest, photo, confirmedEdits, model.view, model.viewport, displayTarget, dpr])
+  // The intent disappears after the edit reply, well before its pixels arrive.
+  // Keep it only for the exact revision and recipe that were requested.
+  const [lastEye, setLastEye] = useState<{ key: string; revision: number }>()
+  const eye =
+    eyeScope &&
+    pendingView &&
+    eyeRequest &&
+    geometryRevision <= eyeRequest.revision &&
+    (!confirmedEdits || confirmedEdits.revision === eyeRequest.revision - 1)
+      ? { key: pendingView.key, revision: eyeRequest.revision }
+      : eyeScope &&
+          lastEye &&
+          confirmedEdits?.revision === lastEye.revision &&
+          requestedView?.key === lastEye.key
+        ? lastEye
+        : undefined
+  if (eye?.key !== lastEye?.key || eye?.revision !== lastEye?.revision) setLastEye(eye)
+  const confirmedEye =
+    !!eye && confirmedEdits?.revision === eye.revision && requestedView?.key === eye.key
+
+  const hdrReady = nativeDrawn && (!eye || (confirmedEye && presentedRevision === eye.revision))
+  const cachedDisplayReady =
+    cachedDrawn && (!eye || (confirmedEye && cachedOwner.revision === eye.revision))
+  const firstSurfaceReady =
+    firstSurfaceFenced &&
+    (!eye || (confirmedEye && firstSurface?.identity.settingsRevision === eye.revision))
+  useEffect(() => {
+    if (!hdrReady) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setRetained(null)
+  }, [hdrReady])
   const earlyRequest =
     !gpuError &&
     !full.error &&
@@ -971,43 +1081,112 @@ function CurrentPhotoPreview({
     )
       ? requestedView
       : undefined
-  const editedFrame = useEditedView(
-    editedCanvas,
-    earlyRequest ?? pendingView,
-    displayTarget,
-    earlyRequest ? confirmedEdits?.revision : eyeRequest?.revision,
-    !!earlyRequest,
-    full.requestId,
-    photo?.sourceSha256 ?? photo?.id,
+  const publication = hdrReady ? readyHdrOwner : cachedDisplayReady ? cachedOwner : undefined
+  const nativeFit = Boolean(
+    eyeScope &&
+    requestedView?.fit &&
+    publication?.after &&
+    publication.revision === confirmedEdits?.revision &&
+    publication.target === String(displayTarget.generation) &&
+    maskPresentation?.view.fit &&
+    maskPresentation.viewport.width === model.viewport.width &&
+    maskPresentation.viewport.height === model.viewport.height,
+  )
+  const confirmedView = eye && !confirmedEye ? undefined : nativeFit ? requestedView : earlyRequest
+  const lookup = confirmedView ?? pendingView
+  const lookupRevision = confirmedView ? confirmedEdits?.revision : eyeRequest?.revision
+  const {
+    canvases,
+    front,
+    shown: editedFrame,
+    held,
+  } = useEditedView(
+    lookup && lookupRevision !== undefined
+      ? {
+          view: lookup,
+          target: displayTarget,
+          revision: lookupRevision,
+          confirmed: !!confirmedView,
+          requestId: full.requestId,
+          sourceSha256: photo?.sourceSha256 ?? photo?.id,
+        }
+      : undefined,
     full.fitLookup,
+    eyeScope,
+    !!eye,
+    nativeFit ? (hdrReady ? 'native' : 'cached') : undefined,
   )
   const early = editedFrame?.source
   const earlyVisible = early !== undefined
+  const holdingMain =
+    held?.source === 'native' &&
+    !earlyVisible &&
+    ((nativeDrawn && presentedRevision === held.input.revision) ||
+      (cachedDrawn && cachedOwner.revision === held.input.revision))
+  useLayoutEffect(() => {
+    // On a slow or refused cache blit, the outgoing native owner still has its
+    // completed recovery plane. Do not recover an unrelated source change.
+    retiringEye.current = holdingMain && nativeDrawn ? held : undefined
+  }, [held, holdingMain, nativeDrawn])
+  useLayoutEffect(() => {
+    const data = image.current?.dataset
+    // Until the edit event the old native revision is still confirmed. After
+    // it, a point-only eye can reuse that owner but is not yet a new draw.
+    if (
+      eye?.revision !== undefined &&
+      !hdrReady &&
+      nativeDrawn &&
+      confirmedEdits?.revision !== readyHdrOwner.revision &&
+      data?.editing === 'ready'
+    )
+      image.current?.setAttribute('data-editing', 'updating')
+  }, [eye?.revision, hdrReady, nativeDrawn, confirmedEdits?.revision, readyHdrOwner])
   // The graph follows the fenced pixels, not an offer in transit. Keep it
   // during native upload/readback until analyze() publishes the new graph.
-  // A change of recipe, revision or view retires it immediately.
   const previewGraph = useRef(false)
+  const graphKey = held?.input.view.key ?? requestedView?.key
+  const graphRevision = held?.input.revision ?? confirmedEdits?.revision
   useLayoutEffect(() => {
     return () => {
       if (previewGraph.current) update({ previewHistogram: undefined })
       previewGraph.current = false
     }
-  }, [requestedView?.key, confirmedEdits?.revision, update])
+  }, [graphKey, graphRevision, update])
+  useLayoutEffect(() => {
+    if (!held) return
+    const data = image.current?.dataset
+    const graph =
+      held.source === 'native' &&
+      data?.analysisKey &&
+      data.presentedSettingsRevision === String(held.input.revision) &&
+      data.analysisKey === data.displayedAnalysisKey &&
+      tools.analysis &&
+      'domain' in tools.analysis &&
+      tools.analysis.editSerial === Number(data.analysisSerial)
+        ? tools.analysis.rgbHistogram
+        : undefined
+    // A previous graph is preview-only, never current native statistics.
+    if (graph) previewGraph.current = true
+    update({ analysis: undefined, ...(graph && { previewHistogram: graph }) })
+    // Capture once with the outgoing canvas, not after its owner is retired.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [held, update])
   const earlyHistogram = editedFrame?.histogram
   useLayoutEffect(() => {
     if (!earlyHistogram) return
     previewGraph.current = true
     update({ previewHistogram: earlyHistogram })
-  }, [earlyHistogram, update])
+  }, [earlyHistogram, graphKey, graphRevision, update])
   useEffect(() => {
-    if (!earlyVisible) return
+    if (!earlyVisible || held) return
     const handle = requestAnimationFrame(() => {
       firstUsefulMs.current ??= performance.now() - selectedAt.current
     })
     return () => cancelAnimationFrame(handle)
-  }, [earlyVisible])
+  }, [earlyVisible, held])
   const retained =
     !!retainedFrame &&
+    !retainedFrame.eye &&
     retainedFrame.hdrOwner === (hdrSurface ? hdrPresentationOwner : undefined) &&
     (!hdrSurface || retainedFrame.targetGeneration === String(displayTarget.generation)) &&
     retainedFrame.sourceSpace === (cropping ? 'framing' : 'confirmed') &&
@@ -1068,9 +1247,19 @@ function CurrentPhotoPreview({
       : tools.hdrOverlay
   const shadows = tools.shadows || tools.hover === 'shadows'
   const maskTargetKey = JSON.stringify(maskPixelTarget(actualTarget))
-  // Prepared coverage can be megabytes. Keep its exact identity separate from
-  // the small source and target fields that change during display refresh.
-  const adjustmentKey = useMemo(() => JSON.stringify(adjustments), [adjustments])
+  // The graph and clipping follow the authored controls and prepared plane
+  // identities; PNG validation belongs to the coverage and atlas owners.
+  const localKey = useMemo(
+    () =>
+      JSON.stringify([drawMasks, drawGeometry], (key, value) =>
+        key === 'pngBase64' ? undefined : value,
+      ),
+    [drawMasks, drawGeometry],
+  )
+  const adjustmentKey = useMemo(
+    () => JSON.stringify(diagnosticAdjustments) + '\n' + localKey,
+    [diagnosticAdjustments, localKey],
+  )
   const maskSourceKey = useMemo(
     () =>
       JSON.stringify([analysisWorking?.identity, mode === 'before', maskTargetKey, tools.domain]) +
@@ -1400,16 +1589,93 @@ function CurrentPhotoPreview({
     viewport: model.viewport,
     view: model.view,
   })
-  const canvasVisible =
-    canShowPhoto && ((sourceReady && ready) || cachedDisplayReady || firstSurfaceReady)
-  const bitmapHandoff =
+  // A raster Texture overlay depends on the global controls. Never draw the
+  // new controls over the old overlay. During a drag keep the existing canvas;
+  // after release the normal source invalidation detaches it. Allow its
+  // painted buffer only for the next revision of the same upstream recipe.
+  const fitAfter =
     canShowPhoto &&
-    presenterRoute === 'raster-edit' &&
+    !live.error &&
+    !maskEdgeCoverage?.error &&
+    !cropping &&
+    !draft &&
     mode === 'after' &&
-    rasterFrame?.key === `${hdrPresentationOwner}-raster-preview` &&
-    rasterFrame.url === full.preview?.url
+    model.view.fit
+      ? rasterFitKey(model.viewport, displayTarget.generation)
+      : undefined
+  const rasterRecipe = useMemo(() => {
+    const s = confirmedEdits?.settings
+    if (
+      !s ||
+      s.processing !== 'display-referred-v1' ||
+      !s.maskStack.some((m) => m.enabled && m.texture)
+    )
+      return
+    return JSON.stringify([
+      photo?.sourceSha256,
+      s.lens,
+      s.retouch,
+      s.depthBlur,
+      s.crop,
+      s.upscaling,
+      s.noiseReduction,
+      s.detailSharpening,
+      s.maskStack,
+    ])
+  }, [confirmedEdits, photo?.sourceSha256])
+  const holdingRaster =
+    !!fitAfter &&
+    presenterRoute === 'raster-edit' &&
+    rasterFrame?.key === canvasKey &&
+    !!rasterFrame.texture &&
+    (!textureParametersReady || !rasterReady || !sourceReady) &&
+    rasterFrame.fitAfter === fitAfter
+  const [rasterGesture, setRasterGesture] = useState<{
+    frame: NonNullable<typeof rasterFrame>
+    recipe: string
+    revision: number
+  }>()
+  const recoveringRaster =
+    !!rasterGesture &&
+    !!fitAfter &&
+    rasterGesture.frame === rasterFrame &&
+    rasterFrame.fitAfter === fitAfter &&
+    rasterFrame.key !== canvasKey &&
+    geometryRevision === rasterGesture.revision + 1 &&
+    (!confirmedEdits ||
+      (confirmedEdits.revision === geometryRevision && rasterRecipe === rasterGesture.recipe))
+  if (holdingRaster && confirmedEdits && gesturing && !masks?.gesturing && rasterRecipe) {
+    if (rasterGesture?.frame !== rasterFrame)
+      setRasterGesture({
+        frame: rasterFrame,
+        recipe: rasterRecipe,
+        revision: confirmedEdits.revision,
+      })
+  } else if (rasterGesture && !recoveringRaster) setRasterGesture(undefined)
+  const canvasVisible =
+    canShowPhoto &&
+    ((sourceReady && ready) ||
+      cachedDisplayReady ||
+      firstSurfaceReady ||
+      holdingMain ||
+      holdingRaster)
+  const bitmapHandoff =
+    recoveringRaster ||
+    (canShowPhoto &&
+      presenterRoute === 'raster-edit' &&
+      mode === 'after' &&
+      rasterFrame?.key === `${hdrPresentationOwner}-raster-preview` &&
+      rasterFrame.url === full.preview?.url)
   const retainedVisible =
-    canShowPhoto && retained && !canvasVisible && !bitmapHandoff && !earlyVisible
+    canShowPhoto &&
+    (retained || (!!held && retainedFrame?.eye === held)) &&
+    !canvasVisible &&
+    !bitmapHandoff &&
+    !earlyVisible
+  const updating =
+    holdingRaster ||
+    recoveringRaster ||
+    (!!held && (holdingMain || retainedVisible || earlyVisible))
   const depthGeometryReady =
     draft?.width === model.image.width && draft.height === model.image.height
   const depthAvailable = depthGeometryReady && !gpuError && !full.error
@@ -1669,10 +1935,19 @@ function CurrentPhotoPreview({
               if (active && !failed && presenter.current === activePresenter) {
                 publishMaskPresentation(activePresenter!)
                 const url = canvas.dataset.src
+                const texture = canvas.dataset.preparedMaskKey
+                const drawn = activePresenter?.presentedGeometry
+                const fitAfter =
+                  texture && drawn?.view.fit && canvas.dataset.comparison === 'after'
+                    ? rasterFitKey(drawn.viewport, currentTarget.current.generation)
+                    : undefined
                 setRasterFrame((previous) =>
-                  previous?.key === canvasKey && previous.url === url
+                  previous?.key === canvasKey &&
+                  previous.url === url &&
+                  previous.texture === texture &&
+                  previous.fitAfter === fitAfter
                     ? previous
-                    : { key: canvasKey, url },
+                    : { key: canvasKey, url, texture, fitAfter },
                 )
               }
             },
@@ -2378,17 +2653,19 @@ function CurrentPhotoPreview({
           data-pan-y={view.y}
           data-loading={Boolean(photo && !showingFrame && !full.error && !gpuError)}
           data-resolution={
-            early === 'interactive-fit' || early === 'fit-cache'
-              ? 'interactive-fit'
-              : earlyVisible || (cachedDisplayReady && !hdrReady)
-                ? 'cached-exact'
-                : firstSurfaceReady && !hdrReady
-                  ? 'first-surface'
-                  : showingFrame
-                    ? 'full'
-                    : placeholder
-                      ? 'placeholder'
-                      : 'loading'
+            updating
+              ? 'updating'
+              : early === 'interactive-fit' || early === 'fit-cache'
+                ? 'interactive-fit'
+                : earlyVisible || (cachedDisplayReady && !hdrReady)
+                  ? 'cached-exact'
+                  : firstSurfaceReady && !hdrReady
+                    ? 'first-surface'
+                    : showingFrame
+                      ? 'full'
+                      : placeholder
+                        ? 'placeholder'
+                        : 'loading'
           }
           data-image-width={model.image.width}
           data-image-height={model.image.height}
@@ -2514,7 +2791,7 @@ function CurrentPhotoPreview({
                   }}
                 />
               )}
-              {bitmapHandoff && (
+              {bitmapHandoff && rasterFrame && (
                 // Keep the already painted DOM canvas until the editable canvas submits its first draw.
                 <canvas
                   key={rasterFrame.key}
@@ -2559,18 +2836,21 @@ function CurrentPhotoPreview({
                   visibility: canvasVisible ? 'visible' : 'hidden',
                 }}
               />
-              <canvas
-                ref={editedCanvas}
-                className={styles.canvas}
-                aria-hidden="true"
-                data-testid="edited-view"
-                style={{
-                  width: model.viewport.width || undefined,
-                  height: model.viewport.height || undefined,
-                  visibility: earlyVisible ? 'visible' : 'hidden',
-                  pointerEvents: 'none',
-                }}
-              />
+              {canvases.map((canvas, index) => (
+                <canvas
+                  key={index}
+                  ref={canvas}
+                  className={styles.canvas}
+                  aria-hidden="true"
+                  data-testid={index === front ? 'edited-view' : undefined}
+                  style={{
+                    width: model.viewport.width || undefined,
+                    height: model.viewport.height || undefined,
+                    visibility: index === front && earlyVisible ? 'visible' : 'hidden',
+                    pointerEvents: 'none',
+                  }}
+                />
+              ))}
               <canvas
                 ref={retainedSurface}
                 className={styles.canvas}
@@ -2673,7 +2953,9 @@ function CurrentPhotoPreview({
                 className={styles.overlay}
                 aria-hidden="true"
                 data-testid="clipping-overlay"
-                style={{ visibility: gpuError ? 'hidden' : undefined }}
+                style={{
+                  visibility: gpuError || updating || (eye && !hdrReady) ? 'hidden' : undefined,
+                }}
               />
               {ready &&
                 !gpuError &&
@@ -3025,6 +3307,8 @@ function CurrentPhotoPreview({
                   <span>Preparing comparison…</span>
                   <button onClick={() => update({ mode: 'after' })}>Show After</button>
                 </>
+              ) : updating ? (
+                <span>Updating mask…</span>
               ) : (earlyVisible && early !== 'interactive-fit') ||
                 (cachedDisplayReady && !hdrReady) ? (
                 <span>Cached · Loading detail…</span>

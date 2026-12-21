@@ -352,6 +352,9 @@ export class FullPreviews {
   installDetailAdmission(admission: (signal: AbortSignal) => Promise<DetailAdmission>) {
     this.detailAdmission = admission
   }
+  get retainedMaskBytes() {
+    return this.processor.retainedMaskBytes ?? 0
+  }
   runCpuForeground<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
     return this.scheduler ? this.scheduler.detached(() => this.foreground(work, signal)) : work()
   }
@@ -2570,10 +2573,9 @@ export class FullPreviews {
             )
             request.textureDisk = reservation
             {
-              // A cheap crop may have just run on a cached filtered parent.
-              // Do not repeat work offered by the RAW or Detail job.
-              const maskFit =
-                needsMaskFit && linear.hdr && !linear.hdr.source.display ? fit : undefined
+              // Cold preparation can seed the next mask interaction from
+              // the real post-Detail parent, but must not publish twice.
+              const maskFit = linear.hdr && !linear.hdr.source.display ? fit : undefined
               const job: import('./processing/mask-stack-preparation').MaskStackPreparationJob = {
                 parent: { identity: sourceEntry.sourceKey!, asset: preparedOptions.workingAsset },
                 adjustments: point,
@@ -2591,13 +2593,14 @@ export class FullPreviews {
                   viewport: maskFit,
                   originalSha256: options.sourceSha256 ?? id,
                   revision: options.revision,
+                  ...(!needsMaskFit && { primeOnly: true }),
                 },
               }
               const result = await this.processor.prepareMaskStack(
                 directory,
                 job,
                 signal,
-                maskFit && publish
+                needsMaskFit && maskFit && publish
                   ? (progress) =>
                       this.acceptInteractiveFit(
                         request,

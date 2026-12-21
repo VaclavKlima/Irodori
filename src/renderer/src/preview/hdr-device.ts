@@ -23,6 +23,24 @@ export function configureHdrCanvas(
     throw new Error('HDR canvas configuration unavailable.')
 }
 let pending: Promise<GPUDevice> | undefined
+// One loss listener per device. A long-lived device must not accumulate a
+// promise callback (or a retained canvas closure) for every comparison.
+const lossObservers = new WeakMap<GPUDevice, Set<() => void>>()
+export function observeHdrDeviceLoss(device: GPUDevice, lost: () => void) {
+  let observers = lossObservers.get(device)
+  if (!observers) {
+    const active = new Set<() => void>()
+    lossObservers.set(device, active)
+    observers = active
+    void device.lost.then(() => {
+      for (const notify of active) notify()
+      active.clear()
+    })
+  }
+  observers.add(lost)
+  return () => observers.delete(lost)
+}
+
 export function hdrDevice(): Promise<GPUDevice> {
   return (pending ??= (async () => {
     const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })

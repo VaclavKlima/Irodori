@@ -3,6 +3,9 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PreviewProcess } from '../src/main/preview-process'
 import type { FullPreviewResult } from '../src/main/preview-types'
+import type { MaskStackPreparationJob } from '../src/main/processing/mask-stack-preparation'
+import { neutralAdjustments, srgbTransform } from '../src/shared/adjustments'
+import { DEFAULT_RESOURCE_SETTINGS, resolveResourcePolicy } from '../src/shared/resource-policy'
 
 // Real bundled-Node IPC children exercise process ownership only: no decoder, image or GPU work.
 const workerSource = `
@@ -32,6 +35,64 @@ process.on('message', async (message) => {
   process.send({ type: 'result', result }, async () => {
     await writeFile(join(message.output, 'terminal-sent.txt'), 'sent')
   })
+})
+`
+
+const maskWorkerSource = `
+import { readFile, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
+let active, previousId, cached = false
+function finish(response) {
+  const { jobId, output } = active
+  previousId = jobId
+  active = undefined
+  process.send({ type: 'mask-scratch', ramBytes: cached ? 4096 : 0 })
+  process.send({ ...response, jobId }, () => writeFile(join(output, 'terminal-sent'), 'sent'))
+}
+process.on('message', async (message) => {
+  if (message.type === 'close') process.exit(0)
+  if (message.type === 'release') {
+    if (active) process.exit(41)
+    cached = false
+    process.send({ type: 'mask-scratch', ramBytes: 0 })
+    return
+  }
+  if (message.type === 'cancel-mask-stack') {
+    if (!active || active.jobId !== message.jobId) return
+    const { output } = active
+    const mode = basename(output)
+    await writeFile(join(output, 'cancelling'), message.jobId)
+    if (mode === 'exit') process.exit(19)
+    if (mode === 'disconnect') {
+      setInterval(() => {}, 1000)
+      process.disconnect()
+      return
+    }
+    if (mode === 'stuck') return
+    if (mode === 'failure') {
+      finish({ type: 'error', error: 'Deliberate refinement failure.' })
+      return
+    }
+    if (mode === 'held')
+      while (!(await readFile(join(output, 'allow-cleanup'), 'utf8').catch(() => '')))
+        await new Promise((resolve) => setTimeout(resolve, 5))
+    finish({ type: 'mask-stack-cancelled' })
+    return
+  }
+  if (message.type !== 'mask-stack-working' || !message.jobId || active) process.exit(42)
+  active = message
+  await writeFile(join(message.output, 'producer-pid.txt'), String(process.pid))
+  const result = { skipped: true, textureJobs: 0, reusedPrefix: cached }
+  if (basename(message.output) === 'next') {
+    if (previousId)
+      process.send({ type: 'error', jobId: previousId, error: 'Stale mask terminal.' })
+    finish({ type: 'result', result })
+    return
+  }
+  cached = true
+  process.send({ type: 'first-surface', jobId: message.jobId,
+    progress: { status: 'interactive-fit', sha256: 'b'.repeat(64) } })
+  if (basename(message.output) === 'complete') finish({ type: 'result', result })
 })
 `
 
@@ -206,7 +267,7 @@ test('idle retirement drains its actual child before the next request launches a
     output = await instance.output('replacement')
   await writeFile(join(instance.root, 'warm-release.txt'), 'release')
   const warming = preview.prewarmHdr('linear64')
-  let pending: ReturnType<typeof observe> | undefined
+  let pending: ReturnType<typeof observe<FullPreviewResult>> | undefined
   try {
     await warming
     await expect
@@ -413,7 +474,7 @@ test('explicit close during failed warm-up retirement cancels waiting demand wit
   }
 })
 
-function observe(work: Promise<FullPreviewResult>) {
+function observe<T>(work: Promise<T>) {
   let settled = false
   const outcome = work.then(
     (value) => {
@@ -434,6 +495,178 @@ function resultPid(result: FullPreviewResult) {
   const pid = result.diagnostics?.timings.pid
   expect(Number.isSafeInteger(pid)).toBe(true)
   return pid!
+}
+
+const maskJob: MaskStackPreparationJob = {
+  parent: {
+    identity: 'a'.repeat(64),
+    asset: {
+      path: 'ipc-only',
+      width: 1,
+      height: 1,
+      byteLength: 16,
+      sha256: 'a'.repeat(64),
+      transform: srgbTransform,
+    },
+  },
+  domain: 'raster',
+  adjustments: neutralAdjustments,
+  admission: {
+    policy: resolveResourcePolicy(
+      DEFAULT_RESOURCE_SETTINGS,
+      {
+        ram: { totalBytes: 8 * 1024 ** 3, availableBytes: null },
+        gpu: { status: 'unknown', reason: 'adapter-unverified' },
+      },
+      1,
+    ),
+    reservation: { ramBytes: 0, vramBytes: 0 },
+  },
+}
+
+async function activeMask(mode: string) {
+  const instance = await fixture(maskWorkerSource),
+    preview = instance.process,
+    output = await instance.output(mode),
+    next = await instance.output('next'),
+    entered = deferred(),
+    publication = deferred(),
+    controller = new AbortController()
+  const first = observe(
+    preview.prepareMaskStack(output, maskJob, controller.signal, async () => {
+      entered.resolve()
+      await publication.promise
+      if (mode === 'fit-read')
+        await readFile(join(output, 'producer-pid.txt'), { signal: controller.signal })
+    }),
+  )
+  return {
+    preview,
+    output,
+    controller,
+    first,
+    publication,
+    async pid() {
+      await entered.promise
+      return pidAt(output)
+    },
+    async marker(name: string) {
+      await expect.poll(() => readFile(join(output, name), 'utf8').catch(() => '')).not.toBe('')
+    },
+    async retry() {
+      const result = await preview.prepareMaskStack(next, maskJob, new AbortController().signal)
+      return { pid: await pidAt(next), cached: result.reusedPrefix }
+    },
+    async close() {
+      publication.resolve()
+      await preview.close(true)
+      await first.outcome
+    },
+  }
+}
+
+test('mask cancellation waits for refinement cleanup and fences stale replies on reuse', async () => {
+  const mask = await activeMask('held')
+  try {
+    const pid = await mask.pid()
+    mask.publication.resolve()
+    mask.controller.abort()
+    await mask.marker('cancelling')
+    expect(mask.first.settled()).toBe(false)
+    await expect(mask.retry()).rejects.toThrow('busy')
+    await writeFile(join(mask.output, 'allow-cleanup'), 'release')
+    expect(await mask.first.outcome).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('cancelled'),
+    })
+    expect(mask.preview.retainedMaskBytes).toBe(4096)
+    expect(await mask.retry()).toEqual({ pid, cached: true })
+    mask.preview.releaseFrame()
+    await expect.poll(() => mask.preview.retainedMaskBytes).toBe(0)
+  } finally {
+    await mask.close()
+  }
+})
+
+test('mask cancellation drains an aborted Fit read without losing the warm child', async () => {
+  const mask = await activeMask('fit-read')
+  try {
+    const pid = await mask.pid()
+    mask.controller.abort(new Error('Superseded mask edit.'))
+    await mask.marker('terminal-sent')
+    expect(mask.first.settled()).toBe(false)
+    await expect(mask.retry()).rejects.toThrow('busy')
+    mask.publication.resolve()
+    expect(await mask.first.outcome).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('cancelled'),
+    })
+    expect(await mask.retry()).toEqual({ pid, cached: true })
+  } finally {
+    await mask.close()
+  }
+})
+
+test('a mask result racing cancellation is discarded and a photo switch releases scratch', async () => {
+  const mask = await activeMask('complete')
+  try {
+    const pid = await mask.pid()
+    await mask.marker('terminal-sent')
+    mask.preview.releaseFrame()
+    mask.controller.abort()
+    mask.publication.resolve()
+    expect(await mask.first.outcome).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('cancelled'),
+    })
+    expect(await mask.retry()).toEqual({ pid, cached: false })
+    expect(mask.preview.retainedMaskBytes).toBe(0)
+  } finally {
+    await mask.close()
+  }
+})
+
+test('a Fit publication failure survives mask cancellation and retires the child', async () => {
+  const mask = await activeMask('publication-failure')
+  try {
+    const pid = await mask.pid()
+    mask.controller.abort()
+    await mask.marker('terminal-sent')
+    mask.publication.reject(new Error('Deliberate mask publication failure.'))
+    expect(await mask.first.outcome).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Deliberate mask publication failure.'),
+    })
+    expect(isAlive(pid)).toBe(false)
+    expect(mask.preview.retainedMaskBytes).toBe(0)
+    expect((await mask.retry()).pid).not.toBe(pid)
+  } finally {
+    await mask.close()
+  }
+})
+
+for (const [mode, error] of [
+  ['failure', /Deliberate refinement failure/],
+  ['exit', /stopped|disconnected/],
+  ['disconnect', /disconnected/],
+  ['stuck', /cancelled/],
+] as const) {
+  test(`mask cancellation drains publication and replaces the child (${mode})`, async () => {
+    const mask = await activeMask(mode)
+    try {
+      const pid = await mask.pid()
+      mask.controller.abort()
+      await mask.marker('cancelling')
+      await expect.poll(() => isAlive(pid)).toBe(false)
+      expect(mask.first.settled()).toBe(false)
+      await expect(mask.retry()).rejects.toThrow('busy')
+      mask.publication.resolve()
+      expect(await mask.first.outcome).toEqual({ ok: false, error: expect.stringMatching(error) })
+      expect((await mask.retry()).pid).not.toBe(pid)
+    } finally {
+      await mask.close()
+    }
+  })
 }
 
 test('a rejected publication retires the actual child before any subsequent request can reuse it', async () => {

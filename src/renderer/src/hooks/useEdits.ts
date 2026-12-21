@@ -14,7 +14,8 @@ import {
   type EditGestureScope,
 } from './edit-gesture-commit'
 import { EditFlushes } from './edit-flush'
-import { resolveMasks, type MaskOperation } from '../../../shared/masks'
+import type { MaskOperation } from '../../../shared/masks'
+import { confirmedMasks, snapshotPreviewEditState } from '../preview/preview-adjustments'
 
 import {
   neutralAdjustments,
@@ -84,9 +85,10 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
       syncGestureCommit()
       if (current.current?.photoId === next.photoId && current.current.revision === next.revision)
         return
-      current.current = next
+      const accepted = snapshotPreviewEditState(next)
+      current.current = accepted
       gesture.current = null
-      setState(next)
+      setState(accepted)
       setDraft(null)
       advanceEpoch()
     },
@@ -451,22 +453,19 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
     return () => window.removeEventListener('keydown', key)
   }, [history, enabled, writable])
   const visible = state?.photoId === photoId ? state : null
+  const localMasks = useMemo(() => (visible ? confirmedMasks(visible) : []), [visible])
+  // Global patches cannot change coverage. The complete stack has already
+  // been validated by confirmedMasks; don't copy it into each controls draft.
   const authored = useMemo(
-    () => (visible && draft ? mergeEditPatch(visible.settings, draft) : visible?.settings),
+    () =>
+      visible && draft
+        ? mergeEditPatch({ ...visible.settings, maskStack: [] }, draft)
+        : visible?.settings,
     [visible, draft],
   )
   const adjustments = useMemo(
-    () => ({
-      ...snapshotAdjustments(authored ?? neutralAdjustments),
-      localMasks: visible
-        ? resolveMasks(
-            visible.settings.maskStack,
-            visible.maskContent ?? [],
-            visible.maskBases ?? [],
-          )
-        : [],
-    }),
-    [authored, visible],
+    () => ({ ...snapshotAdjustments(authored ?? neutralAdjustments), localMasks }),
+    [authored, localMasks],
   )
   return {
     state: visible,

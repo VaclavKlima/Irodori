@@ -1,4 +1,4 @@
-import { expect, type ElectronApplication, type Page } from '@playwright/test'
+import { expect, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 
 export function coverageRequestWitness(app: ElectronApplication) {
   return app.evaluateHandle(({ ipcMain }) => {
@@ -69,14 +69,28 @@ export async function navigationReady(page: Page, photoId: string, revision: num
     .toBe(true)
 }
 
+export function displayedPixels(canvas: Locator) {
+  return canvas.evaluate(async (element) => {
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      (element as HTMLCanvasElement).toBlob((b) =>
+        b ? resolve(b) : reject(new Error('No displayed photograph')),
+      ),
+    )
+    return Array.from(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())),
+      (b) => b.toString(16).padStart(2, '0'),
+    ).join('')
+  })
+}
+
 /** Renderer-local clocks exclude Playwright transport. No presenter or input owner is replaced. */
 export async function navigationObserver(page: Page) {
   return page.evaluateHandle(() => {
     const c = document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]')!
     const viewport = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
     const hdr = c.dataset.backend === 'webgpu-hdr'
-    const gl = hdr ? null : c.getContext('webgl2')
-    if (!hdr && !gl) throw new Error('Qualification requires the ordinary GPU presenter')
+    const initialGl = hdr ? null : c.getContext('webgl2')
+    if (!hdr && !initialGl) throw new Error('Qualification requires the ordinary GPU presenter')
     const pose = () => ({
       scale: Number(viewport.dataset.scale),
       x: Number(viewport.dataset.panX),
@@ -153,27 +167,31 @@ export async function navigationObserver(page: Page) {
         waits.add(check)
         check()
       })
-    const fence = async () => {
-      if (hdr) await c.getContext('webgpu')!.getConfiguration()!.device.queue.onSubmittedWorkDone()
+    // An edit can replace the original canvas when its prepared source changes.
+    const fence = async (target = c) => {
+      if (target.dataset.backend === 'webgpu-hdr')
+        await target.getContext('webgpu')!.getConfiguration()!.device.queue.onSubmittedWorkDone()
       else {
-        const sync = gl!.fenceSync(gl!.SYNC_GPU_COMMANDS_COMPLETE, 0)
+        const gl = target === c ? initialGl : target.getContext('webgl2')
+        if (!gl) throw new Error('WebGL context unavailable')
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
         if (!sync) throw new Error('WebGL completion fence unavailable')
-        gl!.flush()
+        gl.flush()
         try {
           await new Promise<void>((resolve, reject) => {
             const started = performance.now()
             const poll = () => {
-              const result = gl!.clientWaitSync(sync, 0, 0)
-              if (result === gl!.WAIT_FAILED || gl!.isContextLost())
+              const result = gl.clientWaitSync(sync, 0, 0)
+              if (result === gl.WAIT_FAILED || gl.isContextLost())
                 reject(new Error('WebGL completion failed'))
-              else if (result !== gl!.TIMEOUT_EXPIRED) resolve()
+              else if (result !== gl.TIMEOUT_EXPIRED) resolve()
               else if (performance.now() - started > 15000) reject(new Error('WebGL fence timeout'))
               else setTimeout(poll, 0)
             }
             poll()
           })
         } finally {
-          gl!.deleteSync(sync)
+          gl.deleteSync(sync)
         }
       }
     }
@@ -233,6 +251,16 @@ export async function navigationObserver(page: Page) {
     const originalJson = JSON.stringify,
       originalClone = window.structuredClone
     const probe = { serializations: 0, bytes: 0, clones: 0, glUploads: 0, histogramReads: 0 }
+    // Exposure uses the same counters without collecting navigation snapshots.
+    let counting = false
+    const startCounts = () => {
+      for (const key of Object.keys(probe) as (keyof typeof probe)[]) probe[key] = 0
+      counting = true
+    }
+    const stopCounts = () => {
+      counting = false
+      return { ...probe }
+    }
     const encoded = (value: unknown, seen = new Set<unknown>()): boolean => {
       if (!value || typeof value !== 'object' || seen.has(value)) return false
       seen.add(value)
@@ -242,29 +270,29 @@ export async function navigationObserver(page: Page) {
     }
     const json: typeof JSON.stringify = ((...args: unknown[]) => {
       const result = Reflect.apply(originalJson, JSON, args) as string | undefined
-      if (recording && result?.includes('pngBase64')) {
+      if (counting && result?.includes('pngBase64')) {
         probe.serializations++
         probe.bytes += result.length
       }
       return result
     }) as typeof JSON.stringify
     const clone: typeof structuredClone = (value, options) => {
-      if (recording && encoded(value)) probe.clones++
+      if (counting && encoded(value)) probe.clones++
       return originalClone(value, options)
     }
     const originalUpload = WebGL2RenderingContext.prototype.texImage2D
     const originalSubUpload = WebGL2RenderingContext.prototype.texSubImage2D
     const originalRead = WebGL2RenderingContext.prototype.readPixels
     WebGL2RenderingContext.prototype.texImage2D = function (...args: unknown[]) {
-      if (recording) probe.glUploads++
+      if (counting) probe.glUploads++
       return Reflect.apply(originalUpload, this, args)
     }
     WebGL2RenderingContext.prototype.texSubImage2D = function (...args: unknown[]) {
-      if (recording) probe.glUploads++
+      if (counting) probe.glUploads++
       return Reflect.apply(originalSubUpload, this, args)
     }
     WebGL2RenderingContext.prototype.readPixels = function (...args: unknown[]) {
-      if (recording) probe.histogramReads++
+      if (counting) probe.histogramReads++
       return Reflect.apply(originalRead, this, args)
     }
     JSON.stringify = json
@@ -330,6 +358,9 @@ export async function navigationObserver(page: Page) {
     }
     return {
       snapshot,
+      fence,
+      startCounts,
+      stopCounts,
       shortcuts: () => [...shortcuts],
       settle: async (expected?: 'fit' | '100%') => {
         const ready = () => matches(expected)
@@ -347,7 +378,7 @@ export async function navigationObserver(page: Page) {
           }
       },
       start: () => {
-        for (const key of Object.keys(probe) as (keyof typeof probe)[]) probe[key] = 0
+        startCounts()
         changes.length = 0
         inputs.length = 0
         measureStart = performance.getEntriesByName('irodori.preview.presentation').length
@@ -381,6 +412,7 @@ export async function navigationObserver(page: Page) {
       },
       stop: () => {
         recording = false
+        const counts = stopCounts()
         const payloads = performance
           .getEntriesByName('irodori.preview.presentation')
           .slice(measureStart)
@@ -388,7 +420,7 @@ export async function navigationObserver(page: Page) {
             originalJson((entry as PerformanceMeasure).detail)?.includes('pngBase64'),
           ).length
         return {
-          probe: { ...probe },
+          probe: counts,
           payloads,
           changes: [...changes],
           inputs: [...inputs],
@@ -397,6 +429,7 @@ export async function navigationObserver(page: Page) {
       },
       close: () => {
         recording = false
+        counting = false
         document.removeEventListener('keydown', keyDown, true)
         observer.disconnect()
         JSON.stringify = originalJson

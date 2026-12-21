@@ -208,6 +208,10 @@ export function useMasks(
     settings: NonNullable<typeof state>['settings']
     whiteBalanceProfile: NonNullable<typeof state>['whiteBalanceProfile']
   }>()
+  // An unrelated Undo or agent edit will temporarily clear confirmation.
+  // It must not resurrect the last completed eye as a fresh intent.
+  if (eyeRequest && (eyeRequest.scope !== scope || (!pending && edits.confirmed)))
+    setEyeRequest(undefined)
   const activeRangePick =
     rangePick?.scope === scope && rangePick.revision === state?.revision ? rangePick : null
   useEffect(
@@ -504,7 +508,7 @@ export function useMasks(
       document.removeEventListener('focusin', focus)
     }
   }, [active, draft, cancel, creatingGradient, activeRangeSession, activeRangePick])
-  const resolved = useMemo<ResolvedMask[]>(() => {
+  const resolved = useMemo<readonly ResolvedMask[]>(() => {
     const currentDraft =
       draft && draft.photoId === photoId && draft.revision === state?.revision ? draft : null
     let result = !currentDraft

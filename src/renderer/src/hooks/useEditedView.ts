@@ -7,7 +7,7 @@ import {
   saveEditedView,
   type EditedView,
 } from '../preview/edited-view'
-import { hdrDevice, configureHdrCanvas } from '../preview/hdr-device'
+import { hdrDevice, configureHdrCanvas, observeHdrDeviceLoss } from '../preview/hdr-device'
 import { presentationBlit } from '../preview/hdr-pipelines'
 import {
   editedViewOwners,
@@ -15,18 +15,89 @@ import {
   presentationCache,
 } from '../preview/hdr-preview-resources'
 
+interface ViewRequest {
+  view: EditedView
+  target: DisplayTarget
+  revision: number
+  confirmed: boolean
+  requestId: string
+  sourceSha256: string | undefined
+}
+
+export interface DisplayedView {
+  input: ViewRequest
+  slot: number
+  scope: string
+  source: 'native' | 'gpu' | 'disk' | 'interactive-fit' | 'fit-cache'
+}
+
+/** Leave the last confirmed Fit on its own canvas while the other slot draws.
+ * A native presenter retires on a Texture change; re-blit its completed GPU
+ * cache entry, never re-read the canvas or keep the source presenter alive. */
+export function useEditedView(
+  input: ViewRequest | undefined,
+  fitLookupRef: RefObject<Promise<boolean> | null>,
+  scope: string | undefined,
+  eye: boolean,
+  main: 'native' | 'cached' | undefined,
+) {
+  const [last, setLast] = useState<DisplayedView>()
+  // The main presenter can restore the same cache entry before native upload.
+  // Don't discard an already visible GPU blit just to recreate it on reversal.
+  const native =
+    !!main &&
+    !(
+      main === 'cached' &&
+      last?.source === 'gpu' &&
+      last.input.view.key === input?.view.key &&
+      last.input.revision === input.revision
+    )
+  const held =
+    eye && input && !native && last && last.scope === scope && last.input.revision < input.revision
+      ? last
+      : undefined
+  const slot = held ? 1 - held.slot : (last?.slot ?? 0)
+  const lookup = native ? undefined : input
+  const first = useEditedCanvas(
+    slot === 0 ? lookup : held?.input,
+    fitLookupRef,
+    held?.slot === 0 && held.source === 'native',
+  )
+  const second = useEditedCanvas(
+    slot === 1 ? lookup : held?.input,
+    fitLookupRef,
+    held?.slot === 1 && held.source === 'native',
+  )
+  const current = slot === 0 ? first.shown : second.shown
+  const source = native ? 'native' : current?.source
+  if (scope && input?.confirmed && source) {
+    if (
+      last?.input.view.key !== input.view.key ||
+      last.input.revision !== input.revision ||
+      last.input.requestId !== input.requestId ||
+      last.source !== source
+    )
+      setLast({ input, scope, slot, source })
+  } else if (last && !held) setLast(undefined)
+
+  const front = current || !held ? slot : held.slot
+  return {
+    canvases: [first.canvas, second.canvas],
+    front,
+    shown: front === 0 ? first.shown : second.shown,
+    held,
+  }
+}
+
 /** Present a confirmed, display-only view while the new native owner is still
  * preparing. It never grants editing readiness or supplies an analysis source. */
-export function useEditedView(
-  canvas: RefObject<HTMLCanvasElement | null>,
-  view: EditedView | undefined,
-  target: DisplayTarget,
-  revision: number | undefined,
-  confirmed: boolean,
-  requestId: string,
-  sourceSha256: string | undefined,
+function useEditedCanvas(
+  input: ViewRequest | undefined,
   fitLookupRef: RefObject<Promise<boolean> | null>,
+  replay: boolean,
 ) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const { view, target, revision, confirmed, requestId, sourceSha256 } = input ?? {}
   const key = view?.key
   const request = useMemo(() => ({ key, revision }), [key, revision])
   // An anticipated eye change may probe a known cache key, but it may not
@@ -43,19 +114,20 @@ export function useEditedView(
   }>()
   useLayoutEffect(() => {
     const surface = canvas.current
-    if (!surface || !view || revision === undefined) return
+    if (!surface || !view || !target || revision === undefined) return
     // The source request can skip optional Fit work only for this lookup.
     // A slow cache must not hold up native preparation.
     let finishLookup!: (hit: boolean) => void
     const lookup = new Promise<boolean>((resolve) => {
       finishLookup = resolve
     })
-    if (view.fit) fitLookupRef.current = lookup
-    const deadline = view.fit ? setTimeout(() => finishLookup(false), 120) : undefined
+    if (view.fit && !replay) fitLookupRef.current = lookup
+    const deadline = view.fit && !replay ? setTimeout(() => finishLookup(false), 120) : undefined
     let active = true
     let context: GPUCanvasContext | null = null
     let owner: ReturnType<typeof editedViewOwners.register> | undefined
     let cancelWait: (() => void) | undefined
+    let stopObserving: (() => void) | undefined
     // Only subscribe on a miss. An approximate pass must not race or replace
     // an exact frame, and waiting for it must not reserve a canvas.
     const waitForFit = () =>
@@ -93,6 +165,12 @@ export function useEditedView(
       const bytes = width * height * 8
       const device = await hdrDevice()
       if (!active || Math.max(width, height) > device.limits.maxTextureDimension2D) return
+      stopObserving = observeHdrDeviceLoss(device, () => {
+        active = false
+        cancelWait?.()
+        finishLookup(false)
+        setShown(undefined)
+      })
       const { vendor, architecture, description, device: name } = device.adapterInfo
       const policy = await window.irodori.getResourcePolicy({
         vendor,
@@ -102,6 +180,7 @@ export function useEditedView(
       })
       if (!active) return
       const lease = presentationCache.acquireEdited(device, key)
+      if (replay && !lease) return
       let upload: GPUTexture | undefined
       let token: string | undefined
       let histogram = lease?.identity.editedView?.histogram
@@ -207,6 +286,7 @@ export function useEditedView(
       })
     return () => {
       active = false
+      stopObserving?.()
       clearTimeout(deadline)
       finishLookup(false)
       if (fitLookupRef.current === lookup) fitLookupRef.current = null
@@ -217,11 +297,12 @@ export function useEditedView(
     // The key includes physical geometry and every display property used by the
     // blit. A new native model object for the same Fit must not blank this view.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canvas, request, sourceSha256, fitLookupRef])
-  return confirmed &&
-    key &&
-    shown?.request === request &&
-    (!shown.token || shown.token === requestId)
-    ? shown
-    : undefined
+  }, [request, sourceSha256, fitLookupRef, replay])
+  return {
+    canvas,
+    shown:
+      confirmed && key && shown?.request === request && (!shown.token || shown.token === requestId)
+        ? shown
+        : undefined,
+  }
 }

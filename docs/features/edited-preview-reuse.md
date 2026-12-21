@@ -7,6 +7,9 @@ first visible **matching edited view**. Native editing readiness and histogram
 publication are separate. A cold photo or a new spatial recipe can still take
 seconds; a preview that cannot be identified must not be used to hide a miss.
 
+For comparing unpredicted mask combinations rather than revisiting a
+finished pair, see the [mask visibility study](mask-visibility-performance.md).
+
 ## What is reused
 
 - The existing HDR presenter retains completed normal `rgba16float` views

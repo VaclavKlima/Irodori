@@ -132,9 +132,27 @@ export interface PreviewWarmResult {
   readonly timings: import('../shared/preview-diagnostics').PreviewWarmTimings
   readonly reason?: string
 }
+
+/** throwIfAborted throws the reason; Node file reads wrap it in an AbortError. */
+export function isMaskCancellation(signal: AbortSignal, error: unknown): boolean {
+  return (
+    signal.aborted &&
+    (error === signal.reason ||
+      (error instanceof Error && error.name === 'AbortError' && error.cause === signal.reason))
+  )
+}
+
 export type PreviewWorkerRequest =
   | { type: 'close' }
   | { type: 'release' }
+  | { type: 'cancel-mask-stack'; jobId: string }
+  | {
+      type: 'mask-stack-working'
+      jobId: string
+      path: string
+      output: string
+      frame: PreviewAnalysisFrame
+    }
   | NativeRawMainMessage
   | {
       type:
@@ -152,7 +170,6 @@ export type PreviewWorkerRequest =
         | 'crop-working'
         | 'crop-preview'
         | 'detail-working'
-        | 'mask-stack-working'
         | 'detail-preview'
         | 'prepared-full'
         | 'output-proof'
@@ -169,10 +186,14 @@ export type PreviewWorkerRequest =
     }
 export type PreviewWorkerResponse =
   | NativeRawWorkerRequest
+  | { type: 'mask-scratch'; ramBytes: number }
   | { type: 'stage'; stage: PreviewStage }
-  | { type: 'first-surface'; progress: HdrFirstSurfaceProgress }
+  | { type: 'first-surface'; jobId?: string; progress: HdrFirstSurfaceProgress }
+  /** A terminal response from the job after cleanup, never from the cancel handler. */
+  | { type: 'mask-stack-cancelled'; jobId: string }
   | {
       type: 'result'
+      jobId?: string
       result:
         | PreviewResult
         | ThumbnailResult
@@ -191,7 +212,7 @@ export type PreviewWorkerResponse =
         | import('./export/proof-decode').OutputProofDecoded
         | import('../shared/capture-sequence').CaptureMetadata
     }
-  | { type: 'error'; error: string }
+  | { type: 'error'; jobId?: string; error: string }
 
 export interface PreviewResult {
   needsFallback?: boolean
@@ -321,6 +342,7 @@ export interface FullPreviewResult {
 }
 
 export interface FullPreviewProcessor {
+  readonly retainedMaskBytes?: number
   prepareMaskStack?(
     output: string,
     job: import('./processing/mask-stack-preparation').MaskStackPreparationJob,

@@ -9,15 +9,10 @@ import {
   packCreativeColor,
 } from '../../../shared/creative-color-gpu'
 import { rasterAdjustmentShader } from '../../../shared/raster-adjustments-shader'
-import {
-  hasLocalMasks,
-  localMaskPixelData,
-  localMasksGlslFor,
-  packLocalMasks,
-  MASK_GPU_TEXTURE_WIDTH,
-  maskBaseAtlasPlan,
-} from '../../../shared/masks-gpu'
+import { hasLocalMasks, localMasksGlslFor, MASK_GPU_TEXTURE_WIDTH } from '../../../shared/masks-gpu'
 import { WebGlMaskBaseAtlas } from './mask-base-assets'
+import { snapshotPresentationParameters, snapshotPreviewGeometry } from './preview-adjustments'
+import { emptyMaskAtlas, PreviewMaskPlans } from './preview-mask-plan'
 import { preparedToneCurves, type CompiledToneCurves } from '../../../shared/tone-curves'
 import { packToneCurves, TONE_CURVE_PARAMETER_BYTES } from '../../../shared/tone-curves-gpu'
 import { neutralColorMixer } from '../../../shared/color-mixer'
@@ -188,7 +183,9 @@ export class PreviewPresenter {
   private creativeBytes = 0
   private localMaskBytes = 0
   private localMaskTexture?: WebGLTexture
-  private localMaskKey = ''
+  private readonly localMaskPlans = new PreviewMaskPlans()
+  private localMaskUploaded?: Float32Array<ArrayBuffer>
+  private localMaskBaseKey = ''
   private localMaskBaseAtlas?: WebGlMaskBaseAtlas
   private localMaskBaseReservation = { ramBytes: 0, vramBytes: 0 }
   private localMaskQuery?: WebGLQuery
@@ -198,6 +195,7 @@ export class PreviewPresenter {
   private histogramReadback?: WebGLBuffer
   private histogramQuery?: WebGLQuery
   private histogramBytes = 0
+  private histogramStorageBytes = 0
   private histogramBusy = false
   private histogramQueued = false
   private histogramPublished = ''
@@ -745,7 +743,7 @@ export class PreviewPresenter {
       this.statisticsPending(true)
       return
     }
-    const plan = maskBaseAtlasPlan({})
+    const plan = emptyMaskAtlas
     this.localMaskBaseAtlas ??= new WebGlMaskBaseAtlas(gl)
     this.localMaskBaseReservation = {
       ramBytes: plan.decodeBytes + plan.uploadBytes,
@@ -805,8 +803,9 @@ export class PreviewPresenter {
     gl.uniform1i(location('clippingPass'), 0)
     return program
   }
-  draw(image: Size, viewport: Size, view: View, parameters: AdjustmentParameters) {
+  draw(image: Size, viewport: Size, view: View, input: AdjustmentParameters) {
     if (this.disposed || !viewport.width || !viewport.height) return
+    const parameters = snapshotPresentationParameters(input)
     this.view = { image, viewport, view, parameters, clippingContext: this.clippingContext }
     if (
       this.preparedPending ||
@@ -829,8 +828,12 @@ export class PreviewPresenter {
     this.canvas.style.visibility = waiting || sourceWaiting ? 'hidden' : ''
     if (waiting || sourceWaiting) return
     const curves = preparedToneCurves(parameters.curves)
-    const pointParameters = pointOnlyMaskAdjustments(parameters)
-    const masks = hasLocalMasks(pointParameters)
+    const maskPlan =
+      this.gl && this.working && this.comparison.mode !== 'before'
+        ? this.localMaskPlans.prepare(parameters, image)
+        : undefined
+    const masks = !!maskPlan
+    this.localMaskBaseKey = maskPlan?.atlas.key ?? ''
     const gl = this.gl,
       colour =
         prepareCreativeColor(parameters) ??
@@ -846,14 +849,14 @@ export class PreviewPresenter {
         image: { ...image },
         viewport: { ...viewport },
         view: { ...view },
-        parameters: structuredClone(parameters),
+        parameters,
         clippingContext: this.clippingContext,
       }
       return
     }
     const dpr = window.devicePixelRatio || 1
     if (gl && creative) {
-      const plan = maskBaseAtlasPlan(masks ? pointParameters : {})
+      const plan = maskPlan?.atlas ?? emptyMaskAtlas
       this.localMaskBaseAtlas ??= new WebGlMaskBaseAtlas(gl)
       this.localMaskBaseReservation = {
         ramBytes: plan.decodeBytes + plan.uploadBytes,
@@ -902,18 +905,13 @@ export class PreviewPresenter {
         gl.activeTexture(gl.TEXTURE3)
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.localMaskBaseAtlas!.texture!)
         gl.uniform1i(location('localMaskBaseAtlas'), 3)
-        if (masks) {
-          const key = JSON.stringify([
-            localMaskPixelData(pointParameters),
-            parameters.maskGeometry,
-            image,
-          ])
+        if (maskPlan) {
           gl.activeTexture(gl.TEXTURE2)
           this.localMaskTexture ??= gl.createTexture() ?? undefined
           if (!this.localMaskTexture) throw new Error('Local mask GPU texture allocation failed.')
           gl.bindTexture(gl.TEXTURE_2D, this.localMaskTexture)
-          if (key !== this.localMaskKey) {
-            const packed = packLocalMasks(pointParameters, image),
+          if (this.localMaskUploaded !== maskPlan.packed) {
+            const packed = maskPlan.packed,
               height = Math.ceil(packed.length / 4 / MASK_GPU_TEXTURE_WIDTH),
               data = new Float32Array(height * MASK_GPU_TEXTURE_WIDTH * 4)
             if (height > gl.getParameter(gl.MAX_TEXTURE_SIZE))
@@ -934,7 +932,7 @@ export class PreviewPresenter {
             )
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-            this.localMaskKey = key
+            this.localMaskUploaded = packed
           }
           gl.uniform1i(location('localMaskData'), 2)
         }
@@ -1093,7 +1091,7 @@ export class PreviewPresenter {
       ) {
         const analysisProgram = creative
           ? program
-          : this.prepareTextureAnalysis(image, viewport, view, pointParameters)
+          : this.prepareTextureAnalysis(image, viewport, view, pointOnlyMaskAdjustments(parameters))
         if (!analysisProgram) return
         try {
           this.requestHistogram(image, parameters, analysisProgram)
@@ -1159,7 +1157,7 @@ export class PreviewPresenter {
       image: Object.freeze({ ...image }),
       viewport: Object.freeze({ ...viewport }),
       view: Object.freeze({ ...view }),
-      maskGeometry: parameters.maskGeometry && structuredClone(parameters.maskGeometry),
+      maskGeometry: snapshotPreviewGeometry(parameters.maskGeometry),
       sourceIdentity: this.working?.identity,
       serial,
     })
@@ -1168,7 +1166,7 @@ export class PreviewPresenter {
     this.presented()
   }
   private histogramKey(image: Size, parameters: AdjustmentParameters) {
-    return `${this.working?.identity ?? ''}:${image.width}:${image.height}:${adjustmentPixelKey(parameters)}`
+    return `${this.working?.identity ?? ''}:${image.width}:${image.height}:${this.localMaskBaseKey}:${adjustmentPixelKey(parameters)}`
   }
   /** GPU point processing samples the complete photograph; only bounded byte binning runs on CPU. */
   private requestHistogram(image: Size, parameters: AdjustmentParameters, program: WebGLProgram) {
@@ -1223,9 +1221,13 @@ export class PreviewPresenter {
     try {
       gl.activeTexture(gl.TEXTURE3)
       gl.bindTexture(gl.TEXTURE_2D, this.histogramTarget)
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+      // The fixed 256-wide row layout is determined by the byte count.
+      // histogramBusy keeps this pair alive through fence and readback.
+      if (this.histogramStorageBytes !== bytes) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+      }
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.histogramFramebuffer)
       gl.framebufferTexture2D(
         gl.FRAMEBUFFER,
@@ -1259,10 +1261,13 @@ export class PreviewPresenter {
           { width, height, count },
         )
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.histogramReadback)
-      gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes, gl.STREAM_READ)
+      if (this.histogramStorageBytes !== bytes)
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes, gl.STREAM_READ)
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0)
       if (gl.getError() !== gl.NO_ERROR) throw new Error('GPU histogram submission failed.')
+      this.histogramStorageBytes = bytes
     } catch (error) {
+      this.histogramStorageBytes = 0
       this.histogramBusy = false
       gl.deleteQuery(query)
       this.histogramQuery = undefined
@@ -1531,6 +1536,8 @@ export class PreviewPresenter {
       this.uploadedSourceGpuBytes = 0
     })
     this.disposed = true
+    this.localMaskPlans.clear()
+    this.localMaskUploaded = undefined
     this.preparedController?.abort()
     this.clearCreativePreparation()
     if (this.localMaskQueryTimer !== undefined) clearTimeout(this.localMaskQueryTimer)

@@ -6,6 +6,8 @@ import { dirname, join, resolve } from 'node:path'
 import sharp from 'sharp'
 import {
   prepareMaskStack,
+  retainedMaskBytes,
+  type MaskPreviewScratch,
   type MaskStackPreparationJob,
 } from '../src/main/processing/mask-stack-preparation'
 import { PreviewProcess } from '../src/main/preview-process'
@@ -15,6 +17,7 @@ import {
   type AdjustmentParameters,
 } from '../src/shared/adjustments'
 import { cropGeometry, type CropSettings } from '../src/shared/crop'
+import { SDR_TARGET } from '../src/shared/hdr'
 import { croppedMaskGeometry, identityMaskGeometry } from '../src/shared/mask-geometry'
 import {
   mergeMaskColor,
@@ -199,6 +202,67 @@ test('preview reuses only an unchanged lower Texture prefix and matches a fresh 
   const lower = await run('lower', changed, true)
   expect(lower.reusedPrefix).toBe(false)
   expect(lower.request!.stack.key).not.toBe(warm.request!.stack.key)
+})
+
+test('a retained mask Fit cannot authorize native pixels or bypass a tighter admission', async ({}, info) => {
+  const entry = reference.cases.find((c) => c.id === 'scene-signed-partial-alpha')!
+  const f = await fixture(info.outputPath('fit-owner'), entry)
+  const scratch: MaskPreviewScratch = {}
+  const job = {
+    ...f.job,
+    interactiveFit: {
+      revision: 1,
+      originalSha256: f.job.parent.identity,
+      viewport: { viewport: { width: 32, height: 24 }, dpr: 1, target: SDR_TARGET },
+    },
+  }
+  const first = info.outputPath('prime')
+  await mkdir(first)
+  const signal = new AbortController().signal
+  const declined = info.outputPath('declined-fit')
+  await mkdir(declined)
+  const withoutFit = await prepareMaskStack(declined, job, signal, scratch, async () => {})
+  expect(scratch.fit).toBeUndefined()
+  expect(withoutFit.memory!.ramBytes).toBeLessThan(160 * 1024 ** 2)
+  await prepareMaskStack(first, job, signal, scratch, async (read, _, session) => {
+    expect(await read()).toBe(await read())
+    expect(session).toBeDefined()
+    session!.pixels = new Float32Array(16 * 16 * 4)
+  })
+  expect(scratch.fit).toBeDefined()
+  expect(retainedMaskBytes({ fit: scratch.fit })).toBe(16 * 16 * 16)
+  const corrupted = Buffer.from(f.bytes)
+  corrupted[0] ^= 1
+  await writeFile(job.parent.asset.path, corrupted)
+  const next = info.outputPath('changed')
+  await mkdir(next)
+  let offered = false
+  await expect(
+    prepareMaskStack(next, job, signal, scratch, async (_, __, session) => {
+      expect(session).toBe(scratch.fit)
+      offered = true
+    }),
+  ).rejects.toThrow(/Damaged HDR working/)
+  expect(offered).toBe(true)
+  await writeFile(job.parent.asset.path, f.bytes)
+  const limited = {
+    ...job,
+    admission: {
+      ...job.admission,
+      reservation: {
+        ...job.admission.reservation,
+        ramBytes: job.admission.policy.ram.effectiveBytes - 64 * 1024 ** 2,
+      },
+    },
+  }
+  const stopped = new AbortController()
+  await expect(
+    prepareMaskStack(next, limited, stopped.signal, scratch, async (_, __, session) => {
+      expect(session).toBeUndefined()
+      stopped.abort()
+    }),
+  ).rejects.toThrow(/abort/i)
+  expect(scratch.fit).toBeUndefined()
 })
 
 test('production Texture uses native generated, compound and whole-mask edge coverage without dropping Texture-only roots', async ({}, info) => {

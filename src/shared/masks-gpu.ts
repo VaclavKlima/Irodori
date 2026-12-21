@@ -221,6 +221,9 @@ export function maskBaseAtlasPlan(
     for (const node of maskCoverageNodes(mask)) {
       if (!node.base) continue
       validateMaskBaseContent(node.base)
+      const previous = unique.get(node.base.hash)
+      if (previous && previous.pngBase64 !== node.base.pngBase64)
+        throw new Error('Conflicting mask data for the same atlas layer.')
       unique.set(node.base.hash, node.base)
     }
   }

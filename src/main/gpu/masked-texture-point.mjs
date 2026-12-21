@@ -207,6 +207,10 @@ ${numeric ? numericDeclaration : ''}
 }`
 }
 
+// Compiled programs depend on device, WGSL and bindings, not on photo data.
+// The per-call owner still releases all masks, uploads and data buffers.
+const devicePipelines = new WeakMap()
+
 /** Existing isolated device; every call owns admitted disposable buffers. No CPU pixel work. */
 export async function createOrderedPointGpu(borrowed) {
   check(!process.versions.electron, 'requires isolated Node')
@@ -221,7 +225,11 @@ export async function createOrderedPointGpu(borrowed) {
   const { GPUBufferUsage: usage, GPUMapMode: mapMode } = globalThis
   let closed = false,
     active
-  const pipelines = new Map()
+  let pipelines = devicePipelines.get(device)
+  if (!pipelines) {
+    pipelines = new Map()
+    devicePipelines.set(device, pipelines)
+  }
   let retainedMasks
   async function masks(job, signal) {
     const input = job.maskParameters ?? { localMasks: [] }
@@ -344,7 +352,7 @@ export async function createOrderedPointGpu(borrowed) {
           new Set(layoutEntries.map((entry) => entry.binding)).size === layoutEntries.length,
           'duplicate proof binding',
         )
-        const pipelineKey = `${spec.shader}\n${JSON.stringify(layoutEntries)}`
+        const pipelineKey = `${spec.entry}\n${spec.shader}\n${JSON.stringify(layoutEntries)}`
         let pending = pipelines.get(pipelineKey)
         if (!pending) {
           pending = (async () => {
@@ -362,7 +370,11 @@ export async function createOrderedPointGpu(borrowed) {
               compute: { module, entryPoint: spec.entry },
             })
           })()
+          if (pipelines.size >= 16) pipelines.delete(pipelines.keys().next().value)
           pipelines.set(pipelineKey, pending)
+          void pending.catch(() => {
+            if (pipelines.get(pipelineKey) === pending) pipelines.delete(pipelineKey)
+          })
         }
         const pipeline = await pending,
           entries = [],

@@ -5,6 +5,8 @@ import type { AdjustmentParameters, DisplayTransform } from '../../shared/adjust
 import type { DetailAdmission } from '../../shared/detail-resources'
 import { validateExportAdmission } from '../../shared/export-resources'
 import { hasMaskAdjustments, type PreparedMaskCoverage } from '../../shared/masks'
+import { maskEdgeMemoryPlan } from '../../shared/mask-edges'
+import { activeNativeMaskEdges } from '../mask-edges/native'
 import { maskCoverageNodes, validateMaskCoverageSize } from '../../shared/masks-gpu'
 import { hasMaskedTexture, maskedTextureKey } from '../../shared/masked-texture'
 import {
@@ -36,6 +38,8 @@ export interface MaskStackPreparationJob {
     viewport: import('../../shared/edited-view').FitViewport
     originalSha256: string
     revision: number
+    /** A cold RAW or Detail job already supplied the visible Fit. */
+    primeOnly?: true
   }
 }
 export interface MaskStackPreparationResult {
@@ -55,6 +59,29 @@ export interface MaskPreviewScratch {
   parent?: string
   prefix?: { key: string; pixels: OrderedPrefix }
   edges?: Map<string, PreparedMaskCoverage>
+  fit?: MaskFitSession
+}
+
+/** One unedited, post-crop linear mip. No view, display target, edit result
+ * or native input buffer is retained. Projected edges have their own grid. */
+export interface MaskFitSession {
+  key: string
+  pixels?: Float32Array<ArrayBuffer>
+  edges: Map<string, PreparedMaskCoverage>
+}
+
+/** Managed image payloads that survive the request, including cooperative
+ * cancellation. No temporary GPU or file buffers survive the terminal. */
+export function retainedMaskBytes(scratch?: MaskPreviewScratch) {
+  const prefix = scratch?.prefix?.pixels
+  const fit = scratch?.fit
+  let bytes =
+    (prefix ? prefix.data.byteLength + prefix.union.byteLength : 0) +
+    (fit?.pixels?.byteLength ?? 0) +
+    (fit?.key.length ?? 0) * 2
+  for (const cache of [scratch?.edges, fit?.edges])
+    if (cache) for (const plane of cache.values()) bytes += plane.pngBase64.length * 2 + 512
+  return bytes
 }
 
 /** Complete native crop preparation. Every root sees its complete preceding spatial/point prefix.
@@ -65,7 +92,11 @@ export async function prepareMaskStack(
   input: MaskStackPreparationJob,
   signal: AbortSignal,
   scratch?: MaskPreviewScratch,
-  preview?: (data: Float32Array<ArrayBuffer>, admission: DetailAdmission) => Promise<void>,
+  preview?: (
+    readParent: () => Promise<Float32Array<ArrayBuffer>>,
+    admission: DetailAdmission,
+    session?: MaskFitSession,
+  ) => Promise<void>,
 ): Promise<MaskStackPreparationResult> {
   if (process.versions.electron)
     throw new Error('Texture preparation requires the isolated Node worker.')
@@ -94,9 +125,20 @@ export async function prepareMaskStack(
       'Automatic resource policy refuses complete ordered Texture preparation; no reduced-resolution retry.',
     )
   const pointContext = preparedMaskStackContext(job)
-  const data = new Float32Array(count * 4)
-  await validateWorkingAsset(asset, signal, new Uint8Array(data.buffer))
-  signal.throwIfAborted()
+  // A warm interactive request can publish before reading hundreds of MiB.
+  // Native composition always authenticates this request's own parent. On a
+  // miss the display sampler and native pass share that one verified read.
+  let parent: Float32Array<ArrayBuffer> | undefined
+  const readParent = async () => {
+    signal.throwIfAborted()
+    if (!parent) {
+      const pixels = new Float32Array(count * 4)
+      await validateWorkingAsset(asset, signal, new Uint8Array(pixels.buffer))
+      signal.throwIfAborted()
+      parent = pixels
+    }
+    return parent
+  }
   // Spend spare RAM on at most one expensive prefix, not every combination of
   // enabled masks. A new ordered input or working parent makes it ineligible.
   let firstTexture = masks.length - 1
@@ -120,6 +162,10 @@ export async function prepareMaskStack(
     (firstTexture > 0 || !!scratch?.prefix) &&
     prefixBytes <= 384 * 1024 ** 2 &&
     spare >= edgeBytes + prefixBytes
+  // Fit's 32 MiB plane cap plus the same conservative allowance for an
+  // independent 32 MiB encoded coverage cache as native edges above.
+  const fitBytes = 32 * 1024 ** 2 + edgeBytes
+  const nativeScratch = (keepEdges ? edgeBytes : 0) + (keepPrefix ? prefixBytes : 0)
   const prefixKey = keepPrefix
     ? preparedMaskStackContext({
         ...job,
@@ -129,6 +175,19 @@ export async function prepareMaskStack(
   if (scratch) {
     if (!keepEdges || scratch.parent !== asset.sha256) scratch.edges = undefined
     if (!prefixKey || scratch.prefix?.key !== prefixKey) scratch.prefix = undefined
+    if (
+      job.domain !== 'scene-linear' ||
+      scratch.parent !== asset.sha256 ||
+      spare < nativeScratch + fitBytes
+    )
+      scratch.fit = undefined
+    if (
+      preview &&
+      job.interactiveFit &&
+      job.domain === 'scene-linear' &&
+      spare >= nativeScratch + fitBytes
+    )
+      scratch.fit ??= { key: '', edges: new Map() }
     scratch.parent = asset.sha256
   }
   const saved = scratch?.prefix?.pixels
@@ -139,20 +198,49 @@ export async function prepareMaskStack(
       vramBytes: job.admission.reservation.vramBytes,
     },
   })
-  if (preview && job.interactiveFit && job.domain === 'scene-linear') {
-    // Fit charges the parent itself. Only the previous scratch overlaps it;
-    // no native output or Texture workspace has been allocated yet.
-    await preview(data, reserve((keepEdges ? edgeBytes : 0) + (saved ? prefixBytes : 0)))
+  if (
+    preview &&
+    job.interactiveFit &&
+    job.domain === 'scene-linear' &&
+    (!job.interactiveFit.primeOnly || scratch?.fit)
+  ) {
+    try {
+      await preview(
+        readParent,
+        reserve(
+          (scratch?.fit ? fitBytes : 0) + (keepEdges ? edgeBytes : 0) + (saved ? prefixBytes : 0),
+        ),
+        scratch?.fit,
+      )
+    } finally {
+      // Level zero, unsupported coverage and tight resource policies all
+      // decline the optional pass. Never charge an empty session to native.
+      if (scratch && !scratch.fit?.pixels) scratch.fit = undefined
+    }
     signal.throwIfAborted()
   }
+  const data = await readParent()
   // Source, rolling prefix/candidate and union are additional live owners during each bounded GPU pass.
-  const admission = reserve(
-    asset.byteLength * 3 +
-      count * 12 +
-      metadataBytes +
-      (keepEdges ? edgeBytes : 0) +
-      (keepPrefix ? prefixBytes : 0),
-  )
+  const nativeBytes = asset.byteLength * 3 + count * 12 + metadataBytes + nativeScratch
+  let admission = reserve(nativeBytes)
+  if (scratch?.fit) {
+    // A small crop can still have a much larger canonical edge grid.
+    // Native admission takes precedence over optional inter-job reuse.
+    const withFit = reserve(nativeBytes + retainedMaskBytes({ fit: scratch.fit }))
+    const geometry = job.adjustments.maskGeometry ?? asset.maskGeometry
+    const edges = activeNativeMaskEdges(job.adjustments).filter((mask) => !mask.preparedCoverage)
+    if (
+      edges.length &&
+      !maskEdgeMemoryPlan(
+        geometry?.canonicalWidth ?? asset.width,
+        geometry?.canonicalHeight ?? asset.height,
+        edges,
+        withFit,
+      ).accepted
+    )
+      scratch.fit = undefined
+    else admission = withFit
+  }
   const pointJob: TexturePointJob = {
     width: asset.width,
     height: asset.height,

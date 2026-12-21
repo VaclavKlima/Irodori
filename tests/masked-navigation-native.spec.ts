@@ -2,17 +2,19 @@ import { registeredFixtureSource } from './folder-storage.helpers'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { test, expect } from './electron.fixture'
+import { test, expect, type DesktopSession } from './electron.fixture'
 import { foregroundTest } from './foreground'
 import { focusPreviewWindow } from './preview-pan.helpers'
 import { startSpatialDiagnostics } from './editor-spatial-responsiveness.helpers'
 import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
+import { measureMaskedExposure } from './masked-exposure.helpers'
 import {
   navigationReady,
   navigationObserver,
   distribution,
   coverageRequestWitness,
+  displayedPixels,
 } from './masked-navigation-native.helpers'
 import type { DisplayPreview } from '../src/shared/contracts'
 
@@ -20,12 +22,228 @@ const raw = 'tests/fixtures/sony-zv1.ARW'
 const bird =
   'assets/tests/images/raster/wikimedia/flamingo-reflection/originals/Flamant_rose_Salines_de_Thyna.jpg'
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+const masked = ['raw-range', 'bird-texture-0', 'bird-texture-25'] as const
+const fitSize = { width: 1440, height: 900, console: false }
 
-for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] as const) {
-  for (const size of [
-    { width: 1100, height: 700, console: true },
-    { width: 1440, height: 900, console: false },
-  ]) {
+async function prepareFixture(
+  { app, page }: DesktopSession,
+  configuration: (typeof masked)[number] | 'bird-no-masks',
+  size: typeof fitSize,
+) {
+  const source = configuration === 'raw-range' ? raw : bird
+  const sourceSha256 = sha(await readFile(source))
+  const native = await app.browserWindow(page)
+  await native.evaluate((window, size) => {
+    window.unmaximize()
+    window.setContentSize(size.width, size.height)
+  }, size)
+  await expect
+    .poll(() => page.evaluate(() => [innerWidth, innerHeight]))
+    .toEqual([size.width, size.height])
+  const toggle = page.getByTestId('console-toggle')
+  if (((await toggle.getAttribute('aria-expanded')) === 'true') !== size.console)
+    await activateButton(toggle)
+  await expect(toggle).toHaveAttribute('aria-expanded', String(size.console))
+  await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
+  await importPhotos(app, page, [source], false, 'renderer')
+  const photo = (await page.evaluate(() => window.irodori.listPhotos())).photos[0]
+  expect(photo.sourceSha256).toBe(sourceSha256)
+  let model: unknown = null
+  const root = randomUUID()
+  if (configuration === 'raw-range') {
+    await page.evaluate(
+      ({ photoId, root }) =>
+        window.irodori.mutateMasks(photoId, 0, {
+          operations: [
+            {
+              kind: 'create',
+              id: root,
+              name: 'Prepared navigation coverage',
+              range: { version: 1, kind: 'luminance', lower: 10, upper: null, softness: 25 },
+            },
+            {
+              kind: 'update',
+              id: root,
+              edge: { featherPx: 3 },
+              light: { exposureEv: 0.5 },
+              color: { temperature: 8, saturation: 5 },
+            },
+          ],
+        }),
+      { photoId: photo.id, root },
+    )
+  } else if (configuration !== 'bird-no-masks') {
+    model = await page.evaluate(async (photoId) => {
+      const context = await window.irodori.getObjectSelectionContext(photoId, 0)
+      const proposal = await window.irodori.createObjectSelection({
+        photoId,
+        expectedRevision: 0,
+        gridIdentity: context.gridIdentity,
+        prompts: {
+          positivePoints: [
+            [0.43, 0.46],
+            [0.72, 0.1],
+            [0.435, 0.7],
+          ],
+          negativePoints: [
+            [0.18, 0.22],
+            [0.2, 0.8],
+          ],
+        },
+      })
+      await window.irodori.acceptObjectSelection({
+        photoId,
+        expectedRevision: 0,
+        proposalId: proposal.id,
+      })
+      return {
+        identity: proposal.modelIdentity,
+        base: proposal.mask.base,
+        id: proposal.mask.id,
+      }
+    }, photo.id)
+    const selection = model as { id: string; identity: string; base: { hash: string } }
+    expect(selection.identity).toBe('sam2.1-hiera-tiny-f32-labels-v1')
+    expect(selection.base.hash).toMatch(/^[a-f0-9]{64}$/)
+    await page.evaluate(
+      async ({ photoId, selected, root, texture }) => {
+        const range = crypto.randomUUID(),
+          brush = crypto.randomUUID(),
+          componentId = crypto.randomUUID()
+        await window.irodori.mutateMasks(photoId, 1, {
+          operations: [
+            {
+              kind: 'stroke',
+              id: selected,
+              strokeTarget: 'primary',
+              stroke: {
+                mode: 'add',
+                radius: 0.005,
+                feather: 0.3,
+                points: [
+                  { x: 0.374, y: 0.635 },
+                  { x: 0.356, y: 0.805 },
+                ],
+              },
+            },
+            {
+              kind: 'stroke',
+              id: selected,
+              strokeTarget: 'primary',
+              stroke: {
+                mode: 'add',
+                radius: 0.005,
+                feather: 0.3,
+                points: [
+                  { x: 0.438, y: 0.635 },
+                  { x: 0.427, y: 0.805 },
+                ],
+              },
+            },
+            {
+              kind: 'update',
+              id: selected,
+              edge: { featherPx: 3 },
+              texture,
+              light: { contrast: 10 },
+              color: { saturation: 9 },
+            },
+            {
+              kind: 'create',
+              id: range,
+              name: 'Water luminance',
+              range: { version: 1, kind: 'luminance', lower: 10, upper: 80, softness: 25 },
+            },
+            { kind: 'update', id: range, light: { exposureEv: -0.1 } },
+            {
+              kind: 'create',
+              id: root,
+              name: 'Protected gradient',
+              gradient: {
+                kind: 'linear',
+                start: { x: 0.15, y: 0.2 },
+                end: { x: 0.85, y: 0.8 },
+              },
+            },
+            {
+              kind: 'component-add',
+              id: root,
+              componentId,
+              name: 'Radial protection',
+              operator: 'subtract',
+              gradient: {
+                kind: 'radial',
+                center: { x: 0.5, y: 0.5 },
+                radiusX: 0.2,
+                radiusY: 0.25,
+                rotation: 20,
+                feather: 45,
+              },
+            },
+            { kind: 'update', id: root, light: { exposureEv: 0.2 } },
+            { kind: 'create', id: brush, name: 'Brush coverage' },
+            {
+              kind: 'stroke',
+              id: brush,
+              stroke: {
+                mode: 'add',
+                radius: 0.04,
+                feather: 0.5,
+                points: [
+                  { x: 0.2, y: 0.5 },
+                  { x: 0.4, y: 0.6 },
+                ],
+              },
+            },
+            { kind: 'update', id: brush, color: { saturation: 5 } },
+          ],
+        })
+      },
+      {
+        photoId: photo.id,
+        selected: selection.id,
+        root,
+        texture: configuration === 'bird-texture-25' ? 25 : 0,
+      },
+    )
+  }
+  const revision = configuration === 'bird-no-masks' ? 0 : configuration === 'raw-range' ? 1 : 2
+  await navigationReady(page, photo.id, revision)
+  const history = await page.evaluate((id) => window.irodori.getEditHistory(id), photo.id)
+  expect(history.revision).toBe(revision)
+  expect(history.settings.maskStack).toHaveLength(
+    configuration === 'bird-no-masks' ? 0 : configuration === 'raw-range' ? 1 : 4,
+  )
+  return { source, sourceSha256, photo, root, model, revision, history }
+}
+
+for (const [id, configuration] of [
+  ['A', 'bird-no-masks'],
+  ['B', 'bird-texture-0'],
+  ['C', 'bird-texture-25'],
+  ['D', 'raw-range'],
+] as const) {
+  test(
+    `masked Exposure ${id} ${configuration} at warm Fit`,
+    foregroundTest('Measures trusted slider drags and foreground GPU presentation at Fit.'),
+    async ({ irodori }, info) => {
+      test.setTimeout(180000)
+      const { history, sourceSha256 } = await prepareFixture(irodori, configuration, fitSize)
+      const result = await measureMaskedExposure(
+        irodori,
+        history,
+        configuration === 'bird-texture-25',
+      )
+      info.annotations.push({
+        type: 'masked-exposure',
+        description: JSON.stringify({ id, configuration, sourceSha256, ...result }),
+      })
+    },
+  )
+}
+
+for (const configuration of masked) {
+  for (const size of [{ width: 1100, height: 700, console: true }, fitSize]) {
     test(
       `${configuration} at ${size.width} by ${size.height} preserves masked native navigation`,
       foregroundTest(
@@ -37,187 +255,8 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
         page.on('pageerror', (error) => {
           void writeFile(info.outputPath('renderer-stack.txt'), error.stack ?? error.message)
         })
-        const source = configuration === 'raw-range' ? raw : bird
-        const sourceSha256 = sha(await readFile(source))
-        const native = await app.browserWindow(page)
-        await native.evaluate((window, size) => {
-          window.unmaximize()
-          window.setContentSize(size.width, size.height)
-        }, size)
-        await expect
-          .poll(() => page.evaluate(() => [innerWidth, innerHeight]))
-          .toEqual([size.width, size.height])
-        const toggle = page.getByTestId('console-toggle')
-        if (((await toggle.getAttribute('aria-expanded')) === 'true') !== size.console)
-          await activateButton(toggle)
-        await expect(toggle).toHaveAttribute('aria-expanded', String(size.console))
-        await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
-        await importPhotos(app, page, [source], false, 'renderer')
-        const photo = (await page.evaluate(() => window.irodori.listPhotos())).photos[0]
-        expect(photo.sourceSha256).toBe(sourceSha256)
-        let model: unknown = null
-        const root = randomUUID()
-        if (configuration === 'raw-range') {
-          await page.evaluate(
-            ({ photoId, root }) =>
-              window.irodori.mutateMasks(photoId, 0, {
-                operations: [
-                  {
-                    kind: 'create',
-                    id: root,
-                    name: 'Prepared navigation coverage',
-                    range: { version: 1, kind: 'luminance', lower: 10, upper: null, softness: 25 },
-                  },
-                  {
-                    kind: 'update',
-                    id: root,
-                    edge: { featherPx: 3 },
-                    light: { exposureEv: 0.5 },
-                    color: { temperature: 8, saturation: 5 },
-                  },
-                ],
-              }),
-            { photoId: photo.id, root },
-          )
-        } else {
-          model = await page.evaluate(async (photoId) => {
-            const context = await window.irodori.getObjectSelectionContext(photoId, 0)
-            const proposal = await window.irodori.createObjectSelection({
-              photoId,
-              expectedRevision: 0,
-              gridIdentity: context.gridIdentity,
-              prompts: {
-                positivePoints: [
-                  [0.43, 0.46],
-                  [0.72, 0.1],
-                  [0.435, 0.7],
-                ],
-                negativePoints: [
-                  [0.18, 0.22],
-                  [0.2, 0.8],
-                ],
-              },
-            })
-            await window.irodori.acceptObjectSelection({
-              photoId,
-              expectedRevision: 0,
-              proposalId: proposal.id,
-            })
-            return {
-              identity: proposal.modelIdentity,
-              base: proposal.mask.base,
-              id: proposal.mask.id,
-            }
-          }, photo.id)
-          const selection = model as { id: string; identity: string; base: { hash: string } }
-          expect(selection.identity).toBe('sam2.1-hiera-tiny-f32-labels-v1')
-          expect(selection.base.hash).toMatch(/^[a-f0-9]{64}$/)
-          await page.evaluate(
-            async ({ photoId, selected, root, texture }) => {
-              const range = crypto.randomUUID(),
-                brush = crypto.randomUUID(),
-                componentId = crypto.randomUUID()
-              await window.irodori.mutateMasks(photoId, 1, {
-                operations: [
-                  {
-                    kind: 'stroke',
-                    id: selected,
-                    strokeTarget: 'primary',
-                    stroke: {
-                      mode: 'add',
-                      radius: 0.005,
-                      feather: 0.3,
-                      points: [
-                        { x: 0.374, y: 0.635 },
-                        { x: 0.356, y: 0.805 },
-                      ],
-                    },
-                  },
-                  {
-                    kind: 'stroke',
-                    id: selected,
-                    strokeTarget: 'primary',
-                    stroke: {
-                      mode: 'add',
-                      radius: 0.005,
-                      feather: 0.3,
-                      points: [
-                        { x: 0.438, y: 0.635 },
-                        { x: 0.427, y: 0.805 },
-                      ],
-                    },
-                  },
-                  {
-                    kind: 'update',
-                    id: selected,
-                    edge: { featherPx: 3 },
-                    texture,
-                    light: { contrast: 10 },
-                    color: { saturation: 9 },
-                  },
-                  {
-                    kind: 'create',
-                    id: range,
-                    name: 'Water luminance',
-                    range: { version: 1, kind: 'luminance', lower: 10, upper: 80, softness: 25 },
-                  },
-                  { kind: 'update', id: range, light: { exposureEv: -0.1 } },
-                  {
-                    kind: 'create',
-                    id: root,
-                    name: 'Protected gradient',
-                    gradient: {
-                      kind: 'linear',
-                      start: { x: 0.15, y: 0.2 },
-                      end: { x: 0.85, y: 0.8 },
-                    },
-                  },
-                  {
-                    kind: 'component-add',
-                    id: root,
-                    componentId,
-                    name: 'Radial protection',
-                    operator: 'subtract',
-                    gradient: {
-                      kind: 'radial',
-                      center: { x: 0.5, y: 0.5 },
-                      radiusX: 0.2,
-                      radiusY: 0.25,
-                      rotation: 20,
-                      feather: 45,
-                    },
-                  },
-                  { kind: 'update', id: root, light: { exposureEv: 0.2 } },
-                  { kind: 'create', id: brush, name: 'Brush coverage' },
-                  {
-                    kind: 'stroke',
-                    id: brush,
-                    stroke: {
-                      mode: 'add',
-                      radius: 0.04,
-                      feather: 0.5,
-                      points: [
-                        { x: 0.2, y: 0.5 },
-                        { x: 0.4, y: 0.6 },
-                      ],
-                    },
-                  },
-                  { kind: 'update', id: brush, color: { saturation: 5 } },
-                ],
-              })
-            },
-            {
-              photoId: photo.id,
-              selected: selection.id,
-              root,
-              texture: configuration === 'bird-texture-25' ? 25 : 0,
-            },
-          )
-        }
-        const revision = configuration === 'raw-range' ? 1 : 2
-        await navigationReady(page, photo.id, revision)
-        const history = await page.evaluate((id) => window.irodori.getEditHistory(id), photo.id)
-        expect(history.settings.maskStack).toHaveLength(configuration === 'raw-range' ? 1 : 4)
+        const { source, sourceSha256, photo, root, model, revision, history } =
+          await prepareFixture(irodori, configuration, size)
         const coverage = await page.evaluate(
           async ({ photoId, revision, maskIds }) => {
             const result = await window.irodori.prepareMaskCoverage({ photoId, revision, maskIds })
@@ -518,19 +557,7 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
           expect(await historyRead()).toEqual(history)
           await navigationReady(page, photo.id, revision)
           await canvas.screenshot({ path: info.outputPath('restored-fit.png') })
-          const pixels = () =>
-            canvas.evaluate(async (element) => {
-              const blob = await new Promise<Blob>((resolve, reject) =>
-                (element as HTMLCanvasElement).toBlob((b) =>
-                  b ? resolve(b) : reject(new Error('No displayed photograph')),
-                ),
-              )
-              return Array.from(
-                new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())),
-                (b) => b.toString(16).padStart(2, '0'),
-              ).join('')
-            })
-          const beforeEditPixels = await pixels()
+          const beforeEditPixels = await displayedPixels(canvas)
           await observer.evaluate((control) => control.close())
           await observer.dispose()
           await page.evaluate(
@@ -550,7 +577,7 @@ for (const configuration of ['raw-range', 'bird-texture-0', 'bird-texture-25'] a
           output.edited = await observer.evaluate((control) => control.settle())
           const editedFrame = await observer.evaluate((control) => control.snapshot())
           expect(editedFrame.revision).toBe(String(revision + 1))
-          expect(await pixels()).not.toBe(beforeEditPixels)
+          expect(await displayedPixels(canvas)).not.toBe(beforeEditPixels)
           if (configuration === 'raw-range') expect(editedFrame.analysis).not.toBe(initial.analysis)
           if (configuration === 'bird-texture-25')
             expect(editedFrame.prepared).not.toBe(initial.prepared)

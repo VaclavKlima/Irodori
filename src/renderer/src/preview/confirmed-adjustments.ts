@@ -5,9 +5,9 @@ import {
 } from '../../../shared/adjustments'
 import type { EditState } from '../../../shared/edits'
 import { validateMaskGeometry, type MaskGeometry } from '../../../shared/mask-geometry'
-import { resolveMasks } from '../../../shared/masks'
 import { hasLocalMasks } from '../../../shared/masks-gpu'
 import type { EditGestureCommit } from './edit-gesture'
+import { confirmedMasks } from './preview-adjustments'
 
 /** Frozen Texture point edits can use live prepared planes only for the same authored pixels. */
 export function texturePreviewParameters(
@@ -51,9 +51,7 @@ export function confirmedAdjustments(
   if (!state || !photoId || state.photoId !== photoId) return null
   const parameters = {
     ...snapshotAdjustments(state.settings),
-    localMasks: structuredClone(
-      resolveMasks(state.settings.maskStack, state.maskContent ?? [], state.maskBases ?? []),
-    ),
+    localMasks: confirmedMasks(state),
   }
   return bindGeometry(parameters, photoId, source)
 }

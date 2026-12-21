@@ -24,14 +24,9 @@ import {
 } from '../../../shared/creative-color-gpu'
 import { preparedToneCurves, type CompiledToneCurves } from '../../../shared/tone-curves'
 import { packToneCurves, TONE_CURVE_PARAMETER_BYTES } from '../../../shared/tone-curves-gpu'
-import {
-  hasLocalMasks,
-  localMaskPixelData,
-  packLocalMasks,
-  maskBaseAtlasPlan,
-} from '../../../shared/masks-gpu'
 import { WebGpuMaskBaseAtlas } from './mask-base-assets'
-import { pointOnlyMaskAdjustments } from '../../../shared/masked-texture'
+import { snapshotPresentationParameters, snapshotPreviewGeometry } from './preview-adjustments'
+import { emptyMaskAtlas, PreviewMaskPlans, type PreviewMaskPlan } from './preview-mask-plan'
 import {
   preparedMaskUnionMipShader,
   uploadPreparedMaskTexture,
@@ -55,7 +50,7 @@ import type { EditGestureCommit } from './edit-gesture'
 import { reservePresentationBitmaps } from './frame-cache'
 import type { PresentedPreviewGeometry, Size, View } from './geometry'
 import { checkedHdrComparison } from './hdr-comparison-source'
-import { configureHdrCanvas, hdrDevice } from './hdr-device'
+import { configureHdrCanvas, hdrDevice, observeHdrDeviceLoss } from './hdr-device'
 import { HdrEditQueue, type HdrEditRequest } from './hdr-edit-queue'
 import {
   checkedFirstSurfaceOffer,
@@ -147,11 +142,6 @@ interface FirstSurfaceReceiver {
   attached: boolean
 }
 
-function observePresenterLoss(device: GPUDevice, observer: { lost?: () => void }) {
-  // Closed presenters release their callback; a long-lived device retains only this small holder.
-  void device.lost.then(() => observer.lost?.())
-}
-
 export interface HdrFrameTimings {
   inputSerial: number
   queueMs: number
@@ -210,7 +200,7 @@ interface HistogramRequest {
   presentation: PresentationRequest
   creative?: CompiledCreativeColor
   curves?: CompiledToneCurves
-  masks?: Float32Array<ArrayBuffer>
+  maskPlan?: PreviewMaskPlan
 }
 interface RenderedPresentation {
   startedAt: number
@@ -332,20 +322,15 @@ export class HdrPresenter {
   private localMaskPipelinesBases = false
   private localMaskBaseAtlas?: WebGpuMaskBaseAtlas
   private localMaskBaseKey = ''
-  private localMaskPlan?: {
-    parameters: AdjustmentParameters
-    active: boolean
-    plan: ReturnType<typeof maskBaseAtlasPlan>
-  }
+  private readonly localMaskPlans = new PreviewMaskPlans()
   private localHistogramBaseAtlas?: WebGpuMaskBaseAtlas
   private localMaskBuffer?: GPUBuffer
   private localMaskStatus?: GPUBuffer
   private localMaskStatusReadback?: GPUBuffer
-  private localMaskPacked?: Float32Array<ArrayBuffer>
-  private localMaskPackedKey = ''
   private localMaskUploaded?: Float32Array<ArrayBuffer>
   private localMaskReservation: HdrManagedBytes = { ramBytes: 0, vramBytes: 0 }
   private localHistogramMasks?: GPUBuffer
+  private localHistogramUploaded?: Float32Array<ArrayBuffer>
   private localHistogramBuffer?: GPUBuffer
   private localHistogramReadback?: GPUBuffer
   private localHistogramReservation: HdrManagedBytes = { ramBytes: 0, vramBytes: 0 }
@@ -403,21 +388,7 @@ export class HdrPresenter {
     sourceIdentity: string | undefined,
     serial: number,
   ): PresentedPreviewGeometry {
-    const maskGeometry =
-      snapshot.parameters.maskGeometry && structuredClone(snapshot.parameters.maskGeometry)
-    if (maskGeometry?.correction) {
-      Object.freeze(maskGeometry.correction.distortion)
-      Object.freeze(maskGeometry.correction)
-    }
-    if (maskGeometry?.crop) {
-      Object.freeze(maskGeometry.crop.source)
-      Object.freeze(maskGeometry.crop.outputToSource)
-      Object.freeze(maskGeometry.crop.sourceToOutput)
-      for (const point of maskGeometry.crop.corners) Object.freeze(point)
-      Object.freeze(maskGeometry.crop.corners)
-      Object.freeze(maskGeometry.crop)
-    }
-    if (maskGeometry) Object.freeze(maskGeometry)
+    const maskGeometry = snapshotPreviewGeometry(snapshot.parameters.maskGeometry)
     return Object.freeze({
       image: Object.freeze({ ...snapshot.image }),
       viewport: Object.freeze({ ...snapshot.viewport }),
@@ -454,7 +425,7 @@ export class HdrPresenter {
   private restoring?: Promise<void>
   private nativePresented = false
   private presentationVersion = 0
-  private deviceObserver?: { lost?: () => void }
+  private stopObservingLoss?: () => void
   private imageOwnerPeak: HdrManagedBytes = { ramBytes: 0, vramBytes: 0 }
   private readonly imageOwner: ReturnType<typeof imageResourceOwners.register>
   constructor(
@@ -1738,23 +1709,20 @@ export class HdrPresenter {
         presentationDevices.add(device)
         void device.lost.then(() => presentationCache.invalidate(device))
       }
-      this.deviceObserver = {
-        lost: () => {
-          if (!this.abort.signal.aborted) {
-            this.deviceLost = true
-            this.sourceFailed = true
-            if (this.interactivePrecision) this.invalidate()
-            this.invalidateFirstSurface()
-            this.completedSurface = undefined
-            this.hideCachedPresentation()
-            // The CPU-owned completed plane remains valid after device destruction.
-            this.recoverCompletedFrame()
-            this.canvas.style.visibility = 'hidden'
-            this.lost('Presentation device lost.')
-          }
-        },
-      }
-      observePresenterLoss(device, this.deviceObserver)
+      this.stopObservingLoss = observeHdrDeviceLoss(device, () => {
+        if (!this.abort.signal.aborted) {
+          this.deviceLost = true
+          this.sourceFailed = true
+          if (this.interactivePrecision) this.invalidate()
+          this.invalidateFirstSurface()
+          this.completedSurface = undefined
+          this.hideCachedPresentation()
+          // The CPU-owned completed plane remains valid after device destruction.
+          this.recoverCompletedFrame()
+          this.canvas.style.visibility = 'hidden'
+          this.lost('Presentation device lost.')
+        }
+      })
       device.addEventListener(
         'uncapturederror',
         (event) => {
@@ -2329,7 +2297,20 @@ export class HdrPresenter {
       window.devicePixelRatio || 1,
     ])
   }
-  draw(image: Size, viewport: Size, view: View, parameters: AdjustmentParameters) {
+  draw(image: Size, viewport: Size, view: View, input: AdjustmentParameters) {
+    const editsKey = adjustmentPixelKey(input)
+    if (
+      this.navigationParameters?.source !== input ||
+      this.navigationParameters.key !== editsKey ||
+      this.navigationParameters.snapshot.localMasks !== input.localMasks ||
+      this.navigationParameters.snapshot.maskGeometry !== input.maskGeometry
+    )
+      this.navigationParameters = {
+        source: input,
+        key: editsKey,
+        snapshot: snapshotPresentationParameters(input),
+      }
+    const parameters = this.navigationParameters.snapshot
     this.view = { image, viewport, view, parameters }
     const comparisonWaiting =
       this.mode !== 'after' &&
@@ -2355,7 +2336,6 @@ export class HdrPresenter {
       !viewport.height
     )
       return
-    const editsKey = adjustmentPixelKey(parameters)
     const changed = this.editsKey !== editsKey
     const context = this.interactivePrecision ? this.gestureContext()! : '',
       handoff = this.interactivePrecision
@@ -2381,20 +2361,11 @@ export class HdrPresenter {
     this.refinementPending = false
     const requestedAt = performance.now()
     const sourceIdentity = this.frame.identity ?? this.frame.hdr!.sha256
-    if (
-      this.navigationParameters?.source !== parameters ||
-      this.navigationParameters.key !== editsKey
-    )
-      this.navigationParameters = {
-        source: parameters,
-        key: editsKey,
-        snapshot: structuredClone(parameters),
-      }
     let snapshot: PresentationRequest = {
       image: { ...image },
       viewport: { ...viewport },
       view: { ...view },
-      parameters: this.navigationParameters.snapshot,
+      parameters,
       target: structuredClone(this.target),
       mode: this.mode,
       split: this.split,
@@ -2539,16 +2510,6 @@ export class HdrPresenter {
         )
       : epoch !== this.epoch
   }
-  /** Request parameters are detached immutable snapshots; validate their PNGs once. */
-  private maskAtlasPlan(parameters: AdjustmentParameters, active: boolean) {
-    if (this.localMaskPlan?.parameters !== parameters || this.localMaskPlan.active !== active)
-      this.localMaskPlan = {
-        parameters,
-        active,
-        plan: maskBaseAtlasPlan(active ? pointOnlyMaskAdjustments(parameters) : {}),
-      }
-    return this.localMaskPlan.plan
-  }
   private async render(request: HdrEditRequest<PresentationRequest>, gpuFrame?: HdrGpuTimingFrame) {
     // This mutable offscreen surface is ineligible as soon as another render can write it.
     this.completedSurface = undefined
@@ -2598,25 +2559,14 @@ export class HdrPresenter {
     if (this.preparedStatus)
       this.device!.queue.writeBuffer(this.preparedStatus, 0, new Uint32Array([0]))
     const curves = preparedToneCurves(parameters.curves)
-    const legacyParameters = pointOnlyMaskAdjustments(parameters)
-    const masks = mode !== 'before' && hasLocalMasks(legacyParameters)
-    if (masks) {
-      const key = JSON.stringify([
-        localMaskPixelData(legacyParameters),
-        parameters.maskGeometry,
-        image,
-      ])
-      if (key !== this.localMaskPackedKey) {
-        this.localMaskPacked = packLocalMasks(legacyParameters, image)
-        this.localMaskPackedKey = key
-      }
-    }
-    const maskData = masks ? this.localMaskPacked : undefined
-    const basePlan = this.maskAtlasPlan(parameters, masks),
-      bases = masks && basePlan.bases.length > 0
+    const maskPlan = mode !== 'before' ? this.localMaskPlans.prepare(parameters, image) : undefined
+    const masks = !!maskPlan
+    const maskData = maskPlan?.packed
+    const basePlan = maskPlan?.atlas ?? emptyMaskAtlas,
+      bases = basePlan.bases.length > 0
     this.localMaskReservation = {
       ramBytes:
-        (this.localMaskPacked?.byteLength ?? 0) * 6 +
+        this.localMaskPlans.packedBytes * 6 +
         (masks || this.localMaskStatus ? 8 : 0) +
         (bases ? basePlan.decodeBytes + basePlan.uploadBytes : 0),
       vramBytes:
@@ -2658,7 +2608,9 @@ export class HdrPresenter {
       this.localMaskBaseAtlas ??= new WebGpuMaskBaseAtlas(device)
       await this.localMaskBaseAtlas.prepare(basePlan)
       if (this.abort.signal.aborted || this.requestSuperseded(request)) return undefined
-      if (this.localMaskBaseKey !== basePlan.key) this.cacheGroups.clear()
+    }
+    if (mode !== 'before' && this.localMaskBaseKey !== basePlan.key) {
+      this.cacheGroups.clear()
       this.localMaskBaseKey = basePlan.key
     }
     if (creative && !this.creativePipelines) {
@@ -2836,7 +2788,11 @@ export class HdrPresenter {
         parameters.saturation,
         parameters.vibrance,
       ].every((v) => v === 0)
-    this.cache!.setEdits(adjustmentPixelKey(parameters))
+    // A replacement prepared plane can have the same authored controls.
+    // Tiles and their histogram must both depend on the sampled layers.
+    const authoredKey = adjustmentPixelKey(parameters)
+    const pixelKey = this.localMaskBaseKey ? `${this.localMaskBaseKey}:${authoredKey}` : authoredKey
+    this.cache!.setEdits(pixelKey)
     // Both policies retain the source detail, mip, coordinates and alpha. Only
     // active gesture arithmetic can use the separately versioned approximation.
     const plan = hdrCachePlan(this.frame!, image, viewport, view, mode, split, memory.tileSize)
@@ -2859,7 +2815,7 @@ export class HdrPresenter {
     histogramParams[14] = 10
     histogramParams[36] = Math.min(request.value.analysisSamples, image.width * image.height)
     const statisticsKey = JSON.stringify([
-      mode === 'before' ? 'before' : adjustmentPixelKey(parameters),
+      mode === 'before' ? 'before' : pixelKey,
       histogramParams[36],
       target.generation,
       target.mode,
@@ -3131,7 +3087,7 @@ export class HdrPresenter {
         parameters: histogramParams,
         presentation: request.value,
         ...(creative ? { creative: colour, curves } : {}),
-        ...(maskData ? { masks: maskData } : {}),
+        ...(maskPlan ? { maskPlan } : {}),
       },
     } satisfies RenderedPresentation
   }
@@ -3486,7 +3442,8 @@ export class HdrPresenter {
   private async runHistogram() {
     const request = this.histogramQueue.take()
     if (!request || this.abort.signal.aborted) return
-    const { parameters, presentation, key, creative, curves, masks } = request.value
+    const { parameters, presentation, key, creative, curves, maskPlan } = request.value
+    const masks = maskPlan?.packed
     const before = presentation.mode === 'before' && !!presentation.beforeIdentity,
       frame = before ? this.comparisonFrame! : this.frame!,
       sourceTexture = before ? this.comparisonTexture! : this.texture!
@@ -3500,8 +3457,8 @@ export class HdrPresenter {
       histogramReadback = this.histogramReadback!,
       histogramWords = HDR_HISTOGRAM_WORDS,
       maskedGroup: GPUBindGroup | undefined
-    const basePlan = this.maskAtlasPlan(presentation.parameters, !!masks),
-      bases = !!masks && basePlan.bases.length > 0
+    const basePlan = maskPlan?.atlas ?? emptyMaskAtlas,
+      bases = basePlan.bases.length > 0
     let maskedPrograms: HdrPipelines | undefined
     try {
       if (masks) {
@@ -3557,6 +3514,7 @@ export class HdrPresenter {
             size: masks.byteLength,
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
           })
+          this.localHistogramUploaded = undefined
         }
         this.localHistogramBuffer ??= device.createBuffer({
           size: histogramWords * 4,
@@ -3566,7 +3524,10 @@ export class HdrPresenter {
           size: histogramWords * 4,
           usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
         })
-        device.queue.writeBuffer(this.localHistogramMasks!, 0, masks)
+        if (this.localHistogramUploaded !== masks) {
+          device.queue.writeBuffer(this.localHistogramMasks!, 0, masks)
+          this.localHistogramUploaded = masks
+        }
         histogramBuffer = this.localHistogramBuffer
         histogramReadback = this.localHistogramReadback
       }
@@ -3905,7 +3866,7 @@ export class HdrPresenter {
     this.retirement = retired
     this.imageOwner.retire(retired)
     retiredPreviewOwners.add(retired)
-    if (this.deviceObserver) this.deviceObserver.lost = undefined
+    this.stopObservingLoss?.()
     this.hideCachedPresentation()
     this.statisticsPending(false)
     const releaseBitmaps = this.releaseBitmaps
@@ -3928,10 +3889,11 @@ export class HdrPresenter {
     this.localMaskBuffer?.destroy()
     this.localMaskStatus?.destroy()
     this.localMaskStatusReadback?.destroy()
-    this.localMaskPacked = undefined
+    this.localMaskPlans.clear()
+    this.localMaskUploaded = undefined
     this.navigationParameters = undefined
-    this.localMaskPlan = undefined
     this.localHistogramMasks?.destroy()
+    this.localHistogramUploaded = undefined
     this.localHistogramBuffer?.destroy()
     this.localHistogramReadback?.destroy()
     this.curveHistogramBuffer?.destroy()

@@ -31,7 +31,7 @@ import {
   type ResolvedMask,
 } from '../../shared/masks'
 import { maskEdgeMemoryPlan } from '../../shared/mask-edges'
-import { activeNativeMaskEdges } from '../mask-edges/native'
+import { activeNativeMaskEdges, prepareNativeMaskEdges } from '../mask-edges/native'
 import { mapMaskCoverage, maskCoverageNodes } from '../../shared/masks-gpu'
 import { verifiedMaskBaseBytes } from '../mask-store'
 import { validateWorkingAsset, type WorkingAsset } from '../working-assets'
@@ -42,7 +42,7 @@ import type {
 } from '../preview-types'
 import { detailWorkingFrame } from '../processing/detail-frame'
 import type { DetailPreviewJob } from '../processing/detail-preview'
-import type { MaskStackPreparationJob } from '../processing/mask-stack-preparation'
+import type { MaskFitSession, MaskStackPreparationJob } from '../processing/mask-stack-preparation'
 import { displayEditedMip } from './hdr-first-surface'
 import { createOrderedPointGpu } from './masked-texture-point.mjs'
 import type { FirstSurfaceBorrow, RawGpuRenderer } from './raw-renderer'
@@ -371,13 +371,39 @@ export async function renderDetailFit(
 export async function renderMaskFit(
   gpu: Pick<RawGpuRenderer, 'mergeDevice'>,
   job: MaskStackPreparationJob,
-  data: Float32Array<ArrayBuffer>,
+  readParent: () => Promise<Float32Array<ArrayBuffer>>,
   admission: DetailAdmission,
   signal: AbortSignal,
+  session?: MaskFitSession,
 ) {
   const { parent, interactiveFit: hint, adjustments } = job
   const { width, height, maskGeometry, hdr } = parent.asset
   if (!hint || !maskGeometry || !hdr || hdr.source.display || job.domain !== 'scene-linear') return
+  signal.throwIfAborted()
+  const level = interactiveFitLevel(parent.asset, hint.viewport.viewport)
+  if (!level) return
+  if (session) {
+    // Display changes don't alter linear input. Neither do global edits or
+    // mask toggles. All processing up to and including crop is parent-owned.
+    const key = JSON.stringify([
+      hint.originalSha256,
+      parent.identity,
+      parent.asset.sha256,
+      width,
+      height,
+      level,
+      maskGeometry,
+    ])
+    if (session.key !== key) {
+      session.key = key
+      session.pixels = undefined
+      session.edges.clear()
+    }
+  }
+  // The asset descriptor carries size and original geometry even on a hit.
+  // The verified native bytes are lent only when there is no usable mip.
+  const data = session?.pixels ? parent.asset : await readParent()
+  signal.throwIfAborted()
   return renderFit(
     { ...(await gpu.mergeDevice()), data, width, height, flip: 0 },
     maskGeometry,
@@ -389,7 +415,14 @@ export async function renderMaskFit(
     },
     signal,
     {},
-    { fit: hint.viewport, revision: hint.revision, adjustments, whiteBalance: hdr.whiteBalance },
+    {
+      fit: hint.viewport,
+      revision: hint.revision,
+      adjustments,
+      whiteBalance: hdr.whiteBalance,
+      session,
+      primeOnly: hint.primeOnly,
+    },
   )
 }
 
@@ -405,12 +438,16 @@ async function renderFit(
     adjustments,
     whiteBalance,
     spatial,
+    session,
+    primeOnly,
   }: {
     fit: FitViewport
     revision: number
     adjustments: AdjustmentParameters
     whiteBalance: HdrWorkingAsset['whiteBalance']
     spatial?: ProcessingOptions['interactiveFit']
+    session?: MaskFitSession
+    primeOnly?: boolean
   },
 ) {
   signal.throwIfAborted()
@@ -452,12 +489,19 @@ async function renderFit(
   const size = fitViewportBytes(fit)
   // The RAW loan and the oriented frame upload are mutually exclusive. In the
   // latter case charge the owned frame and a staging copy before allocation.
-  const sourceRam = uploaded
-    ? (borrow.data instanceof Float32Array
-        ? borrow.data.buffer.byteLength
-        : borrow.data.byteLength) + borrow.data.byteLength
-    : borrow.baseEstimatedRamBytes
-  const sourceGpu = uploaded ? borrow.data.byteLength : borrow.baseEstimatedGpuBytes
+  // An admitted session is already included in the caller's reservation.
+  const sourceRam = session?.pixels
+    ? 0
+    : uploaded
+      ? (borrow.data instanceof Float32Array
+          ? borrow.data.buffer.byteLength
+          : borrow.data.byteLength) + borrow.data.byteLength
+      : borrow.baseEstimatedRamBytes
+  const sourceGpu = session?.pixels
+    ? 0
+    : uploaded
+      ? borrow.data.byteLength
+      : borrow.baseEstimatedGpuBytes
   // Full parent plus reduced readback, Detail, point/Texture copies, mask
   // metadata/codec workspace and the eventual viewport transfer. Sub-stages
   // additionally enforce their own frozen allocations against this reservation.
@@ -486,11 +530,15 @@ async function renderFit(
   const scopes = ['out-of-memory', 'internal', 'validation'] as const
   for (const filter of scopes) device.pushErrorScope(filter)
   let texture: GPUTexture | undefined
+  let sampledInput: Float32Array<ArrayBuffer> | undefined
   let result: Awaited<ReturnType<typeof displayEditedMip>>
   let error: GPUError | undefined
   try {
     const start = performance.now()
-    const sample = await sampleCrop(borrow, crop, level, signal)
+    const sample = session?.pixels
+      ? { width, height, data: session.pixels, transform: srgbTransform }
+      : await sampleCrop(borrow, crop, level, signal)
+    sampledInput = sample.data
     const sampled = performance.now()
     timings.workerFitSampleMs = sampled - start
     const detail = spatial
@@ -523,71 +571,89 @@ async function renderFit(
           .accepted
       )
         return
-      const point = await createOrderedPointGpu(borrow)
-      try {
-        const job = {
-          width,
-          height,
-          data,
-          domain: 'scene-linear' as const,
-          admission,
-          adjustments,
-          maskParameters: { ...adjustments, localMasks, maskGeometry: geometry },
-          whiteBalance: hdrAdjustmentMatrix(adjustments, whiteBalance) ?? undefined,
+      const maskParameters = { ...adjustments, localMasks, maskGeometry: geometry }
+      if (primeOnly) {
+        if (edges.length && session)
+          await prepareNativeMaskEdges(
+            device,
+            maskParameters,
+            geometry.canonicalWidth,
+            geometry.canonicalHeight,
+            Math.min(2 * 1024 ** 3, policy.vram.effectiveBytes - reservation.vramBytes),
+            { signal, edgeAdmission: admission, cache: session.edges },
+          )
+      } else {
+        const point = await createOrderedPointGpu(borrow)
+        try {
+          const job = {
+            width,
+            height,
+            data,
+            domain: 'scene-linear' as const,
+            admission,
+            adjustments,
+            maskParameters,
+            edgeCache: session?.edges,
+            whiteBalance: hdrAdjustmentMatrix(adjustments, whiteBalance) ?? undefined,
+          }
+          data = roots.some((m) => m.texture)
+            ? await point.composeFit(job, level, signal)
+            : (await point.legacy(job, signal)).data
+        } finally {
+          await point.close()
         }
-        data = roots.some((m) => m.texture)
-          ? await point.composeFit(job, level, signal)
-          : (await point.legacy(job, signal)).data
-      } finally {
-        await point.close()
       }
     }
     const composed = performance.now()
     timings.workerFitMasksMs = composed - filtered
     signal.throwIfAborted()
-    texture = device.createTexture({
-      size: [width, height],
-      format: 'rgba32float',
-      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
-    })
-    device.queue.writeTexture({ texture }, data, { bytesPerRow: width * 16 }, [width, height])
-    const image = { width: crop.width, height: crop.height }
-    result = await displayEditedMip(
-      {
-        device,
-        ...image,
-        texture,
-        flip: 0,
-        baseEstimatedRamBytes: ram,
-        baseEstimatedGpuBytes: vram,
-      },
-      {
-        ...preparation,
-        version: HDR_FIRST_SURFACE_VERSION,
-        generation: 1,
-        settingsRevision: revision,
-        image,
-        viewport: fit.viewport,
-        dpr: fit.dpr,
-        target: fit.target,
-        view: { fit: true, x: 0, y: 0, scale: 1 },
-        comparison: 'after',
-        split: 0.5,
-        hdrRanges: false,
-        kernel: 'linear64',
-        // Ordered composition already includes the global point pass and WB.
-        parameters: roots.length ? neutralAdjustments : adjustments,
-        whiteBalance: roots.length ? undefined : whiteBalance,
-        sourceIdentity: { interactiveFitLevel: level },
-      },
-      signal,
-    )
-    timings.workerFitDisplayMs = performance.now() - composed
+    if (!primeOnly) {
+      texture = device.createTexture({
+        size: [width, height],
+        format: 'rgba32float',
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      device.queue.writeTexture({ texture }, data, { bytesPerRow: width * 16 }, [width, height])
+      const image = { width: crop.width, height: crop.height }
+      result = await displayEditedMip(
+        {
+          device,
+          ...image,
+          texture,
+          flip: 0,
+          baseEstimatedRamBytes: ram,
+          baseEstimatedGpuBytes: vram,
+        },
+        {
+          ...preparation,
+          version: HDR_FIRST_SURFACE_VERSION,
+          generation: 1,
+          settingsRevision: revision,
+          image,
+          viewport: fit.viewport,
+          dpr: fit.dpr,
+          target: fit.target,
+          view: { fit: true, x: 0, y: 0, scale: 1 },
+          comparison: 'after',
+          split: 0.5,
+          hdrRanges: false,
+          kernel: 'linear64',
+          // Ordered composition already includes the global point pass and WB.
+          parameters: roots.length ? neutralAdjustments : adjustments,
+          whiteBalance: roots.length ? undefined : whiteBalance,
+          sourceIdentity: { interactiveFitLevel: level },
+        },
+        signal,
+      )
+      timings.workerFitDisplayMs = performance.now() - composed
+    }
   } finally {
     texture?.destroy()
     const errors = await Promise.all(scopes.map(() => device.popErrorScope()))
     error = errors.find((e) => e !== null)
   }
   if (error) throw new Error(error.message)
+  signal.throwIfAborted()
+  if (session) session.pixels = sampledInput
   return result
 }

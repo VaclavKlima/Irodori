@@ -1,13 +1,14 @@
 import type { ImageStatistics } from '../shared/statistics'
 import type { HdrStatistics } from '../shared/hdr-statistics'
+import { isMaskCancellation } from './preview-types'
 import type {
   HdrStatisticsJob,
   HdrPixelJob,
   PreviewWorkerRequest,
+  PreviewWorkerResponse,
   HdrFirstSurfaceProgress,
   PreviewWarmResult,
   HdrRawPreparation,
-  NativeRawMainMessage,
   WhiteBalanceSampleJob,
   PreviewAnalysisFrame,
   SdrDiagnosticsJob,
@@ -35,6 +36,8 @@ import type {
   ThumbnailProcessor,
   ThumbnailResult,
 } from './preview-types'
+
+const workerShutdownGraceMs = 2_000
 
 function validWarmResult(
   value: unknown,
@@ -69,6 +72,11 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
   private warming?: Promise<PreviewWarmResult>
   private lifecycle = 0
   private busy = false
+  private maskJob?: { jobId: string; releaseFrame: boolean }
+  private scratchBytes = 0
+  get retainedMaskBytes() {
+    return this.scratchBytes
+  }
   private captureSession = false
   private idle?: ReturnType<typeof setTimeout>
 
@@ -164,7 +172,18 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
       new Promise<void>((resolve) => child.once('close', () => resolve())),
     )
     child.stdout?.resume()
+    // The serialized preview owner can keep a mip or native prefix between
+    // requests. Count it until the child releases it, including on idle exit.
+    child.on('message', (message: PreviewWorkerResponse) => {
+      if (
+        message?.type === 'mask-scratch' &&
+        Number.isSafeInteger(message.ramBytes) &&
+        message.ramBytes >= 0
+      )
+        this.scratchBytes = message.ramBytes
+    })
     child.once('exit', () => {
+      this.scratchBytes = 0
       if (this.child === child) this.child = undefined
     })
     return child
@@ -382,7 +401,9 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
   }
 
   releaseFrame(): void {
-    if (!this.busy && this.child?.connected) this.child.send({ type: 'release' }, () => {})
+    // A photo switch can request release just before aborting the current refinement.
+    if (this.maskJob) this.maskJob.releaseFrame = true
+    else if (!this.busy && this.child?.connected) this.child.send({ type: 'release' }, () => {})
   }
 
   async whiteBalanceSample(
@@ -561,7 +582,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
   }
 
   private async run<T>(
-    mode: Exclude<PreviewWorkerRequest['type'], 'close' | 'release' | NativeRawMainMessage['type']>,
+    mode: Extract<PreviewWorkerRequest, { path: string }>['type'],
     path: string,
     output: string,
     signal: AbortSignal,
@@ -578,6 +599,11 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     clearTimeout(this.idle)
     if (this.busy || (this.captureSession && mode !== 'capture-metadata-session'))
       throw new Error('The preview worker is busy.')
+    const maskJob =
+      mode === 'mask-stack-working'
+        ? { jobId: randomBytes(16).toString('hex'), releaseFrame: false }
+        : undefined
+    this.maskJob = maskJob
     this.busy = true
     const lifecycle = this.lifecycle
     let child: ChildProcess | undefined
@@ -600,10 +626,13 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
       const worker = child
       worker.stderr?.on('data', diagnostic)
       return await new Promise<T>((resolve, reject) => {
+        let cancelTimer: ReturnType<typeof setTimeout> | undefined
         const cleanup = () => {
           clearTimeout(timer)
+          clearTimeout(cancelTimer)
           worker.off('message', message)
           worker.off('exit', exited)
+          worker.off('disconnect', disconnected)
           worker.off('error', failed)
           signal.removeEventListener('abort', aborted)
         }
@@ -618,14 +647,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
           cleanup()
           // The specific child and any in-progress file offer keep ownership until both drain.
           // Never clear busy/reuse a still-preparing worker after a publication failure.
-          finishing = Promise.all([
-            this.retireChild(worker, force),
-            publication.catch(() => undefined),
-          ]).then(
-            () => {
-              completed = true
-              reject(error)
-            },
+          finishing = Promise.allSettled([this.retireChild(worker, force), publication]).then(
             () => {
               completed = true
               reject(error)
@@ -633,15 +655,26 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
           )
         }
         const failed = (error: Error) => fail(error)
+        const disconnected = () => failed(new Error('The preview worker disconnected. Try again.'))
+        const sendMask = (request: Extract<PreviewWorkerRequest, { jobId: string }>) => {
+          try {
+            worker.send(request, (error) => {
+              if (error) failed(error)
+            })
+          } catch (error) {
+            failed(error instanceof Error ? error : new Error(String(error)))
+          }
+        }
         const message = (value: {
           type?: string
+          jobId?: string
           stage?: string
           result?: T
           error?: string
           progress?: HdrFirstSurfaceProgress
           nonce?: unknown
         }) => {
-          if (terminal) return
+          if (terminal || value?.type === 'mask-scratch' || value?.jobId !== maskJob?.jobId) return
           if (value.type === 'raw-source-request' || value.type === 'raw-source-reader-ready') {
             try {
               if (mode !== 'full' || !nativeOwner) throw new Error('Unexpected native RAW request.')
@@ -662,8 +695,36 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
               return
             }
             const progress = value.progress
-            publication = publication.then(() => onFirstSurface(progress))
+            publication = publication.then(() => {
+              if (maskJob && signal.aborted) return
+              return onFirstSurface(progress)
+            })
+            if (maskJob)
+              publication = publication.catch((error: unknown) => {
+                if (!isMaskCancellation(signal, error)) throw error
+              })
             void publication.catch(failed)
+            return
+          }
+          if (maskJob) {
+            const result = value.result
+            const cancelled = value.type === 'mask-stack-cancelled' && signal.aborted
+            if (!cancelled && (value.type !== 'result' || !result)) {
+              failed(new Error(value.error ?? 'Unexpected mask preparation response.'))
+              return
+            }
+            // Either the job stopped or its result crossed the cancel in flight. Both
+            // prove cleanup finished; neither permits reusing files still being offered.
+            terminal = true
+            clearTimeout(cancelTimer)
+            void publication.then(() => {
+              if (finishing || completed) return
+              if (!worker.connected || this.child !== worker) return disconnected()
+              cleanup()
+              completed = true
+              if (signal.aborted || !result) reject(new Error('Preview generation cancelled.'))
+              else resolve(result)
+            }, failed)
             return
           }
           if (value.type !== 'result' && value.type !== 'error') {
@@ -718,15 +779,26 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
         }
         const forceCancellation =
           mode === 'full' ||
+          mode === 'mask-stack-working' ||
           mode === 'output-proof' ||
           mode === 'thumbnail-fallback' ||
           importMode === 'fallback'
-        const aborted = () => fail(new Error('Preview generation cancelled.'), forceCancellation)
+        const aborted = () => {
+          const error = new Error('Preview generation cancelled.')
+          if (!maskJob || this.child !== worker || !worker.connected)
+            return fail(error, forceCancellation)
+          if (terminal) return
+          // Give a cooperative refinement the same grace as worker shutdown, never
+          // extending the original deadline. A hung native call must still be reaped.
+          cancelTimer = setTimeout(() => fail(error), workerShutdownGraceMs)
+          sendMask({ type: 'cancel-mask-stack', jobId: maskJob.jobId })
+        }
         const timer = setTimeout(() => {
           fail(new Error('Preview generation timed out.'), forceCancellation)
         }, this.timeoutMs)
         worker.on('message', message)
         worker.once('exit', exited)
+        if (maskJob) worker.once('disconnect', disconnected)
         worker.once('error', failed)
         signal.addEventListener('abort', aborted, { once: true })
         if (preparation) {
@@ -750,6 +822,16 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
             return
           }
         }
+        if (maskJob) {
+          sendMask({
+            type: 'mask-stack-working',
+            jobId: maskJob.jobId,
+            path,
+            output,
+            frame: frame!,
+          })
+          return
+        }
         worker.send(
           {
             type: mode,
@@ -771,6 +853,8 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     } finally {
       child?.stderr?.off('data', diagnostic)
       this.busy = false
+      this.maskJob = undefined
+      if (maskJob?.releaseFrame) this.releaseFrame()
     }
   }
 
@@ -785,7 +869,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
       child.exitCode !== null || child.signalCode !== null
         ? Promise.resolve()
         : new Promise<void>((resolve) => {
-            const timer = setTimeout(() => child.kill('SIGKILL'), 2000)
+            const timer = setTimeout(() => child.kill('SIGKILL'), workerShutdownGraceMs)
             child.once('exit', () => {
               clearTimeout(timer)
               resolve()

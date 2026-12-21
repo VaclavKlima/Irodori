@@ -933,7 +933,19 @@ app
       return { width: Math.ceil(bounds.width * scale), height: Math.ceil(bounds.height * scale) }
     })
     library.fullPreviews.installDetailAdmission(cropAdmission)
-    library.cropAdmission = cropAdmission
+    // Serialized preview jobs account for their own reusable scratch in the
+    // worker. Independent jobs (including export) share the same RAM budget
+    // but do not replace those buffers when the editor becomes idle.
+    library.cropAdmission = async (signal) => {
+      const { policy, reservation } = await cropAdmission(signal)
+      return {
+        policy,
+        reservation: {
+          ...reservation,
+          ramBytes: reservation.ramBytes + library!.fullPreviews.retainedMaskBytes,
+        },
+      }
+    }
     library.displayTarget = () => displayState.get()
     library.flushEditorEdits = flushEditorEdits
     await library.open()
@@ -1682,14 +1694,15 @@ app
       'preview:idle-view',
       (event, parent, id, revision, token, reservation, toggle) => {
         trusted(event)
-        return library!.fullPreviews.prepareIdleView(
-          parent,
-          id,
-          revision,
-          token,
-          reservation,
-          toggle,
-        )
+        // Interrupting lookahead on a real eye click is normal. As with the
+        // foreground request, return errors to the owner rather than throwing
+        // them through Electron's IPC handler.
+        return library!.fullPreviews
+          .prepareIdleView(parent, id, revision, token, reservation, toggle)
+          .then(
+            (preview) => ({ preview }),
+            (error: unknown) => ({ error: String(error) }),
+          )
       },
     )
     handleLibraryRequest('preview:edited-view', (event, ref) => {

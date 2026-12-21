@@ -1,15 +1,17 @@
-import type { ElectronApplication } from '@playwright/test'
+import type { ElectronApplication, TestInfo } from '@playwright/test'
 import { test, expect, type DesktopSession } from './electron.fixture'
 import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
 import { requireEditorPreviewFeature } from './hdr-test-policy.helpers'
 import { navigateInspector } from './inspector.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { identityCrop } from '../src/shared/crop'
 import { PREVIEW_ASSET_VERSION } from '../src/shared/preview-frame'
 import { join } from 'node:path'
 import { readdir, readFile } from 'node:fs/promises'
 import { testUiMode } from '../scripts/test-ui-mode.mjs'
 import { createHash } from 'node:crypto'
+import { foregroundTest } from './foreground'
 
 test('cold Fit shows the saved eight-mask RAW before native detail without caching the draft', async ({
   irodori,
@@ -23,9 +25,18 @@ test('cold Fit includes saved Depth Blur before Detail, off-center crop and eigh
   await checkColdFit(irodori, true)
 })
 
-test('six edited RAWs reuse Fit when navigating before native detail, including after restart', async ({
-  irodori,
-}, info) => {
+test.describe(() => {
+  // Like the other HDR presentation tests, use the actual monitor rather
+  // than Playwright's forced sRGB profile when requesting extended output.
+  test.use({ hdrDisplay: true })
+  test('six edited RAWs reuse Fit when navigating before native detail, including after restart', async ({
+    irodori,
+  }, info) => {
+    await checkNavigation(irodori, info)
+  })
+})
+
+async function checkNavigation(irodori: DesktopSession, info: TestInfo) {
   test.setTimeout(180000)
   let { page } = irodori
   await requireEditorPreviewFeature(page, 'presentation-cache')
@@ -103,6 +114,28 @@ test('six edited RAWs reuse Fit when navigating before native detail, including 
   expect(photos).toHaveLength(6)
   page = (await irodori.restart(true)).page
   await reference()
+  // On a Retina display the first extended canvas can start an EDR ramp
+  // even when the previous SDR raster had a stable target. Observe one
+  // quiet interval on the real RAW, never inside a timed selection.
+  const settleDisplay = async () => {
+    let generation = -1
+    let changed = 0
+    await expect
+      .poll(
+        async () => {
+          const current = await page.evaluate(
+            async () => (await window.irodori.getDisplayState()).generation,
+          )
+          if (current !== generation) {
+            generation = current
+            changed = performance.now()
+          }
+          return performance.now() - changed
+        },
+        { timeout: 10000, intervals: [100] },
+      )
+      .toBeGreaterThan(500)
+  }
   const lap = async (name: string) => {
     const samples = []
     for (const photo of photos) {
@@ -122,6 +155,12 @@ test('six edited RAWs reuse Fit when navigating before native detail, including 
               revision,
               elapsed,
               mode: target.mode,
+              output: JSON.stringify([
+                target.mode,
+                target.colorSpace,
+                target.peak,
+                target.headroom,
+              ]),
               generation: target.generation,
               targetGeneration: Number(targetGeneration),
               status: document.querySelector('[data-testid="preview-resolution"]')?.textContent,
@@ -141,16 +180,32 @@ test('six edited RAWs reuse Fit when navigating before native detail, including 
         targetGeneration: sample.generation,
       })
       expect(sample.status).toBe(
-        name === 'first' ? 'Loading full detail…' : 'Cached · Loading detail…',
+        sample.cache === 'interactive-fit' ? 'Loading full detail…' : 'Cached · Loading detail…',
       )
       samples.push(sample)
+      if (name === 'first' && samples.length === 1 && sample.mode === 'hdr') {
+        await settleDisplay()
+        await expect(page.getByTestId('main-preview')).not.toHaveAttribute('data-editing', 'ready')
+      }
     }
     info.annotations.push({ type: `six-${name}`, description: JSON.stringify(samples) })
     return samples
   }
   const first = await lap('first')
-  const again = await lap('return')
   expect(first.map((s) => s.cache)).toEqual(Array(6).fill('interactive-fit'))
+  // The first extended canvas can change reported headroom (including
+  // HDR -> SDR). Require a new Fit only for photos drawn on a different
+  // output, then still require six hits in both measured cache laps.
+  const output = first.at(-1)!.output
+  if (first.some((s) => s.output !== output)) {
+    const transition = await lap('display-transition')
+    expect(transition.map((s) => s.output)).toEqual(Array(6).fill(output))
+    expect(transition.map((s) => s.cache)).toEqual(
+      first.map((s) => (s.output === output ? 'fit-cache' : 'interactive-fit')),
+    )
+  }
+  const again = await lap('return')
+  expect(again.map((s) => s.output)).toEqual(Array(6).fill(output))
   expect(again.map((s) => s.cache)).toEqual(Array(6).fill('fit-cache'))
   // Restore directly on the last unfinished RAW, without a prior selection
   // to initialize either the display target or the cache lookup.
@@ -174,6 +229,7 @@ test('six edited RAWs reuse Fit when navigating before native detail, including 
     }
   })
   const restarted = await lap('restart')
+  expect(restarted.map((s) => s.output)).toEqual(Array(6).fill(output))
   expect(restarted.map((s) => s.cache)).toEqual(Array(6).fill('fit-cache'))
   await expect(page.getByTestId('main-preview')).toHaveAttribute(
     'data-presented-settings-revision',
@@ -238,7 +294,7 @@ test('six edited RAWs reuse Fit when navigating before native detail, including 
       description: JSON.stringify({ candidate, control }),
     })
   }
-})
+}
 
 // Suppress only the optional viewport hint. The real production handler,
 // image preparation, and edit history are identical in both arms.
@@ -255,9 +311,8 @@ function omitFitHint(app: ElectronApplication, id: string) {
   }, id)
 }
 
-async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
-  test.setTimeout(withDepth ? 180000 : 110000)
-  let { page } = irodori
+async function prepareEightMasks(irodori: DesktopSession, withDepth: boolean) {
+  const { page } = irodori
   await requireEditorPreviewFeature(page, 'presentation-cache')
   await page.evaluate(async () => {
     await window.irodori.setResourceSettings({ version: 1, ramMiB: null, vramMiB: 6144 })
@@ -360,10 +415,16 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
   const revision = withDepth ? '3' : '2'
   expect(String(saved.revision)).toBe(revision)
   if (withDepth) expect(saved.settings.depthBlur?.strokes).toHaveLength(3)
+  return { raw, saved, revision }
+}
+
+async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
+  test.setTimeout(withDepth ? 180000 : 110000)
+  const { raw, saved, revision } = await prepareEightMasks(irodori, withDepth)
   // Only the fixture profile is cleared. Neither a source nor a finished view
   // can satisfy the next request.
   const restarted = await irodori.restart(true)
-  page = restarted.page
+  let page = restarted.page
   const canvas = page.getByTestId('main-preview')
   const early = page.getByTestId('edited-view')
   await expect(canvas).toHaveAttribute('aria-label', 'alpine-lake.jpg')
@@ -591,6 +652,178 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
   })
   expect(await page.evaluate((id) => window.irodori.getEditHistory(id), raw.id)).toEqual(saved)
 }
+
+test(
+  'eight masks: unpredicted eye changes and rapid reversals preserve each edit and restore the original stack',
+  foregroundTest(
+    'Measure real pointer clicks, lookahead cancellation and visible animation frames.',
+  ),
+  async ({ irodori }, info) => {
+    test.setTimeout(180000)
+    const { app, page } = irodori
+    const { raw, saved } = await prepareEightMasks(irodori, false)
+    const viewport = page.getByTestId('preview-viewport')
+    const [panels, bars] = await viewport.evaluate((c) => [
+      innerWidth - c.clientWidth,
+      innerHeight - c.clientHeight,
+    ])
+    await setEditorContentSize(app, page, panels + 1142, bars + 647)
+    await page.getByRole('button', { name: `Select ${raw.filename}`, exact: true }).click()
+    const main = page.getByTestId('main-preview')
+    const settle = async (revision: number) => {
+      await expect(main).toHaveAttribute('data-presented-settings-revision', String(revision), {
+        timeout: 60000,
+      })
+      await expect(main).toHaveAttribute('data-editing', 'ready')
+      await expect(main).toHaveAttribute('data-quality', 'normal')
+      // macOS can switch P3 → sRGB when the preceding HDR window closes,
+      // even with SDR selected. A normal draw of this revision on the old
+      // target is not a valid starting image for a same-display comparison.
+      // Wait for that redraw, not for prediction of any eye combination.
+      await expect
+        .poll(() =>
+          main.evaluate(async (canvas, revision) => {
+            const target = await window.irodori.getDisplayState()
+            const d = canvas.dataset
+            return (
+              d.presentedSettingsRevision === String(revision) &&
+              d.targetGeneration === String(target.generation) &&
+              d.completedEditSerial === d.requestedSerial &&
+              d.quality === 'normal' &&
+              getComputedStyle(canvas).visibility === 'visible'
+            )
+          }, revision),
+        )
+        .toBe(true)
+      return main.evaluate((c) => ({
+        key: c.dataset.maskedTextureKey,
+        readyAt: Number(c.dataset.nativeEditingReadyAt),
+        generation: c.dataset.targetGeneration,
+      }))
+    }
+    const initial = await settle(saved.revision)
+    expect(initial.key).toMatch(/^[a-f0-9]{64}$/)
+    await navigateInspector(page, 'Masks')
+    const overlay = page.getByRole('checkbox', { name: 'Show overlay', exact: true })
+    if (await overlay.isChecked()) await overlay.uncheck()
+
+    // Alternate one pair, then visit unseen combinations. Don't wait for
+    // prediction or for every superseded native job to complete.
+    const order = [
+      { layer: 4 },
+      { layer: 4 },
+      { layer: 4 },
+      { layer: 4, wait: true },
+      { layer: 8 },
+      { layer: 6, wait: true },
+      { layer: 6 },
+      { layer: 8, wait: true },
+      { layer: 2, wait: true },
+      { layer: 2, wait: true },
+    ]
+    const disabled = new Set<number>()
+    const samples = []
+    for (const [i, { layer, wait }] of order.entries()) {
+      const revision = saved.revision + i + 1
+      const enable = disabled.has(layer)
+      const name = `${enable ? 'Enable' : 'Disable'} Detail ${layer}`
+      const eye = page.getByRole('button', { name, exact: true })
+      await expect(eye).toBeEnabled()
+      const observer = await eye.evaluateHandle((button, revision) => {
+        const result = new Promise<{
+          start: number
+          savedMs?: number
+          visibleMs: number
+          hiddenFrames: number
+          source?: string
+          photoId?: string
+          generation?: string
+        }>((resolve) => {
+          button.addEventListener(
+            'click',
+            () => {
+              const start = performance.now()
+              let savedMs: number | undefined,
+                hiddenFrames = 0
+              const stop = window.irodori.onLibraryEvent((event) => {
+                if (event.editsChanged?.revision === revision) savedMs = performance.now() - start
+              })
+              const tick = () => {
+                const quick = document.querySelector<HTMLElement>('[data-testid="edited-view"]')!
+                const native = document.querySelector<HTMLElement>('[data-testid="main-preview"]')!
+                const retained = document.querySelector<HTMLElement>(
+                  '[data-testid="retained-preview"]',
+                )!
+                const visible = (el: HTMLElement) => getComputedStyle(el).visibility === 'visible'
+                const match = visible(quick) && quick.dataset.revision === String(revision)
+                if (![quick, native, retained].some(visible)) hiddenFrames++
+                const visibleMs = performance.now() - start
+                if (
+                  match ||
+                  native.dataset.presentedSettingsRevision === String(revision) ||
+                  visibleMs > 30000
+                ) {
+                  stop()
+                  resolve({
+                    start,
+                    savedMs,
+                    visibleMs,
+                    hiddenFrames,
+                    source: match ? quick.dataset.cache : undefined,
+                    photoId: quick.dataset.photoId,
+                    generation: quick.dataset.targetGeneration,
+                  })
+                } else requestAnimationFrame(tick)
+              }
+              requestAnimationFrame(tick)
+            },
+            { capture: true, once: true },
+          )
+        })
+        return { result }
+      }, revision)
+      await eye.click()
+      const sample = await observer.evaluate((o) => o.result)
+      await observer.dispose()
+      expect(sample.photoId).toBe(raw.id)
+      expect(sample.generation).toBe(initial.generation)
+      expect(
+        sample.source,
+        JSON.stringify({ layer, revision, sample, previous: samples }),
+      ).toBeTruthy()
+      if (enable) disabled.delete(layer)
+      else disabled.add(layer)
+      const native = wait ? await settle(revision) : null
+      if (native) {
+        expect(native.key).toMatch(/^[a-f0-9]{64}$/)
+        if (disabled.size) expect(native.key).not.toBe(initial.key)
+        else expect(native.key).toBe(initial.key)
+      }
+      samples.push({
+        layer,
+        revision,
+        ...sample,
+        nativeMs: native && native.readyAt - sample.start,
+        disabled: [...disabled],
+      })
+    }
+    info.annotations.push({ type: 'mask-visibility', description: JSON.stringify(samples) })
+    expect(samples.map((s) => s.hiddenFrames)).toEqual(order.map(() => 0))
+    const history = await page.evaluate((id) => window.irodori.getEditHistory(id), raw.id)
+    expect(history.revision).toBe(saved.revision + order.length)
+    expect(history.settings).toEqual(saved.settings)
+    expect(history.snapshots).toHaveLength(saved.snapshots.length + order.length)
+    for (const [i, sample] of samples.entries()) {
+      const stack = history.snapshots[saved.snapshots.length + i].settings.maskStack
+      expect(
+        stack
+          .filter((m) => !m.enabled)
+          .map((m) => m.name)
+          .sort(),
+      ).toEqual(sample.disabled.map((layer) => `Detail ${layer}`).sort())
+    }
+  },
+)
 
 test('a first unpredicted Texture eye change gets an edited Fit and histogram from the prepared parent', async ({
   irodori,
@@ -1123,6 +1356,51 @@ for (const cacheChecks of [false, true]) {
         await expect(page.getByTestId('edited-view')).toBeHidden()
         await expect(page.getByTestId('main-preview')).toHaveAttribute('data-src', source!)
       }
+      expect((await page.evaluate((id) => window.irodori.getEdits(id), raw.id)).settings).toEqual(
+        saved.settings,
+      )
+      // An external Undo briefly clears confirmation. Hold the real refresh
+      // so an already completed eye cannot reappear as a new pending intent.
+      const gate = await restarted.app.evaluateHandle(({ ipcMain }, photoId) => {
+        type Handler = (...args: unknown[]) => unknown
+        const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })
+          ._invokeHandlers
+        const get = handlers.get('edits:get')!
+        let held = false,
+          release!: () => void
+        const wait = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        handlers.set('edits:get', async (...args) => {
+          if (args[1] === photoId) {
+            held = true
+            await wait
+          }
+          return get(...args)
+        })
+        return {
+          held: () => held,
+          close: () => {
+            handlers.set('edits:get', get)
+            release()
+          },
+        }
+      }, raw.id)
+      try {
+        await page.evaluate((id) => window.irodori.undoEdit(id, 4), raw.id)
+        await expect.poll(() => gate.evaluate((control) => control.held())).toBe(true)
+        await expect(
+          page.getByRole('button', { name: 'Disable Saved protected gradient', exact: true }),
+        ).toBeDisabled()
+        await expect(page.getByTestId('main-preview')).toBeVisible()
+        await expect(page.getByTestId('edited-view')).toBeHidden()
+      } finally {
+        await gate.evaluate((control) => control.close())
+        await gate.dispose()
+      }
+      await settled(5, 1)
+      await page.evaluate((id) => window.irodori.redoEdit(id, 5), raw.id)
+      await settled(6, 1)
       expect((await page.evaluate((id) => window.irodori.getEdits(id), raw.id)).settings).toEqual(
         saved.settings,
       )

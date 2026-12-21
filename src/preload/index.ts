@@ -523,8 +523,19 @@ const api: IrodoriApi = {
   getEditedView: (ref) => ipcRenderer.invoke('preview:edited-view', ref),
   saveEditedView: (ref, pixels, bins, provisional) =>
     ipcRenderer.invoke('preview:save-edited-view', ref, pixels, bins, provisional),
-  prepareIdleView: (parent, id, revision, token, reservation, toggle) =>
-    ipcRenderer.invoke('preview:idle-view', parent, id, revision, token, reservation, toggle),
+  prepareIdleView: async (parent, id, revision, token, reservation, toggle) => {
+    const result = await ipcRenderer.invoke(
+      'preview:idle-view',
+      parent,
+      id,
+      revision,
+      token,
+      reservation,
+      toggle,
+    )
+    if (result.error) throw new Error(result.error)
+    return result.preview
+  },
   requestHdrPreview: async (
     id,
     token,

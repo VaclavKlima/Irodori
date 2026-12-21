@@ -10,7 +10,12 @@ import {
   fitMaskGeometry,
   interactiveFitLevel,
   renderInteractiveFit,
+  renderMaskFit,
 } from '../src/main/gpu/interactive-fit'
+import type {
+  MaskFitSession,
+  MaskStackPreparationJob,
+} from '../src/main/processing/mask-stack-preparation'
 import { hdrFirstSurfaceMipLevel } from '../src/shared/hdr-first-surface'
 import { cropGeometry, identityCrop } from '../src/shared/crop'
 import { SDR_TARGET } from '../src/shared/hdr'
@@ -21,7 +26,8 @@ import { unavailableProfile } from '../src/main/processing/metadata'
 import { fromHalf } from './export-reference'
 import { prepareMaskEdgeCoverage } from '../src/main/mask-edges/gpu'
 import { prepareNativeMaskEdges } from '../src/main/mask-edges/native'
-import { neutralAdjustments } from '../src/shared/adjustments'
+import { neutralAdjustments, srgbTransform } from '../src/shared/adjustments'
+import { workingAsset } from './export.helpers'
 import { detailFrameJob } from './detail-frame.helpers'
 import { MaskEdgeProcess } from '../src/main/mask-edges/process'
 import { neutralMaskColor, neutralMaskLight, type ResolvedMask } from '../src/shared/masks'
@@ -220,6 +226,100 @@ test('cold HDR Fit projects an oriented generated mask, signed Texture and feath
   } finally {
     texture.destroy()
     owner.close()
+  }
+})
+
+test('one verified Fit input serves different mask eyes and displays without reading the full parent again', async () => {
+  const gpu = new RawGpuRenderer()
+  const width = 256,
+    height = 192
+  const pixels = new Float32Array(width * height * 4)
+  for (let i = 0; i < width * height; i++) {
+    const v = (i % 37) / 37
+    pixels.set([v, 0.5 * v, 0.8 * v, 1], i * 4)
+  }
+  const hdr = workingAsset(Buffer.from(pixels.buffer), width, height)
+  const first: ResolvedMask = {
+    ...mask(),
+    texture: 15,
+    gradient: { kind: 'linear', start: { x: 0.1, y: 0.1 }, end: { x: 0.8, y: 0.7 } },
+    edge: { featherPx: 12, shiftPx: 4 },
+    light: { ...neutralMaskLight, exposureEv: 0.9 },
+  }
+  const second: ResolvedMask = { ...first, id: crypto.randomUUID(), inverted: true, texture: -20 }
+  const admission = detailFrameJob().admission!
+  const job: MaskStackPreparationJob = {
+    parent: {
+      identity: 'b'.repeat(64),
+      asset: {
+        path: resolve('parent.f32'),
+        width,
+        height,
+        hdr,
+        maskGeometry: identityMaskGeometry(width, height),
+        transform: srgbTransform,
+        byteLength: pixels.byteLength,
+        sha256: hdr.sha256,
+      },
+    },
+    adjustments: { ...neutralAdjustments, localMasks: [first, second] },
+    domain: 'scene-linear',
+    admission,
+    interactiveFit: {
+      viewport: { viewport: { width: 64, height: 48 }, dpr: 1, target: SDR_TARGET },
+      originalSha256: 'c'.repeat(64),
+      revision: 1,
+    },
+  }
+  const session: MaskFitSession = { key: '', edges: new Map() }
+  let reads = 0
+  const load = async () => {
+    reads++
+    return pixels
+  }
+  try {
+    const prime = { ...job, interactiveFit: { ...job.interactiveFit!, primeOnly: true as const } }
+    expect(await renderMaskFit(gpu, prime, load, admission, signal(), session)).toBeUndefined()
+    expect(reads).toBe(1)
+    expect(session.pixels?.byteLength).toBe(64 * 48 * 16)
+    expect(session.edges.size).toBe(2)
+    const previous = session.pixels
+    const hashes = new Set<string>()
+    for (const [i, enabled] of [false, true, false, true].entries()) {
+      const target =
+        i < 2
+          ? SDR_TARGET
+          : { ...SDR_TARGET, mode: 'hdr' as const, peak: 4, headroom: 4, generation: 2 }
+      const changed = {
+        ...job,
+        adjustments: { ...job.adjustments, localMasks: [{ ...first, enabled }, second] },
+        interactiveFit: {
+          ...job.interactiveFit!,
+          revision: 2 + i,
+          viewport: { ...job.interactiveFit!.viewport, target },
+        },
+      }
+      const warm = await renderMaskFit(gpu, changed, load, admission, signal(), session)
+      const fresh = await renderMaskFit(gpu, changed, async () => pixels, admission, signal())
+      expect(warm?.sha256).toBe(fresh!.sha256)
+      expect(warm?.histogram).toEqual(fresh!.histogram)
+      expect(reads).toBe(1)
+      expect(session.pixels).toBe(previous)
+      hashes.add(warm!.sha256)
+    }
+    expect(hashes.size).toBe(4)
+    const changed = { ...job, parent: { ...job.parent, identity: 'd'.repeat(64) } }
+    await renderMaskFit(gpu, changed, load, admission, signal(), session)
+    expect(reads).toBe(2)
+    expect(session.pixels).not.toBe(previous)
+    const abort = new AbortController()
+    abort.abort()
+    await expect(
+      renderMaskFit(gpu, changed, load, admission, abort.signal, session),
+    ).rejects.toThrow()
+    expect(reads).toBe(2)
+  } finally {
+    gpu.close()
   }
 })
 

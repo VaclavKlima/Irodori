@@ -1,5 +1,6 @@
 import { sameAdjustments, type AdjustmentParameters } from '../../../shared/adjustments'
 import type { EditGestureCommit } from './edit-gesture'
+import { snapshotPresentationParameters } from './preview-adjustments'
 
 export interface HdrGestureConfirmation {
   readonly revision: number
@@ -18,7 +19,7 @@ export type HdrGesturePlan = 'ordinary' | 'hold' | HdrGestureStage
 
 /** One local draft may finish with one transient image and one confirmed refinement. */
 export class HdrGestureHandoff {
-  private editing?: HdrGestureEditing
+  private editing?: Pick<HdrGestureEditing, 'gesturing' | 'epoch' | 'confirmed'>
   private observed?: { epoch: number; revision: number; context: string }
   private active?: {
     commit: EditGestureCommit
@@ -33,7 +34,18 @@ export class HdrGestureHandoff {
 
   update(next: HdrGestureEditing) {
     const previous = this.editing
-    this.editing = structuredClone(next)
+    this.editing = {
+      gesturing: next.gesturing,
+      epoch: next.epoch,
+      // Only a commit can ask confirmed() to authorize a refinement.
+      confirmed:
+        next.commit && next.confirmed
+          ? {
+              revision: next.confirmed.revision,
+              settings: snapshotPresentationParameters(next.confirmed.settings),
+            }
+          : null,
+    }
     if (next.gesturing && !previous?.gesturing) {
       this.invalidate()
       if (next.nativePresented && next.context && next.confirmed)
@@ -178,7 +190,7 @@ export class HdrGestureHandoff {
     if (handoff && !this.authorize(handoff.id, handoff.stage, context, parameters, handoff.serial))
       return false
     this.visible = interactive
-      ? { context, epoch, parameters: structuredClone(parameters) }
+      ? { context, epoch, parameters: snapshotPresentationParameters(parameters) }
       : undefined
     if (handoff) this.active![handoff.stage] = 'presented'
     return true

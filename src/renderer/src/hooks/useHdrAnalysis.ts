@@ -58,7 +58,13 @@ export function useHdrAnalysis(
     generation = useRef(0),
     requestIdentity = useRef(''),
     sessionId = useRef(crypto.randomUUID())
-  const key = useMemo(() => JSON.stringify(parameters), [parameters])
+  // The presenter computes the normal content graph. Only serialize a
+  // worker request when statistics or supported clipping actually need it.
+  const needsParameters = !!frame?.hdr && (sampleStatistics || (masks && !curvesUnsupported))
+  const key = useMemo(
+    () => (needsParameters ? JSON.stringify(parameters) : ''),
+    [needsParameters, parameters],
+  )
   // Display reports carry changing timings. Analysis depends on actual pixel
   // fields, so those reports cannot restart an identical full-mask job.
   const selectedTarget = useMemo<DisplayTarget>(
@@ -167,7 +173,9 @@ export function useHdrAnalysis(
   }, [])
   useEffect(() => {
     if (masked && sampleStatistics) statistics(undefined)
-    if (!frame?.hdr || !backend) return
+    // With no consumer, don't spin up a worker and post the source sample
+    // only to immediately cancel it on every global control update.
+    if (!frame?.hdr || !backend || !needsParameters) return
     const instance = new Worker(new URL('../preview/hdr-analysis-worker.ts', import.meta.url), {
       type: 'module',
     })
@@ -253,16 +261,27 @@ export function useHdrAnalysis(
         release?.()
       })
     }
-  }, [frame, statistics, mask, sampleStatistics, domain, backend, reserveNativeMask, masked])
+  }, [
+    frame,
+    statistics,
+    mask,
+    sampleStatistics,
+    domain,
+    backend,
+    reserveNativeMask,
+    masked,
+    needsParameters,
+  ])
   useEffect(() => {
-    if (!frame?.hdr || !backend || !worker.current) return
+    if (!frame?.hdr || !backend) return
+    if (!key) {
+      mask(undefined)
+      return
+    }
+    if (!worker.current) return
     const current = ++generation.current
     requestIdentity.current = identity
     mask(undefined)
-    if (!sampleStatistics && (!masks || curvesUnsupported)) {
-      worker.current?.postMessage({ cancel: { generation: current } })
-      return
-    }
     releaseActivity.current ??= activity?.()
     const nativeMask: NativeMaskDraft | undefined =
       backend === 'native' && nativeEligible && frame.sourceRef && confirmed
