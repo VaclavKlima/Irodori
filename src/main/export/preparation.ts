@@ -45,7 +45,7 @@ export async function prepareExportWorkingSource(
   let completed = false
   try {
     const frame = await decode(directory)
-    if (!frame.linear?.hdr) throw new Error('The RAW decoder returned no HDR master.')
+    if (!frame.linear?.hdr) throw new Error('The source decoder returned no HDR master.')
     const descriptor = {
       ...frame.linear,
       width: frame.width,

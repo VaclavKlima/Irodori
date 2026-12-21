@@ -4,6 +4,10 @@
 
 Use **Open Folder** to work where the files already live. Its menu also offers **Open Files…** and **Open Folder with Subfolders…**. Use **Import** when you want copies: choose a card or folder, review the photos, then **Choose destination**. Import leaves the source files in place. A read-only folder can be browsed and exported; import into a writable folder to edit.
 
+**HEIC and HEIF** (`.heic`, `.heif`): Irodori opens the primary HEVC still and reconstructs [supported Apple and ISO HDR gain maps](features/hdr-file-support.md#heic-gain-maps). The SDR view uses the original primary image. After a thumbnail loads, Import marks a supported map **HDR gain map** and an unusable one **SDR only**. Check **Display details** for the source bit depth, HDR headroom or fallback reason. Depth data and additional images remain in the untouched original.
+
+HEIC uses the codecs on your computer. macOS supplies these built in. On Linux, install your distribution’s **libheif** and HEVC plugins, then reopen Irodori. A decoder alone lets you open photos. Exporting and previewing HEIC also need an encoder. If either is missing, **Custom** explains why HEIC is unavailable. You can still choose JPEG.
+
 In **Library**, search by filename, camera, lens or capture date. Double-click a photo or press **Enter** to open it in **Editor**. The **Photos** panel lets you move through the folder without leaving the editor.
 
 If you delete a folder and create another with the same name, choose it with **Open Folder** or as your **Import** destination. When Irodori asks, choose **Open as new folder** to keep using that path. The previous folder’s photos stay offline in the Library; their edits are never applied to the new photos. If the current folder has saved edits of its own, it keeps them. If you moved the original instead, choose **Locate previous folder…** and select it. **Cancel** leaves both folders alone.
@@ -62,7 +66,7 @@ Close Irodori and copy the **whole photo folder**, including `Irodori.settings.s
 
 ## Export and merge
 
-Select one or more photos and choose **Export**. Quick presets write JPEGs at full working size; **Custom…** lets you choose output dimensions, names and metadata and [preview the encoded result](features/output-proof.md). Existing files are renamed or skipped, not overwritten. HDR JPEGs include an SDR image for ordinary viewers and a gain map for compatible HDR viewers. See [JPEG export](features/export.md) for supported inputs and outputs.
+Select one or more photos and choose **Export**. Quick presets write JPEGs at full working size. Under **Custom…**, choose **File format → JPEG** or **HEIC**, then **Auto**, **SDR** or **HDR**. Auto writes HDR for supported sources and SDR for the rest. HDR files include an SDR image for ordinary viewers and an ISO gain map for compatible viewers. HEIC output uses sRGB primaries, so very saturated wide-gamut colors can change. Choose output dimensions, names and metadata and [preview the encoded result](features/output-proof.md). Existing files are renamed or skipped, not overwritten. See [export](features/export.md) for details.
 
 For an **experimental** workflow with compatible Sony RAW captures, select the originals and choose **Actions → Merge selected photos to HDR…** or **Stack selected photos for noise reduction…**. Review the alignment and crop before merging. The result is a separate editable photo; the sources remain in place. Read the [merge guide](merge-processing.md) for camera and sequence limits.
 
@@ -76,9 +80,9 @@ Dismiss with **Done** or Escape and reopen them from About. A first launch
 without a previous version record (including older apps that never kept one)
 establishes a baseline; it does not report an upgrade.
 
-The currently published downloads predate this feature. **No production verification
-key or live feed is provisioned yet.** Unconfigured builds cannot check and say so
-in About. In a [configured release](desktop-integration.md#optional-update-discovery):
+Versions through 0.3.11 predate this feature. **0.3.13 includes offline notes,
+but no production verification key or live feed.** Unconfigured builds cannot
+check and say so in About. In a [configured release](desktop-integration.md#optional-update-discovery):
 
 - Leave **Check for updates automatically** on for quiet checks after startup,
   normally daily, or turn it off on this device. **Check for updates** still works

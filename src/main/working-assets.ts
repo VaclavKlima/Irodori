@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { lstat, open } from 'node:fs/promises'
 import type { ProcessingOptions } from '../shared/lens'
 import {
+  HDR_HEIC_SOURCE_VERSION,
   HDR_JPEG_SOURCE_VERSION,
   HDR_RAW_SOURCE_VERSION,
   HDR_SOURCE_VERSION,
@@ -10,7 +11,7 @@ import {
 import { frameByteLength } from '../shared/preview-frame'
 import { retouchPixelIdentity } from '../shared/retouch-render'
 import { CROP_POLICY, LENS_RENDER_VERSION } from './processing/lens-correction'
-import { rawDecoderDefinitions } from './processing/formats'
+import { HEIC_RENDER_VERSION, rawDecoderDefinitions } from './processing/formats'
 import { cameraProfiles } from './processing/cameras'
 import {
   CROP_GEOMETRY_VERSION,
@@ -66,6 +67,16 @@ export function currentWorkingIdentity(
   return settings ? croppedWorkingIdentity(base, cropGeometry(source, settings)) : base
 }
 
+/** Keep HEIC decoder changes local to its working assets and display frames. */
+export function rasterSourceVersion(metadata: ProcessingOptions['metadata'], workingOnly: boolean) {
+  if (metadata.heic)
+    return workingOnly && metadata.heic.gainMap?.state === 'supported'
+      ? HDR_HEIC_SOURCE_VERSION
+      : HEIC_RENDER_VERSION
+  if (metadata.hdrJpeg) return workingOnly ? HDR_JPEG_SOURCE_VERSION : 'jpeg-sdr-primary-v1'
+  return null
+}
+
 /** Source/corrections own this uncropped identity; point edits and geometry are frozen separately. */
 export function workingSourceIdentity(
   id: string,
@@ -77,11 +88,7 @@ export function workingSourceIdentity(
       JSON.stringify([
         options.sourceSha256 ?? id,
         'canonical-mask-geometry-v1',
-        options.metadata.hdrJpeg
-          ? workingOnly
-            ? HDR_JPEG_SOURCE_VERSION
-            : 'jpeg-sdr-primary-v1'
-          : null,
+        rasterSourceVersion(options.metadata, workingOnly),
         options.processing ?? 'display-referred-v1',
         options.processing === 'hdr-v1'
           ? options.metadata.mergeMaster

@@ -3,6 +3,7 @@ import { useObjectSelection } from './hooks/useObjectSelection'
 import { configureCollections } from './collections/controller'
 import type { AgentNavigation } from '../../shared/agent'
 import { APP_NAME } from '../../shared/app-identity'
+import { authoredGainMap } from '../../shared/lens'
 import { useWorkspaceCheckpoint } from './hooks/useWorkspaceCheckpoint'
 import {
   DEFAULT_INSPECTOR_SECTIONS,
@@ -1704,6 +1705,7 @@ export function App() {
                 photoId={photo?.id}
                 previewTargetGeneration={previewTools.previewTargetGeneration}
                 hdr={edits.state?.settings.processing === 'hdr-v1'}
+                heic={edits.state?.heic}
                 hdrJpeg={edits.state?.hdrJpeg}
                 onPreferenceChange={(preference) =>
                   void window.irodori
@@ -1801,7 +1803,7 @@ export function App() {
               toneCurves={toneCurves}
               whiteBalancePicker={whiteBalancePicker}
               previewPolicy={editorPreviewPolicy}
-              hdrJpeg={edits.state?.hdrJpeg?.state === 'supported'}
+              authoredHdr={authoredGainMap(edits.state ?? undefined)?.state === 'supported'}
               suspended={
                 sourceMissing ||
                 !!mergeTargets ||

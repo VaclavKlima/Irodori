@@ -1,7 +1,7 @@
 # Sources for the desktop runtime
 
-On the [v0.3.11 release page](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.11),
-the Linux app, `Irodori-0.3.11-linux-x64-sources.tar.zst`, `ffmpeg-2b68d2ba.tar.gz`
+On the [v0.3.13 release page](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.13),
+the app, `Irodori-0.3.13-linux-x64-sources.tar.zst`, `ffmpeg-2b68d2ba.tar.gz`
 and `SHA256SUMS` are separate downloads. No source download is required to run the app.
 The two source archives serve both the Mac and Linux builds. For Mac-specific
 paths, targets and replacement instructions see `Contents/Resources/READ-ME-FIRST.md`
@@ -27,6 +27,9 @@ keeps its libraries unpacked. In `resources/app`:
 - `sources/libraw` contains both pristine RAW source archives, the native host,
   CDDL-covered GPU files, exact modification recipes, release pins and wrapper
   archive. See `sources/libraw/vendor/libraw/README.md`.
+- `out/main/heic` contains the system adapter, checksum and Heifer MIT notice.
+  The [adapter](https://github.com/VaclavKlima/Irodori/blob/v0.3.13/assets/app/heic/README.md)
+  uses the system libheif and its plugins. No HEVC codec ships with it.
 - `licenses/desktop-runtime` contains ONNX Runtime, ExifTool/Perl, LGPL and GPL
   notices. `licenses/linux-components/index.json` associates extracted
   upstream notices and Rust package metadata with their exact source archives.

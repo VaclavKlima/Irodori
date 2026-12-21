@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { Info } from 'lucide-react'
 import type { DisplayTarget } from '../../../shared/hdr'
+import { authoredGainMap } from '../../../shared/lens'
 import type { PreviewPreference } from '../../../shared/hdr-display'
 import styles from './PreviewDisplayControls.module.css'
 
@@ -10,6 +11,7 @@ export function PreviewDisplayControls({
   photoId,
   previewTargetGeneration,
   hdr,
+  heic,
   hdrJpeg,
 }: {
   onPreferenceChange: (preference: PreviewPreference) => void
@@ -17,6 +19,7 @@ export function PreviewDisplayControls({
   photoId?: string
   previewTargetGeneration?: number
   hdr: boolean
+  heic?: import('../../../shared/lens').ProcessingMetadata['heic']
   hdrJpeg?: import('../../../shared/lens').ProcessingMetadata['hdrJpeg']
 }) {
   const details = useRef<HTMLDetailsElement>(null)
@@ -42,9 +45,10 @@ export function PreviewDisplayControls({
     !!photoId &&
     previewTargetGeneration === target.generation
   const mode = presented?.mode ?? (preview ? target.mode : undefined)
+  const gainMap = authoredGainMap({ heic, hdrJpeg })
   const fallback =
     mode === 'sdr' &&
-    (presented?.backend === 'canvas2d-hdr-sdr' || ((hdr || hdrJpeg) && target.requested === 'hdr'))
+    (presented?.backend === 'canvas2d-hdr-sdr' || ((hdr || gainMap) && target.requested === 'hdr'))
   const colorSpace = presented?.backend === 'webgpu-hdr' ? target.colorSpace : 'sRGB'
   const precision = presented?.backend === 'webgpu-hdr' ? 'Float32' : '8-bit'
   const label = fallback
@@ -57,8 +61,8 @@ export function PreviewDisplayControls({
           ? 'Loading'
           : 'SDR'
   const reason =
-    hdrJpeg?.state === 'sdr-only'
-      ? hdrJpeg.reason
+    gainMap?.state === 'sdr-only'
+      ? gainMap.reason
       : !hdr
         ? 'Display-referred image.'
         : presentation?.reason || target.reason
@@ -104,6 +108,14 @@ export function PreviewDisplayControls({
               {mode?.toUpperCase() ?? 'No frame yet'}
             </p>
             <p>{reason}</p>
+            {heic && (
+              <p>
+                HEIC · {heic.bitDepth}-bit primary ·{' '}
+                {heic.gainMap?.state === 'supported'
+                  ? `${heic.gainMap.encoding === 'apple-heic' ? 'Apple' : 'ISO'} HDR gain map · ${heic.gainMap.headroom.toFixed(2)}× headroom`
+                  : 'SDR'}
+              </p>
+            )}
             {hdrJpeg?.state === 'supported' && (
               <p>ISO HDR JPEG · Authored HDR and SDR renditions.</p>
             )}

@@ -1,4 +1,5 @@
 import { isUpscaled } from '../../shared/upscaling'
+import { authoredGainMap } from '../../shared/lens'
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { link, lstat, mkdir, open, rm } from 'node:fs/promises'
@@ -7,6 +8,7 @@ import type { BackgroundTask, TaskErrorPage } from '../../shared/contracts'
 import {
   defaultExportOptions,
   exportFilename,
+  exportFormatLabel,
   exportPresets,
   validateCurrentExportOptions,
   validateExportPhotoIds,
@@ -28,8 +30,9 @@ import {
 import type { ExportFile, ExportManifest, ExportSource, ExportRenderResult } from './types'
 import { ExportProcess } from './process'
 import { verifyExportEncoder } from './encoder'
+import { verifyHeicCodec } from '../processing/heic-codec'
 import { COLLECTION_CHUNK_SIZE } from '../../shared/collections'
-import { exportPipeline } from './pipeline'
+import { exportPipeline, pipelineForFormat } from './pipeline'
 import type { OutputProofPipeline } from '../../shared/export-proof'
 import type { WorkingAssetLease, WorkingAssetRendition } from '../working-assets'
 import type { ExportWorkerProgress, ExportWorkerProgressSnapshot } from '../../shared/export'
@@ -217,14 +220,16 @@ export class ExportJobs {
           ? request.options
           : this.store.preferences().lastCustom,
     )
+    const format = exportFormatLabel(options.format)
     if (options.output === 'hdr' && prepared.sources.some((s) => !s.hdr)) {
       const count = prepared.sources.filter((s) => !s.hdr).length
       throw new Error(
-        `${count} ${count === 1 ? 'photo does' : 'photos do'} not support HDR JPEG. Choose Auto or SDR JPEG.`,
+        `${count} ${count === 1 ? 'photo does' : 'photos do'} not support HDR ${format}. Choose Auto or SDR ${format}.`,
       )
     }
     const grant = this.store.grant(request.destinationId)
-    if (options.output !== 'sdr' && prepared.sources.some((source) => source.hdr))
+    if (options.format === 'heic') await verifyHeicCodec()
+    else if (options.output !== 'sdr' && prepared.sources.some((source) => source.hdr))
       await verifyExportEncoder()
     await validateDirectory(grant)
     for (const source of prepared.sources) {
@@ -241,13 +246,14 @@ export class ExportJobs {
         )
           throw new Error('Export targets or edits changed. Open the export chooser again.')
         const id = randomUUID()
+        const pipeline = pipelineForFormat(prepared.pipeline, options.format)
         const manifest: ExportManifest = {
           version: 1,
           id,
           acceptedAt: new Date().toISOString(),
           rendering: prepared.pipeline.rendering,
-          codec: prepared.pipeline.codec,
-          pipeline: structuredClone(prepared.pipeline),
+          codec: pipeline.codec,
+          pipeline: structuredClone(pipeline),
           destinationId: grant.id,
           options,
           sources: structuredClone(prepared.sources),
@@ -255,7 +261,7 @@ export class ExportJobs {
         const task: BackgroundTask = {
           id,
           kind: 'export',
-          title: 'Exporting JPEGs',
+          title: `Exporting ${format}s`,
           status: 'running',
           errorCount: 0,
           progress: { completed: 0, total: manifest.sources.length, unit: 'items' },
@@ -355,7 +361,7 @@ export class ExportJobs {
                   !source.processing.metadata.mergeMaster
                 ) {
                   workingAsset ??= await this.acquireWorkingAsset?.(source, signal)
-                  if (source.hdr && source.processing.metadata.hdrJpeg)
+                  if (source.hdr && authoredGainMap(source.processing.metadata))
                     primaryWorkingAsset ??= await this.acquireWorkingAsset?.(
                       source,
                       signal,
@@ -371,7 +377,9 @@ export class ExportJobs {
                     manifest.options.size.mode !== 'original' ||
                     isUpscaled(source.processing.upscaling),
                   outputSharpeningActive = outputSharpeningMode(manifest.options) !== 'off',
+                  heic = manifest.options.format === 'heic',
                   admission =
+                    heic ||
                     cropActive ||
                     detailActive ||
                     source.processing.depthBlur ||
@@ -381,19 +389,21 @@ export class ExportJobs {
                     outputSharpeningActive
                       ? await this.requireImageAdmission(
                           signal,
-                          textureActive
-                            ? 'Texture'
-                            : detailActive
-                              ? 'Detail'
-                              : cropActive
-                                ? 'Crop'
-                                : retouchActive
-                                  ? 'Retouch'
-                                  : outputSharpeningActive
-                                    ? 'Output sharpening'
-                                    : source.processing.depthBlur
-                                      ? 'Depth Blur'
-                                      : 'Resize',
+                          heic
+                            ? 'HEIC'
+                            : textureActive
+                              ? 'Texture'
+                              : detailActive
+                                ? 'Detail'
+                                : cropActive
+                                  ? 'Crop'
+                                  : retouchActive
+                                    ? 'Retouch'
+                                    : outputSharpeningActive
+                                      ? 'Output sharpening'
+                                      : source.processing.depthBlur
+                                        ? 'Depth Blur'
+                                        : 'Resize',
                         )
                       : undefined
                 signal.throwIfAborted()
@@ -410,6 +420,7 @@ export class ExportJobs {
                   attemptId: workerProgressIdentity.attemptId,
                 }
                 const renderJob: Parameters<ExportProcess['render']>[0] = {
+                  codecAdmission: heic ? admission : undefined,
                   retouchPolicy: retouchExportPolicy(source, manifest.pipeline),
                   texturePolicy: manifest.pipeline.texture
                     ? { ...manifest.pipeline.texture }
@@ -573,7 +584,14 @@ export class ExportJobs {
   private async requireImageAdmission(
     signal: AbortSignal,
     stage:
-      'Crop' | 'Detail' | 'Depth Blur' | 'Resize' | 'Output sharpening' | 'Texture' | 'Retouch',
+      | 'Crop'
+      | 'Detail'
+      | 'Depth Blur'
+      | 'Resize'
+      | 'Output sharpening'
+      | 'Texture'
+      | 'Retouch'
+      | 'HEIC',
   ) {
     if (!this.cropAdmission) throw new Error(`${stage} export resource admission is unavailable.`)
     return structuredClone(await this.cropAdmission(signal))
@@ -606,9 +624,10 @@ export class ExportJobs {
     job.abort.signal.throwIfAborted()
     await this.scheduler.mutate(async () => {
       await validateDirectory(grant)
-      const name = exportFilename(file.filename, job.manifest.options.names, file.index)
+      const { names, format } = job.manifest.options
+      const name = exportFilename(file.filename, names, file.index, format)
       for (let collision = 0; collision < 100000; collision++) {
-        file.outputName = collision ? name.replace(/\.jpg$/, ` (${collision + 1}).jpg`) : name
+        file.outputName = collision ? name.replace(/\.[^.]+$/, ` (${collision + 1})$&`) : name
         file.status = 'publishing'
         await this.store.file(job.manifest.id, file)
         await this.boundary('publishing')
@@ -643,7 +662,10 @@ export class ExportJobs {
           }
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST')
-            throw new Error(`Cannot publish JPEG safely: ${message(error)}`, { cause: error })
+            throw new Error(
+              `Cannot publish ${exportFormatLabel(format)} safely: ${message(error)}`,
+              { cause: error },
+            )
           if (job.manifest.options.existing === 'skip') {
             file.status = 'skipped'
             file.message = 'A file with this name already exists.'
@@ -657,7 +679,7 @@ export class ExportJobs {
           !sameFile(await lstat(publishedPath), file.outputIdentity ?? file.identity!) ||
           (await hashFile(publishedPath)) !== file.sha256
         )
-          throw new Error('The published JPEG could not be verified.')
+          throw new Error(`The published ${exportFormatLabel(format)} could not be verified.`)
         await syncDirectory(grant.path)
         file.status = 'exported'
         await this.store.file(job.manifest.id, file)

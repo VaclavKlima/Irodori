@@ -972,6 +972,7 @@ const definitions: Suite[] = [
   { file: 'hdr-pixel', group: 'service', scopes: ['preview', 'mcp'] },
   { file: 'hdr-math-gpu', group: 'raw-gpu', scopes: ['preview', 'adjustments'] },
   { file: 'hdr-raw', group: 'raw-gpu', scopes: ['preview', 'adjustments'] },
+  { file: 'heic', group: 'raw-gpu', scopes: ['preview', 'library', 'adjustments'] },
   { file: 'hdr-jpeg', group: 'raw-gpu', scopes: ['preview', 'library', 'adjustments'] },
   { file: 'hdr-jpeg-ui', group: 'electron', scopes: ['preview', 'library', 'ui'] },
   { file: 'hdr-editor-ui', group: 'raw-gpu', scopes: ['ui', 'preview', 'adjustments', 'mcp'] },

@@ -351,6 +351,7 @@ export function ImportCandidates({
             changes,
             review.onlyMissing,
           )
+          const heic = !candidate.message && candidate.heic
           return (
             <label
               key={candidate.id}
@@ -369,7 +370,9 @@ export function ImportCandidates({
                   type="checkbox"
                   aria-label={`Import ${candidate.filename}`}
                   aria-describedby={
-                    candidate.alreadyImported ? `import-candidate-${candidate.id}` : undefined
+                    candidate.alreadyImported || heic
+                      ? `import-candidate-${candidate.id}`
+                      : undefined
                   }
                   checked={candidate.selected}
                   disabled={
@@ -393,6 +396,12 @@ export function ImportCandidates({
                         : candidate.thumbnailState === 'error'
                           ? 'Thumbnail unavailable'
                           : `${Math.ceil(candidate.bytes / 1024)} KB`))}
+                {heic &&
+                  (heic.gainMap?.state === 'supported'
+                    ? ' · HDR gain map'
+                    : heic.gainMap
+                      ? ' · SDR only'
+                      : ' · SDR')}
               </span>
             </label>
           )

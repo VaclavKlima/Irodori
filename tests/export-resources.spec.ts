@@ -5,6 +5,7 @@ import {
   exportResizeBytes,
   exportResizeGpuAllocation,
   exportInputMemoryPlan,
+  exportHeicEncodePlan,
   exportSdrEncodePlan,
   exportHdrEncodePlan,
   requireExportAllocation,
@@ -197,6 +198,13 @@ test('encoder admission retains codec limits and accounts for native versus simu
 test('input, domain, overflow and policy checks precede managed export allocations', () => {
   const a = admission(),
     input = exportInputMemoryPlan(5500, 3672, a)
+  const heic = exportHeicEncodePlan(5500, 3672, true, a)
+  expect(heic.accepted).toBe(true)
+  Object.assign(a.policy.ram, { effectiveBytes: heic.total.ramBytes - 1 })
+  expect(exportHeicEncodePlan(5500, 3672, true, a).accepted).toBe(false)
+  Object.assign(a.policy.ram, { effectiveBytes: input.total.ramBytes })
+  expect(exportInputMemoryPlan(5500, 3672, a).accepted).toBe(true)
+  expect(exportInputMemoryPlan(5500, 3672, a, 1024).accepted).toBe(false)
   Object.assign(a.policy.ram, { effectiveBytes: input.total.ramBytes - 1 })
   expect(() => requireExportAllocation(exportInputMemoryPlan(5500, 3672, a))).toThrow('budgets')
   for (const value of [-1, Infinity, NaN, Number.MAX_SAFE_INTEGER])

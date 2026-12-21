@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AdjustmentParameters } from '../../../shared/adjustments'
+import { authoredGainMap } from '../../../shared/lens'
 import {
   maskCapabilities,
   findMaskComponent,
@@ -348,7 +349,7 @@ export function useMasks(
     // and the durable commit. Only a matching confirmed response can reveal it.
     if (
       state &&
-      !state.hdrJpeg &&
+      !authoredGainMap(state) &&
       state.settings.processing === 'hdr-v1' &&
       operations.length === 1 &&
       change.kind === 'update' &&

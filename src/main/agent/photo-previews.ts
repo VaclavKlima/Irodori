@@ -20,6 +20,7 @@ import {
   type AgentPhotoPreview,
 } from '../../shared/agent'
 import { defaultExportOptions, EXPORT_RENDERING_VERSION } from '../../shared/export'
+import { authoredGainMap } from '../../shared/lens'
 import { cropGeometry, identityCrop } from '../../shared/crop'
 import type { CropAdmission } from '../../shared/crop-resources'
 import { retouchRenderVersion } from '../../shared/retouch-render'
@@ -214,7 +215,7 @@ export class AgentPhotoPreviews {
         freezeLease(lease),
       )
       const resolved = resolveInspection(options, prepared.context)
-      if (source.hdr && source.processing.metadata.hdrJpeg)
+      if (source.hdr && authoredGainMap(source.processing.metadata))
         primary = await this.acquire(source, active, 'primary')
       const members: InspectionImage[] = []
       for (const label of resolved.labels) {
@@ -445,7 +446,7 @@ export class AgentPhotoPreviews {
             throw new Error('The preview original changed or is damaged.')
           if (!source.processing.metadata.mergeMaster) {
             working = await this.acquire(source, signal)
-            if (source.hdr && source.processing.metadata.hdrJpeg)
+            if (source.hdr && authoredGainMap(source.processing.metadata))
               primary = await this.acquire(source, signal, 'primary')
           }
           const admission = await this.admission(signal)

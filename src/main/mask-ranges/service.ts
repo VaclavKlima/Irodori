@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readFile, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { neutralAdjustments } from '../../shared/adjustments'
-import { noLensSettings } from '../../shared/lens'
+import { authoredGainMap, noLensSettings } from '../../shared/lens'
 import type { CropAdmission } from '../../shared/crop-resources'
 import type { EditState } from '../../shared/edits'
 import { maskCanonicalPoint, type PhotoMaskContext } from '../../shared/mask-geometry'
@@ -291,7 +291,7 @@ export class MaskRangeService {
       source.photo.id,
       source.identity,
       source.processing.metadata,
-      source.processing.metadata.hdrJpeg?.state === 'supported'
+      authoredGainMap(source.processing.metadata)?.state === 'supported'
         ? 'hdr-v1'
         : source.processing.processing,
     ])
@@ -394,7 +394,7 @@ export class MaskRangeService {
       const raw =
         Boolean(master) ||
         source.processing.processing === 'hdr-v1' ||
-        Boolean(source.processing.metadata.hdrJpeg?.state === 'supported')
+        Boolean(authoredGainMap(source.processing.metadata)?.state === 'supported')
       const options = {
         ...source.processing,
         processing: raw ? ('hdr-v1' as const) : source.processing.processing,

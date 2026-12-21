@@ -6,6 +6,22 @@ import { expect, test } from './electron.fixture'
 import { choose, expectImportComplete } from './import.helpers'
 import { isolateTrash } from './photo-actions.helpers'
 
+test('HEIC review labels the primary before import and explains it in Display details', async ({
+  irodori,
+}) => {
+  const { app, page } = irodori
+  await page.getByRole('button', { name: 'Import photos', exact: true }).click()
+  await expect(page.getByRole('dialog')).toContainText('HEIC/HEIF')
+  await choose(app, page, ['assets/tests/images/raster/heic/primary-p3.heic'])
+  const candidate = page.getByRole('checkbox', { name: 'Import primary-p3.heic' })
+  await expect(candidate).toHaveAccessibleDescription(/KB · SDR/)
+  await page.getByRole('button', { name: 'Import 1 photos', exact: true }).click()
+  await expectImportComplete(page)
+  await expect(page.getByTestId('main-preview')).toHaveAttribute('data-editing', 'ready')
+  await page.getByLabel('Display details', { exact: true }).click()
+  await expect(page.getByLabel('Display diagnostics')).toContainText('HEIC · 8-bit primary · SDR')
+})
+
 test('reviews a folder, excludes photos, copies originals, persists, and marks duplicates', async ({
   irodori,
 }, testInfo) => {

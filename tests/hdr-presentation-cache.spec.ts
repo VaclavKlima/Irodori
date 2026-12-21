@@ -123,6 +123,24 @@ test('early Fit uses exact confirmed recipe and display, but not history sequenc
   expect(editedRecipe(photo, reenabled)).toEqual(recipe)
   expect(editedRecipe({ ...photo, sourceSha256: 'd'.repeat(64) }, state)).not.toEqual(recipe)
   expect(editedRecipe({ ...photo, sourceStatus: 'changed' }, state)).toBeUndefined()
+  // Authored HDR can switch to a different SDR primary; neither rendition
+  // may be restored from a scene-linear RAW preview.
+  expect(
+    editedRecipe(photo, { ...state, hdrJpeg: { version: 1, state: 'supported', headroom: 4 } }),
+  ).toBeUndefined()
+  for (const encoding of ['apple-heic', 'iso-21496-1-heic'] as const) {
+    expect(
+      editedRecipe(photo, {
+        ...state,
+        heic: {
+          width: photo.width,
+          height: photo.height,
+          bitDepth: 10,
+          gainMap: { state: 'supported', encoding, headroom: 4 },
+        },
+      }),
+    ).toBeUndefined()
+  }
   expect(
     editedRecipe(photo, { ...state, settings: { ...state.settings, exposureEv: 0.1 } }),
   ).not.toEqual(recipe)

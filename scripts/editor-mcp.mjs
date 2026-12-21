@@ -233,6 +233,7 @@ const colorGrading = schema(
 const exportOptionsSchema = schema(
   {
     version: { const: 1 },
+    format: { enum: ['jpeg', 'heic'], default: 'jpeg' },
     output: { enum: ['auto', 'sdr', 'hdr'] },
     quality: { type: 'integer', minimum: 1, maximum: 100 },
     size: {
@@ -362,7 +363,7 @@ let tools = [
   {
     name: 'irodori_get_output_proof',
     description:
-      'Encode/decode a frozen export using shared Output preview including output sharpening. Prepare export first; use a unique UUID proofToken. Optional inspection shares photo region/grid, resolution, JPEG/PNG, matched neutral Before/After and HDR contracts. Regions map into the decoded export grid; 100 percent is export-native and may differ from photo-native. Both complete pair members are separately encoded/decoded with identical export settings before region extraction. Export JPEG quality in options and transfer JPEG quality in inspection are independent. No destination/history/preference writes. Omit inspection for legacy compact SDR overview. HDR vision remains capability gated.',
+      'Encode/decode a frozen JPEG or HEIC export using shared Output preview including output sharpening. Prepare export first; use a unique UUID proofToken. Optional inspection shares photo region/grid, resolution, JPEG/PNG, matched neutral Before/After and HDR contracts. Regions map into the decoded export grid; 100 percent is export-native and may differ from photo-native. Both complete pair members are separately encoded/decoded with identical export settings before region extraction. Export quality in options and transfer JPEG quality in inspection are independent. No destination/history/preference writes. Omit inspection for legacy compact SDR overview. HDR vision remains capability gated.',
     inputSchema: schema(
       {
         preparationId: { type: 'string' },
@@ -440,7 +441,7 @@ let tools = [
   {
     name: 'irodori_get_export_capabilities',
     description:
-      'Read JPEG export capabilities, supported output-sharpening strengths and default, and pinned operator, codec and rendering versions. HDR export is independent of the current monitor.',
+      'Read JPEG and system HEIC export availability, supported output-sharpening strengths and default, and operator, adapter and rendering versions. HDR export is independent of the current monitor.',
     inputSchema: schema({}),
   },
   {
@@ -463,7 +464,7 @@ let tools = [
   {
     name: 'irodori_start_export',
     description:
-      'Revalidate a preparation and authorized destination, atomically accept immutable JPEG output settings and source leases, and enqueue a background task. Custom outputSharpening selects off, low, standard or high at the final output size without changing photo edits; omitted means off. Quick presets use Auto output and sharpening off. Explicit HDR rejects unsupported sources. Custom options require version, output, quality, size, names, metadata and existing fields; the same application validator serves UI and MCP. No arbitrary write paths or replacement are allowed.',
+      'Revalidate a preparation and authorized destination, atomically accept immutable output settings and source leases, and enqueue a background task. Custom format selects jpeg (default) or heic. Custom outputSharpening selects off, low, standard or high at the final output size without changing photo edits; omitted means off. Quick presets use JPEG, Auto output and sharpening off. Explicit HDR rejects unsupported sources. Custom options require version, output, quality, size, names, metadata and existing fields; the same application validator serves UI and MCP. No arbitrary write paths or replacement are allowed.',
     inputSchema: schema({
       exportRequest: schema(
         {

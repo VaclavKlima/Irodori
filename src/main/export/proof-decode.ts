@@ -14,11 +14,14 @@ import { neutralAdjustments } from '../../shared/adjustments'
 import { noLensSettings } from '../../shared/lens'
 import { processingMetadata } from '../processing/metadata'
 import { renderHdrJpeg } from '../processing/hdr-jpeg'
+import { renderHdrHeic } from '../processing/authored-hdr'
+import { rasterInput } from '../processing/raster'
 import { encodeInspectionTransfer, type InspectionTransfer } from './inspection-transfer'
 
 export interface OutputProofDecodeJob {
   width: number
   height: number
+  heic?: boolean
   hdr: boolean
   admission: ExportAdmission
   inspection?: InspectionTransfer
@@ -42,20 +45,22 @@ export async function decodeOutputProof(
   sharp.cache(false)
   sharp.concurrency(1)
   const info = await lstat(path)
-  if (!info.isFile() || info.isSymbolicLink()) throw new Error('Invalid output preview JPEG.')
+  if (!info.isFile() || info.isSymbolicLink()) throw new Error('Invalid output preview file.')
   requireExportAllocation(
-    exportProofDecodePlan(job.width, job.height, job.hdr, info.size, job.admission),
+    exportProofDecodePlan(job.width, job.height, job.hdr, info.size, job.admission, job.heic),
   )
   const tags = await sharp(path).metadata()
   if (
-    tags.format !== 'jpeg' ||
+    (job.heic ? tags.format !== 'heif' || tags.compression !== 'hevc' : tags.format !== 'jpeg') ||
     tags.width !== job.width ||
     tags.height !== job.height ||
     (tags.orientation ?? 1) !== 1
   )
-    throw new Error('Output preview JPEG dimensions or orientation changed.')
-  // libjpeg reads the independent primary, never a reconstruction or another scene rendition.
-  const primary = await sharp(path)
+    throw new Error('Output preview dimensions or orientation changed.')
+  // Read the independent primary, never a reconstruction or another scene rendition.
+  const primary = await (
+    await rasterInput(path, 'full')
+  ).input
     .toColourspace('srgb')
     .ensureAlpha()
     .raw()
@@ -66,7 +71,8 @@ export async function decodeOutputProof(
   await writeFile(join(output, 'primary.rgba'), primary.data, { flag: 'wx' })
   let linear: LinearAsset | undefined
   if (job.hdr) {
-    const frame = await renderHdrJpeg(path, output, {
+    const render = job.heic ? renderHdrHeic : renderHdrJpeg
+    const frame = await render(path, output, {
       metadata: { ...processingMetadata({}, []), orientation: 1 },
       settings: noLensSettings,
       revision: 0,
@@ -97,7 +103,7 @@ export async function decodeOutputProof(
   }
   let geometry = { width: 0, height: 0 }
   let overview: Buffer = Buffer.alloc(0)
-  // Only the overview shrinks to meet its payload limit. The actual JPEG and
+  // Only the overview shrinks to meet its payload limit. The actual export and
   // full-resolution decoded planes retain the requested dimensions and quality.
   for (const edge of [1024, 768, 512, 256]) {
     const scale = Math.min(1, edge / Math.max(job.width, job.height))

@@ -6,7 +6,9 @@ import { test, expect } from './electron.fixture'
 import { activateButton } from './button.helpers'
 import { captureWindow } from './window-capture.helpers'
 import { foregroundTest } from './foreground'
-import { choose, importPhotos } from './import.helpers'
+import { choose, expectImportComplete, importPhotos } from './import.helpers'
+import { HEIC_CODEC_VERSION } from '../src/shared/photo-formats'
+import { defaultExportOptions } from '../src/shared/export'
 import { holdBrowseSelections, seedLargeBrowser } from './all-photos.helpers'
 import { DEFAULT_BROWSE_QUERY } from '../src/shared/browse'
 import type { Page } from '@playwright/test'
@@ -18,6 +20,111 @@ const nativeExportCapture =
         'Wayland minimum-size export capture requires a window presented by the compositor.',
       )
     : {}
+
+test('HEIC gain-map import, Custom output proof, export and Last custom use the selected codec', async ({
+  irodori,
+}, info) => {
+  const { app, page } = irodori
+  const target = info.outputPath('heic-output')
+  await mkdir(target)
+  await page.getByLabel('Import photos', { exact: true }).click()
+  await choose(app, page, ['assets/tests/images/raster/heic/iso-p3.heic'])
+  await expect(
+    page.getByRole('checkbox', { name: 'Import iso-p3.heic' }),
+  ).toHaveAccessibleDescription(/HDR gain map/)
+  await page.getByRole('button', { name: 'Import 1 photos', exact: true }).click()
+  await expectImportComplete(page)
+  await expect(page.getByTestId('main-preview')).toBeVisible()
+  await page.getByLabel('Display details', { exact: true }).click()
+  await expect(page.getByLabel('Display diagnostics')).toContainText('ISO HDR gain map · 4.00×')
+  expect((await page.evaluate(() => window.irodori.getExportCapabilities())).heic).toMatchObject({
+    available: true,
+    codec: HEIC_CODEC_VERSION,
+  })
+  await app.evaluate(({ dialog }, directory) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] })
+  }, target)
+  await page.getByRole('button', { name: 'Export photo', exact: true }).click()
+  await page.getByRole('button', { name: /Custom…/ }).click()
+  const dialog = page.getByRole('dialog')
+  const format = dialog.getByRole('combobox', { name: 'File format', exact: true })
+  await format.selectOption('heic')
+  await expect(dialog).toContainText('Custom HEIC export')
+  await expect(page.getByTestId('output-proof-filename')).toHaveText('iso-p3.heic')
+  await dialog.getByRole('button', { name: 'Preview output' }).click()
+  await expect(page.getByTestId('output-proof-metadata')).toContainText('HDR HEIC', {
+    timeout: 30000,
+  })
+  await expect(page.getByTestId('output-proof-viewport')).toHaveAttribute('data-ready', 'true')
+  await format.selectOption('jpeg')
+  await expect(dialog).toContainText('Preview out of date')
+  await format.selectOption('heic')
+  await dialog.getByRole('combobox', { name: 'Output', exact: true }).selectOption('sdr')
+  await dialog.getByRole('button', { name: 'Update preview' }).click()
+  await expect(page.getByTestId('output-proof-metadata')).toContainText('SDR HEIC')
+  await dialog.getByRole('button', { name: 'Export', exact: true }).click()
+  await expect.poll(() => readdir(target)).toEqual(['iso-p3.heic'])
+  const bytes = await readFile(join(target, 'iso-p3.heic'))
+  expect(bytes.subarray(4, 12).toString()).toBe('ftypheic')
+  expect(bytes.includes('tmap')).toBe(false)
+  const restarted = await irodori.restart()
+  await restarted.page.getByRole('button', { name: 'Export photo', exact: true }).click()
+  await expect(restarted.page.getByRole('dialog')).toContainText('HEIC quality 90')
+})
+
+test('missing HEVC support blocks saved HEIC output but leaves JPEG available', async ({
+  irodori,
+}) => {
+  const { app, page } = irodori
+  await importPhotos(app, page, ['tests/fixtures/photos/alpine-lake.jpg'])
+  const reason = 'HEIC export needs a system HEVC encoder.'
+  const fixture = await app.evaluateHandle(
+    ({ ipcMain }, options) => {
+      const handlers = (
+        ipcMain as unknown as {
+          _invokeHandlers: Map<string, (...args: unknown[]) => unknown>
+        }
+      )._invokeHandlers
+      const originals = new Map([
+        ['export:capabilities', handlers.get('export:capabilities')!],
+        ['export:preferences', handlers.get('export:preferences')!],
+      ])
+      for (const channel of originals.keys()) ipcMain.removeHandler(channel)
+      ipcMain.handle('export:capabilities', () => ({
+        heic: { available: false, reason: options.reason },
+      }))
+      ipcMain.handle('export:preferences', () => ({
+        lastCustom: options.lastCustom,
+        destination: null,
+      }))
+      return () => {
+        for (const [channel, original] of originals) {
+          ipcMain.removeHandler(channel)
+          ipcMain.handle(channel, original)
+        }
+      }
+    },
+    { reason, lastCustom: { ...defaultExportOptions, format: 'heic' } },
+  )
+  try {
+    await page.getByRole('button', { name: 'Export photo', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('button', { name: /Last custom/ })).toBeDisabled()
+    await expect(dialog.getByRole('button', { name: /Maximum quality/ })).toBeEnabled()
+    await dialog.getByRole('button', { name: /Custom…/ }).click()
+    const format = dialog.getByRole('combobox', { name: 'File format', exact: true })
+    await expect(format).toHaveValue('heic')
+    await expect(format.getByRole('option', { name: 'HEIC' })).toBeDisabled()
+    await expect(dialog.getByText(reason)).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Preview output' })).toBeDisabled()
+    const submit = dialog.getByRole('button', { name: 'Export', exact: true })
+    await expect(submit).toBeDisabled()
+    await format.selectOption('jpeg')
+    await expect(submit).toBeEnabled()
+  } finally {
+    await fixture.evaluate((restore) => restore())
+  }
+})
 
 async function draftExposure(page: Page, value: number) {
   const slider = page.getByRole('slider', { name: 'Exposure', exact: true })
@@ -288,7 +395,7 @@ test('an active export permits a new file import while preserving the current ph
   })
   try {
     await page.getByRole('button', { name: 'Export photo', exact: true }).click()
-    const chooser = page.getByRole('dialog', { name: 'Export JPEG', exact: true })
+    const chooser = page.getByRole('dialog', { name: 'Export photos', exact: true })
     await chooser.getByRole('button', { name: 'Change folder…' }).click()
     await chooser.getByRole('button', { name: /High quality/ }).click()
     await expect.poll(() => hold.evaluate((gate) => gate.calls)).toBeGreaterThan(0)
@@ -375,7 +482,7 @@ test('chooser reuses the destination, picker cancellation changes no preferences
     dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] })
   })
   await page.getByRole('button', { name: 'Export photo', exact: true }).click()
-  const chooser = page.getByRole('dialog', { name: 'Export JPEG', exact: true })
+  const chooser = page.getByRole('dialog', { name: 'Export photos', exact: true })
   await expect(chooser).toContainText('1 photo · 0 HDR · 1 SDR')
   await expect(chooser.getByRole('button', { name: /Last custom/ })).toBeDisabled()
   await chooser.getByRole('button', { name: /High quality/ }).click()

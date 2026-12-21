@@ -1,5 +1,5 @@
 import { mergeEditPatch, validatePatch, type EditPatch, type EditSettings } from './edits'
-import { correctionKinds, type ProcessingMetadata } from './lens'
+import { authoredGainMap, correctionKinds, type ProcessingMetadata } from './lens'
 import { presetPatch, type EditingPreset, type PresetSnapshot } from './presets'
 
 import { editTransferGroups, type EditTransferGroup } from './edit-transfer-controls'
@@ -81,7 +81,9 @@ export function validateTransferGroups(value: unknown): asserts value is EditTra
 /** Verified transferable groups and camera facts, without retaining calibration or source paths. */
 export function transferCompatibility(metadata: ProcessingMetadata) {
   const whiteBalanceIdentity =
-    !metadata.mergeMaster && !metadata.hdrJpeg ? metadata.whiteBalance?.identity : undefined
+    !metadata.mergeMaster && !authoredGainMap(metadata)
+      ? metadata.whiteBalance?.identity
+      : undefined
   const lensKinds = metadata.mergeMaster
     ? []
     : correctionKinds.filter((kind) => !!metadata.lensProfile[kind])
@@ -183,7 +185,7 @@ export function transferUnavailable(
   if (
     groups.includes('white-balance') &&
     (metadata.mergeMaster ||
-      metadata.hdrJpeg ||
+      authoredGainMap(metadata) ||
       !metadata.whiteBalance ||
       metadata.whiteBalance.identity !== compatibility.whiteBalanceIdentity)
   )

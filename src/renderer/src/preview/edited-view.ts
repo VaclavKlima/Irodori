@@ -12,6 +12,7 @@ import {
   HDR_RAW_SOURCE_VERSION,
   type DisplayTarget,
 } from '../../../shared/hdr'
+import { authoredGainMap } from '../../../shared/lens'
 import { MASK_RENDERING_VERSION } from '../../../shared/masks-gpu'
 import { MASKED_TEXTURE_POLICY } from '../../../shared/masked-texture'
 import { PREVIEW_ASSET_VERSION } from '../../../shared/preview-frame'
@@ -29,14 +30,17 @@ export interface EditedRecipe {
  * The request still has to confirm its own revision, even on an A → B → A hit. */
 export function editedRecipe(
   photo: Photo | null,
-  state: Pick<EditState, 'photoId' | 'settings' | 'hdrJpeg' | 'whiteBalanceProfile'> | null,
+  state: Pick<
+    EditState,
+    'photoId' | 'settings' | 'heic' | 'hdrJpeg' | 'whiteBalanceProfile'
+  > | null,
 ): EditedRecipe | undefined {
   if (
     !photo ||
     !state ||
     photo.id !== state.photoId ||
     state.settings.processing !== 'hdr-v1' ||
-    state.hdrJpeg ||
+    authoredGainMap(state) ||
     photo.sourceStatus === 'offline' ||
     photo.sourceStatus === 'changed'
   )

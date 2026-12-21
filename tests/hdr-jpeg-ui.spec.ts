@@ -73,7 +73,7 @@ test(
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
     }, destination)
     await page.getByRole('button', { name: 'Export photo', exact: true }).click()
-    const chooser = page.getByRole('dialog', { name: 'Export JPEG', exact: true })
+    const chooser = page.getByRole('dialog', { name: 'Export photos', exact: true })
     await expect(chooser).toContainText('1 photo · 1 HDR · 0 SDR')
     await chooser.getByRole('button', { name: /Maximum quality/ }).click()
     await expect(page.getByTestId('task-details')).toContainText(

@@ -32,7 +32,7 @@ process.once('message', async (job: ExportRenderJob) => {
           sequence,
           phase,
           completed: sequence,
-          total: exportWorkerPhases(job.hdr).length,
+          total: exportWorkerPhases(job.hdr, job.options.format).length,
           producedAtEpochMs: performance.timeOrigin + performance.now(),
         }
         process.send?.({ progress })

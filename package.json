@@ -1,7 +1,7 @@
 {
   "name": "irodori",
   "productName": "Irodori",
-  "version": "0.3.11",
+  "version": "0.3.13",
   "private": true,
   "license": "Apache-2.0",
   "description": "Personal photo editing",
@@ -45,6 +45,7 @@
     "benchmark:merge": "node scripts/verify.mjs --merge-benchmark",
     "benchmark:export": "node scripts/verify.mjs --export-benchmark",
     "build:export-native": "bash scripts/ultrahdr/build-native.sh",
+    "build:heic": "node scripts/build-heic.mjs",
     "build:cpu-native": "node scripts/native-cpu-render/build-linux.mjs",
     "build:raw-native": "node scripts/native-raw/build-linux.mjs",
     "build:merge-kernels": "node scripts/merge-kernels/build.mjs",

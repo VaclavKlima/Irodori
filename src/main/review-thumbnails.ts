@@ -13,6 +13,7 @@ export interface ReviewThumbnailInput {
 export interface ReviewThumbnailState {
   state: 'idle' | 'loading' | 'ready' | 'error'
   source?: Photo['previewSource']
+  heic?: import('../shared/lens').HeicMetadata
   error?: string
 }
 
@@ -104,7 +105,7 @@ export class ReviewThumbnails {
         this.fallbackQueue.push(input)
       } else {
         this.completed.add(input.id)
-        this.onState(input.id, { state: 'ready', source: result.source })
+        this.onState(input.id, result)
       }
     } catch (error) {
       if (!this.current(active)) return

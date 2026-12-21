@@ -145,7 +145,7 @@ function TaskDetails({
           {task.waitingReason === 'foreground'
             ? 'Waiting for photo editing or preview'
             : task.waitingReason === 'export'
-              ? 'Waiting for JPEG export'
+              ? 'Waiting for export'
               : task.waitingReason === 'library-operation'
                 ? 'Waiting for merge or removal'
                 : task.waitingReason === 'pipeline-capacity'

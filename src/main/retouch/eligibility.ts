@@ -1,4 +1,4 @@
-import type { ProcessingOptions } from '../../shared/lens'
+import { authoredGainMap, type ProcessingOptions } from '../../shared/lens'
 import type { RetouchSourceKind } from '../../shared/retouch'
 
 export const retouchSourceRequirement =
@@ -10,13 +10,13 @@ export function retouchSourceKind(
 ): RetouchSourceKind | undefined {
   if (metadata.mergeMaster) return
   if (processing === 'hdr-v1') {
-    return metadata.hdrEligible && !metadata.hdrJpeg && /\.arw$/i.test(path)
+    return metadata.hdrEligible && !authoredGainMap(metadata) && /\.arw$/i.test(path)
       ? 'sony-raw-hdr'
       : undefined
   }
   if (
     !metadata.hdrEligible &&
-    metadata.hdrJpeg?.state !== 'supported' &&
+    authoredGainMap(metadata)?.state !== 'supported' &&
     /\.(jpe?g|png)$/i.test(path)
   )
     return 'sdr-raster'

@@ -1,5 +1,5 @@
 import type { FullPreview, LinearAsset } from './contracts'
-import { validateCurrentExportOptions, type ExportOptions } from './export'
+import { exportFormatLabel, validateCurrentExportOptions, type ExportOptions } from './export'
 import { SDR_TARGET, type DisplayTarget } from './hdr'
 import { hdrDisplaySupport, type PreviewPreference } from './hdr-display'
 import { outputSharpeningMode, type OutputSharpeningMode } from './output-sharpening'
@@ -10,6 +10,7 @@ import {
 } from './inspection'
 
 export const OUTPUT_PROOF_VERSION = 'decoded-jpeg-proof-v1'
+export const HEIC_PROOF_VERSION = 'decoded-heic-proof-v1'
 export interface OutputProofRequest {
   preparationId: string
   photoId: string
@@ -35,12 +36,13 @@ export interface OutputProofPipeline {
   outputSharpening: { filter: string; stage: string }
 }
 export interface OutputProof {
-  readonly version: typeof OUTPUT_PROOF_VERSION
+  readonly version: typeof OUTPUT_PROOF_VERSION | typeof HEIC_PROOF_VERSION
   readonly id: string
   readonly identity: string
   readonly photoId: string
   readonly revision: number
   readonly filename: string
+  readonly format?: ExportOptions['format']
   readonly output: 'sdr' | 'hdr'
   readonly quality: number
   readonly outputSharpening: OutputSharpeningMode
@@ -56,17 +58,18 @@ export interface OutputProofOverview extends Omit<OutputProof, 'primary' | 'line
   readonly overview: {
     width: number
     height: number
-    rendition: 'SDR overview of decoded JPEG primary; inspect full resolution in Output preview'
+    rendition: `SDR overview of decoded ${'JPEG' | 'HEIC'} primary; inspect full resolution in Output preview`
     mimeType: 'image/jpeg'
     byteLength: number
   }
   readonly data: string
 }
 export interface OutputProofInspection extends InspectionResult {
-  /** Complete export JPEG settings are independent of each inspection transfer encoding. */
+  /** Complete export settings are independent of each inspection transfer encoding. */
   export: Pick<
     OutputProof,
     | 'version'
+    | 'format'
     | 'output'
     | 'quality'
     | 'outputSharpening'
@@ -101,12 +104,13 @@ export function validateOutputProofRequest(value: unknown): OutputProofRequest {
   }
 }
 
-/** Only changes that require another JPEG invalidate a proof. Keep property order canonical. */
+/** Only changes that require another encode invalidate a proof. Keep property order canonical. */
 export function outputProofPixelKey(options: ExportOptions, hdr: boolean): string {
   if (options.output === 'hdr' && !hdr)
-    throw new Error('This photograph does not support HDR JPEG.')
+    throw new Error(`This photograph does not support HDR ${exportFormatLabel(options.format)}.`)
   const size = options.size
   return JSON.stringify({
+    ...(options.format === 'heic' ? { format: options.format } : {}),
     output: options.output === 'sdr' || !hdr ? 'sdr' : 'hdr',
     quality: options.quality,
     outputSharpening: outputSharpeningMode(options),
