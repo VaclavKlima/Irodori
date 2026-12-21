@@ -442,6 +442,40 @@ The same six-photo test still cannot promise immediate feedback during
 an active monitor ramp. No saved `IRODORI_PREVIEW_BASELINE` was available
 for the separate 15% uncorrected-preview regression gate.
 
+### PR integration with HEIC (0.3.13)
+
+The Interactive measurements above are from the 0.3.11-based checkpoint
+`78dc4e5`. Integration `de8916d` preserves the newer HEIC diagnostics
+and uses `authoredGainMap` to keep authored JPEG and HEIC renditions
+out of the scene-linear RAW cache, lookahead and Fit paths. Neither
+the rendering arithmetic nor the display target checks were relaxed.
+
+On the same Mac, `2026-12-21T14-40-44.037Z-check-OBo5in` ran
+`hdr-presentation-cache`, `heic`, `hdr-jpeg-ui`, `full-previews`,
+`masked-preview-confirmation-ui` and `sunflower-fidelity` in the
+foreground. **1,213 passed, 1 failed, 36 Linux-only skips** in 288 s.
+All six HEIC tests, authored HDR JPEG presentation and the layout checks
+passed. The eight-mask test caught a second timing of the transition:
+the starting display and canvas agreed on generation 3, but a subsequent
+eye result was already on generation 4. The exact isolated rerun passed.
+On macOS, when Playwright explicitly requests sRGB, the comparison now
+waits for the actual sRGB target and its completed draw before the first
+click. It still requires one generation and zero hidden frames throughout
+the series. This is a measurement precondition, not a production override.
+
+The corrected HDR navigation → SDR eye pair
+`playwright-1797864424275-41d9331c-8fa7-4b8a-89f0-9f335c526bcb`
+passed in sequence (47.0 s and 30.2 s). The six RAWs took 736–857 ms
+cold and 65–70 ms on the two return laps (12/12 Fit-cache hits, including
+restart). All ten eye changes used display generation 4, with zero hidden
+frames. The four misses took 307.7, 260.1, 221.8 and 276.5 ms (median
+**268.3 ms**); the six returns took **37.3 ms** median. Native readiness on
+the two measured misses was 3.62 and 4.50 s. These results are a separate
+integration sample, not a replacement for the matched checkpoint comparison.
+The six-target selection and the focused rerun cover 1,214 distinct passes
+and 36 Linux-only skips. The full selection was not repeated after the
+test-only change.
+
 ## Investigation verification (before implementation)
 
 The committed Navigation checkpoint does **not** contain the experiment.

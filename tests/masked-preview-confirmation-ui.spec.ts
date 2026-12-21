@@ -670,29 +670,40 @@ test(
     await setEditorContentSize(app, page, panels + 1142, bars + 647)
     await page.getByRole('button', { name: `Select ${raw.filename}`, exact: true }).click()
     const main = page.getByTestId('main-preview')
+    const forcedSrgb =
+      process.platform === 'darwin' &&
+      (await app.evaluate(
+        ({ app }) => app.commandLine.getSwitchValue('force-color-profile') === 'srgb',
+      ))
     const settle = async (revision: number) => {
       await expect(main).toHaveAttribute('data-presented-settings-revision', String(revision), {
         timeout: 60000,
       })
       await expect(main).toHaveAttribute('data-editing', 'ready')
       await expect(main).toHaveAttribute('data-quality', 'normal')
-      // macOS can switch P3 → sRGB when the preceding HDR window closes,
-      // even with SDR selected. A normal draw of this revision on the old
-      // target is not a valid starting image for a same-display comparison.
-      // Wait for that redraw, not for prediction of any eye combination.
+      // After an HDR window closes, macOS can still report P3 for the first
+      // SDR draw. Wait for Playwright's requested profile AND its redraw
+      // before measuring, not just a generation that happens to match now.
       await expect
-        .poll(() =>
-          main.evaluate(async (canvas, revision) => {
-            const target = await window.irodori.getDisplayState()
-            const d = canvas.dataset
-            return (
-              d.presentedSettingsRevision === String(revision) &&
-              d.targetGeneration === String(target.generation) &&
-              d.completedEditSerial === d.requestedSerial &&
-              d.quality === 'normal' &&
-              getComputedStyle(canvas).visibility === 'visible'
-            )
-          }, revision),
+        .poll(
+          () =>
+            main.evaluate(
+              async (canvas, { revision, forcedSrgb }) => {
+                const target = await window.irodori.getDisplayState()
+                const d = canvas.dataset
+                return (
+                  target.mode === 'sdr' &&
+                  (!forcedSrgb || target.colorSpace === 'srgb') &&
+                  d.presentedSettingsRevision === String(revision) &&
+                  d.targetGeneration === String(target.generation) &&
+                  d.completedEditSerial === d.requestedSerial &&
+                  d.quality === 'normal' &&
+                  getComputedStyle(canvas).visibility === 'visible'
+                )
+              },
+              { revision, forcedSrgb },
+            ),
+          { timeout: 20000, intervals: [100] },
         )
         .toBe(true)
       return main.evaluate((c) => ({
