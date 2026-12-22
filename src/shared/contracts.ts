@@ -406,6 +406,10 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
     requestId: string,
     extent: Pick<import('./edited-view').FitViewport, 'viewport' | 'dpr'>,
   ): Promise<void>
+  editFit(
+    requestId: string,
+    edit: import('./edited-view').FitEdit,
+  ): Promise<import('./edited-view').InteractiveFit | null>
   onHdrFirstSurface(
     listener: (offer: import('./hdr-first-surface').HdrFirstSurfaceOffer) => void,
   ): () => void

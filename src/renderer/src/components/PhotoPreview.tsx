@@ -40,6 +40,7 @@ import type { CropController } from '../hooks/useCrop'
 import { useForegroundActivity } from '../hooks/useForegroundActivity'
 import { useFullPreview } from '../hooks/useFullPreview'
 import { useEditedView, type DisplayedView } from '../hooks/useEditedView'
+import { useFitEdit } from '../hooks/useFitEdit'
 import { usePreviewLookahead } from '../hooks/usePreviewLookahead'
 import { editedRecipe, editedView } from '../preview/edited-view'
 import {
@@ -717,7 +718,11 @@ function CurrentPhotoPreview({
   )
   const recipe = useMemo(
     () =>
-      previewPolicy.presentationCache && !suspended && !cropping && !depthPhoto && !gesturing
+      previewPolicy.presentationCache &&
+      !suspended &&
+      !cropping &&
+      !depthPhoto &&
+      (!gesturing || tools.fitEditRevision !== undefined)
         ? editedRecipe(photo, confirmedEdits)
         : undefined,
     [
@@ -726,6 +731,7 @@ function CurrentPhotoPreview({
       cropping,
       depthPhoto,
       gesturing,
+      tools.fitEditRevision,
       photo,
       confirmedEdits,
     ],
@@ -1148,8 +1154,55 @@ function CurrentPhotoPreview({
     !!eye,
     nativeFit ? (hdrReady ? 'native' : 'cached') : undefined,
   )
-  const early = editedFrame?.source
+  const editableFit =
+    editedFrame?.editable &&
+    editedFrame.token === full.requestId &&
+    confirmedEdits &&
+    photo &&
+    confirmedView?.fit &&
+    !held &&
+    !eye &&
+    !draft &&
+    !hdrReady
+      ? {
+          photoId: photo.id,
+          requestId: full.requestId,
+          sourceSha256: photo.sourceSha256 ?? photo.id,
+          revision: confirmedEdits.revision,
+          target: displayTarget,
+          viewport: model.viewport,
+          dpr,
+        }
+      : undefined
+  const {
+    canvas: editCanvas,
+    shown: fitPaint,
+    available: fitAvailable,
+  } = useFitEdit(
+    editableFit,
+    gesturing && !masks?.gesturing ? providedAdjustments : undefined,
+    localGestureCommit,
+    !hdrReady &&
+      !firstSurfaceReady &&
+      !cachedDisplayReady &&
+      !gpuError &&
+      !full.error &&
+      !suspended &&
+      !cropping &&
+      !draft &&
+      mode === 'after' &&
+      model.view.fit &&
+      (!editedFrame || editableFit)
+      ? { target: displayTarget, viewport: model.viewport, dpr }
+      : undefined,
+  )
+  const early = fitPaint ? 'interactive-fit' : editedFrame?.source
   const earlyVisible = early !== undefined
+  const fitEditRevision = fitAvailable ? editableFit?.revision : undefined
+  useLayoutEffect(() => {
+    update({ fitEditRevision })
+    return () => update({ fitEditRevision: undefined })
+  }, [fitEditRevision, update])
   const holdingMain =
     held?.source === 'native' &&
     !earlyVisible &&
@@ -1203,7 +1256,7 @@ function CurrentPhotoPreview({
     // Capture once with the outgoing canvas, not after its owner is retired.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [held, update])
-  const earlyHistogram = editedFrame?.histogram
+  const earlyHistogram = fitPaint?.histogram ?? editedFrame?.histogram
   useLayoutEffect(() => {
     if (!earlyHistogram) return
     previewGraph.current = true
@@ -2936,11 +2989,26 @@ function CurrentPhotoPreview({
                   style={{
                     width: model.viewport.width || undefined,
                     height: model.viewport.height || undefined,
-                    visibility: index === front && earlyVisible ? 'visible' : 'hidden',
+                    visibility: index === front && earlyVisible && !fitPaint ? 'visible' : 'hidden',
                     pointerEvents: 'none',
                   }}
                 />
               ))}
+              <canvas
+                ref={editCanvas}
+                aria-hidden="true"
+                className={styles.canvas}
+                data-fit-edit={
+                  fitPaint && JSON.stringify({ photoId: fitPaint.source.photoId, ...fitPaint.edit })
+                }
+                data-target-generation={fitPaint?.source.target.generation}
+                style={{
+                  width: model.viewport.width || undefined,
+                  height: model.viewport.height || undefined,
+                  visibility: fitPaint ? 'visible' : 'hidden',
+                  pointerEvents: 'none',
+                }}
+              />
               <canvas
                 ref={retainedSurface}
                 className={styles.canvas}

@@ -15,7 +15,7 @@ import {
   type CropGeometry,
 } from '../../shared/crop'
 import { detailFrameMemoryPlan, type DetailAdmission } from '../../shared/detail-resources'
-import { fitBacking, type FitViewport } from '../../shared/edited-view'
+import { fitBacking, type FitDisplay, type FitViewport } from '../../shared/edited-view'
 import { hdrAdjustmentMatrix, hdrWhiteBalance, type HdrWorkingAsset } from '../../shared/hdr'
 import {
   HDR_FIRST_SURFACE_VERSION,
@@ -295,17 +295,25 @@ export function interactiveFitLevel(
 }
 
 type DisplayJob = Parameters<typeof displayEditedMip>[1]
-type FitResult = NonNullable<Awaited<ReturnType<typeof displayEditedMip>>> & { lease?: string }
+type FitResult = NonNullable<Awaited<ReturnType<typeof displayEditedMip>>> & {
+  lease?: string
+  editable?: boolean
+}
+interface FitLayers {
+  data: Float32Array<ArrayBuffer>
+  parameters: AdjustmentParameters
+  whiteBalance: HdrWorkingAsset['whiteBalance']
+}
 
-// Keep only the last reduced linear plane, never the source, masks or RAW
-// loan. A monitor change borrows it for readback. Native work may already
-// own error scopes on that device, so the new display pass uses its own.
+// The lease holds only reduced data, never the full source or RAW loan.
+// Reapply point edits before the ordered mask pass, not to encoded pixels.
 let retained:
   | {
       id: string
       job: DisplayJob
       device: GPUDevice
       texture: GPUTexture
+      layers?: FitLayers
       controller: AbortController
       expiry: ReturnType<typeof setTimeout>
     }
@@ -328,7 +336,7 @@ export function enableFitRedisplay() {
   allowRedisplay = true
 }
 
-export async function redisplayFit(id: string, fit: FitViewport, output: string) {
+export async function redisplayFit(id: string, fit: FitDisplay, output: string) {
   const owner = retained
   const backing = fitBacking(fit)
   if (!owner || owner.id !== id || !backing) return
@@ -341,39 +349,94 @@ export async function redisplayFit(id: string, fit: FitViewport, output: string)
   const { width, height } = texture
   const pitch = Math.ceil((width * 16) / 256) * 256
   const size = pitch * height
-  const staging = device.createBuffer({
-    size,
-    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-  })
+  const { edit } = fit
+  const layers = owner.layers
+  if (edit && (!layers || edit.revision !== job.settingsRevision)) return
+  const policy = {
+    ...job.policy,
+    ram: { ...job.policy.ram, effectiveBytes: FIT_REDISPLAY_RESERVE.ramBytes },
+    vram: { ...job.policy.vram, effectiveBytes: FIT_REDISPLAY_RESERVE.vramBytes },
+  }
+  // The filtered input, retained texture, padded staging, point scratch
+  // and transfer all fit inside the previously charged redisplay reserve.
+  const baseEstimatedRamBytes = size * 2 + (layers ? layers.data.byteLength + 16 * 1024 ** 2 : 0)
+  const baseEstimatedGpuBytes = size * 3
   const renderer = new RawGpuRenderer()
+  let queue: GPUQueue | undefined
+  let staging: GPUBuffer | undefined
   let uploaded: GPUTexture | undefined
   try {
-    const encoder = device.createCommandEncoder()
-    encoder.copyTextureToBuffer({ texture }, { buffer: staging, bytesPerRow: pitch }, [
-      width,
-      height,
-    ])
-    device.queue.submit([encoder.finish()])
-    await staging.mapAsync(GPUMapMode.READ)
-    signal.throwIfAborted()
     const next = await renderer.mergeDevice()
+    queue = next.device.queue
     signal.throwIfAborted()
+    const masked = !!(edit && layers?.parameters.localMasks?.length)
     uploaded = next.device.createTexture({
       size: [width, height],
       format: 'rgba32float',
-      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+      usage:
+        (masked ? GPUTextureUsage.STORAGE_BINDING : GPUTextureUsage.COPY_DST) |
+        GPUTextureUsage.TEXTURE_BINDING,
     })
-    next.device.queue.writeTexture(
-      { texture: uploaded },
-      new Uint8Array(staging.getMappedRange()),
-      { bytesPerRow: pitch },
-      [width, height],
-    )
-    staging.unmap()
-    const policy = {
-      ...job.policy,
-      ram: { ...job.policy.ram, effectiveBytes: FIT_REDISPLAY_RESERVE.ramBytes },
-      vram: { ...job.policy.vram, effectiveBytes: FIT_REDISPLAY_RESERVE.vramBytes },
+    let parameters = job.parameters
+    if (edit && layers) {
+      const adjustments = {
+        ...layers.parameters,
+        exposureEv: edit.exposureEv,
+        whiteBalance: edit.whiteBalance,
+      }
+      if (masked) {
+        const point = await createOrderedPointGpu(next)
+        try {
+          await point.composeFit(
+            {
+              width,
+              height,
+              data: layers.data,
+              adjustments,
+              maskParameters: adjustments,
+              domain: 'scene-linear',
+              admission: {
+                policy,
+                reservation: { ramBytes: baseEstimatedRamBytes, vramBytes: baseEstimatedGpuBytes },
+              },
+              whiteBalance: hdrAdjustmentMatrix(adjustments, layers.whiteBalance) ?? undefined,
+            },
+            job.sourceIdentity.interactiveFitLevel,
+            signal,
+            uploaded,
+          )
+        } finally {
+          await point.close()
+        }
+      } else {
+        parameters = adjustments
+        next.device.queue.writeTexture(
+          { texture: uploaded },
+          layers.data,
+          { bytesPerRow: width * 16 },
+          [width, height],
+        )
+      }
+    } else {
+      staging = device.createBuffer({
+        size,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      })
+      const encoder = device.createCommandEncoder()
+      encoder.copyTextureToBuffer({ texture }, { buffer: staging, bytesPerRow: pitch }, [
+        width,
+        height,
+      ])
+      device.queue.submit([encoder.finish()])
+      await staging.mapAsync(GPUMapMode.READ)
+      signal.throwIfAborted()
+      next.device.queue.writeTexture(
+        { texture: uploaded },
+        new Uint8Array(staging.getMappedRange()),
+        { bytesPerRow: pitch },
+        [width, height],
+      )
+      staging.unmap()
     }
     const result = await displayEditedMip(
       {
@@ -381,11 +444,12 @@ export async function redisplayFit(id: string, fit: FitViewport, output: string)
         texture: uploaded,
         ...job.image,
         flip: 0,
-        baseEstimatedRamBytes: size * 2,
-        baseEstimatedGpuBytes: size * 3,
+        baseEstimatedRamBytes,
+        baseEstimatedGpuBytes,
       },
       {
         ...job,
+        parameters,
         target: fit.target,
         viewport: fit.viewport,
         dpr: backing.density,
@@ -406,8 +470,9 @@ export async function redisplayFit(id: string, fit: FitViewport, output: string)
     )
     return update
   } finally {
-    staging.destroy()
+    staging?.destroy()
     uploaded?.destroy()
+    await queue?.onSubmittedWorkDone().catch(() => undefined)
     renderer.close()
   }
 }
@@ -468,6 +533,7 @@ export async function publishInteractiveFit(
     status: 'interactive-fit',
     sha256: result.sha256,
     histogram: result.histogram,
+    editable: result.editable,
     ...(result.lease ? { lease: result.lease } : {}),
   })
 }
@@ -713,6 +779,7 @@ async function renderFit(
   let sampledInput: Float32Array<ArrayBuffer> | undefined
   let result: FitResult | undefined
   let displayJob: DisplayJob | undefined
+  let layers: FitLayers | undefined
   let error: GPUError | undefined
   try {
     const start = performance.now()
@@ -743,6 +810,7 @@ async function renderFit(
     const filtered = performance.now()
     timings.workerFitDetailMs = filtered - sampled
     const data = detail?.frame.data ?? sample.data
+    let projected: AdjustmentParameters = adjustments
     if (!primeOnly) {
       texture = device.createTexture({
         size: [width, height],
@@ -763,6 +831,7 @@ async function renderFit(
       )
         return
       const maskParameters = { ...adjustments, localMasks, maskGeometry: geometry }
+      projected = maskParameters
       if (primeOnly) {
         if (edges.length && session)
           await prepareNativeMaskEdges(
@@ -797,6 +866,14 @@ async function renderFit(
     timings.workerFitMasksMs = composed - filtered
     signal.throwIfAborted()
     if (texture) {
+      if (
+        process.platform === 'darwin' &&
+        allowRedisplay &&
+        retainDisplay &&
+        data.buffer.byteLength <= 32 * 1024 ** 2 &&
+        Buffer.byteLength(JSON.stringify(projected)) * 4 <= 16 * 1024 ** 2
+      )
+        layers = { data, parameters: projected, whiteBalance }
       if (!roots.length)
         device.queue.writeTexture({ texture }, data, { bytesPerRow: width * 16 }, [width, height])
       const image = { width: crop.width, height: crop.height }
@@ -857,10 +934,12 @@ async function renderFit(
         device,
         texture,
         job: displayJob,
+        layers,
         controller: new AbortController(),
         expiry: setTimeout(() => releaseFit(id), 20_000).unref(),
       }
       result.lease = id
+      result.editable = !!layers
     } else texture?.destroy()
   }
   if (error) throw new Error(error.message)

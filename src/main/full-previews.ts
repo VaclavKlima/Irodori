@@ -22,6 +22,8 @@ import {
   fitBackingBytes,
   validateFitViewport,
   type EditedViewRef,
+  type FitDisplay,
+  type FitEdit,
   type FitViewport,
   type InteractiveFit,
 } from '../shared/edited-view'
@@ -216,7 +218,9 @@ interface Request {
   fit?: {
     lease: string
     key: string
-    refresh: (fit: FitViewport) => Promise<void>
+    revision: number
+    editable: boolean
+    refresh: (fit: FitDisplay, receive?: (offer: InteractiveFit) => void) => Promise<void>
     expiry: ReturnType<typeof setTimeout>
   }
 }
@@ -364,6 +368,53 @@ export class FullPreviews {
     if (!fitBackingBytes(extent)) return
     request.fitExtent = extent
     this.displayChanged()
+  }
+  /** One side-band conversion at a time. The editor keeps a single
+   * replaceable input, not a second native queue or a history writer. */
+  async editFit(token: string, edit: FitEdit): Promise<InteractiveFit | null> {
+    const request = this.active
+    const fit = request?.fit
+    if (
+      !request ||
+      request.token !== token ||
+      !fit?.editable ||
+      fit.revision !== edit.revision ||
+      !Number.isSafeInteger(edit.serial) ||
+      edit.serial < 1 ||
+      this.closed
+    )
+      return null
+    const { serial, revision, exposureEv, whiteBalance } = edit
+    validatePatch({ exposureEv, ...(whiteBalance && { whiteBalance }) })
+    if (this.redisplaying) await this.redisplaying
+    const target = this.firstConfiguration?.target?.()
+    if (
+      !target ||
+      !request.fitExtent ||
+      request.fit !== fit ||
+      request !== this.active ||
+      request.abort.signal.aborted ||
+      this.redisplaying
+    )
+      return null
+    let reply: InteractiveFit | null = null
+    this.redisplaying = fit
+      .refresh(
+        {
+          ...request.fitExtent,
+          target,
+          edit: { serial, revision, exposureEv, whiteBalance },
+        },
+        (offer) => {
+          reply = offer
+        },
+      )
+      .finally(() => {
+        this.redisplaying = undefined
+        this.displayChanged()
+      })
+    await this.redisplaying
+    return reply
   }
   /** One conversion in flight and only the newest target pending. In
    * particular, changing monitor primaries doesn't enqueue a second RAW. */
@@ -3729,7 +3780,7 @@ export class FullPreviews {
     request: Request,
     directory: string,
     options: Pick<ProcessingOptions, 'revision' | 'sourceSha256'>,
-    fit: FitViewport,
+    fit: FitDisplay,
     progress: HdrFirstSurfaceProgress,
     publish: (offer: InteractiveFit) => void,
   ) {
@@ -3769,9 +3820,11 @@ export class FullPreviews {
         const { revision, sourceSha256 } = options
         request.fit = {
           lease,
+          revision,
+          editable: !!progress.editable,
           expiry: setTimeout(() => this.releaseDisplayFit(token), 20_000).unref(),
           key: fitKey(fit),
-          refresh: async (current) => {
+          refresh: async (current, receive = publish) => {
             if (abort.signal.aborted || this.active !== request) return
             const release = await this.reservePreviewDiskBytes(
               fitBackingBytes(current),
@@ -3796,7 +3849,7 @@ export class FullPreviews {
                   { revision, sourceSha256 },
                   current,
                   next,
-                  publish,
+                  receive,
                 )
             } finally {
               try {
@@ -3815,6 +3868,7 @@ export class FullPreviews {
         return
       publish({
         ...fit,
+        ...(request.fit?.editable && { editable: true as const }),
         ...(!lease && request.fit ? { redisplay: true as const } : {}),
         photoId: id,
         sourceSha256: options.sourceSha256 ?? id,

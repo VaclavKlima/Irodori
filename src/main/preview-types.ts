@@ -121,6 +121,7 @@ export type HdrFirstSurfaceProgress =
       readonly status: 'interactive-fit'
       readonly sha256: string
       readonly lease?: string
+      readonly editable?: boolean
       readonly histogram?: import('../shared/rgb-histogram').RgbHistogram
     }
   | { readonly status: 'declined'; readonly reason: string }
@@ -176,7 +177,7 @@ export type PreviewWorkerRequest =
   | {
       type: 'retarget-fit'
       lease: string
-      fit: import('../shared/edited-view').FitViewport
+      fit: import('../shared/edited-view').FitDisplay
       output: string
       id: string
     }
@@ -395,7 +396,7 @@ export interface FullPreviewProcessor {
   readonly retainedMaskBytes?: number
   redisplayFit?(
     lease: string,
-    fit: import('../shared/edited-view').FitViewport,
+    fit: import('../shared/edited-view').FitDisplay,
     output: string,
   ): Promise<HdrFirstSurfaceProgress | undefined>
   releaseFit?(lease: string): Promise<void>

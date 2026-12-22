@@ -114,6 +114,7 @@ function useEditedCanvas(
     request: typeof candidate
     source: 'gpu' | 'disk' | 'interactive-fit' | 'fit-cache'
     token?: string
+    editable?: boolean
     histogram?: InteractiveFit['histogram']
   }>()
   // macOS may lower EDR headroom well after the app has switched to
@@ -331,7 +332,7 @@ function useEditedCanvas(
           targetGeneration: String(target.generation),
           fencedAt: String(performance.now()),
         })
-        setShown({ request, source, token, histogram })
+        setShown({ request, source, token, histogram, editable: fit?.editable })
         if (pending) {
           // The verified pixels are already owned. Preserve them on departure
           // even when the much slower native request is cancelled.

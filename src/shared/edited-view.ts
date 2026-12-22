@@ -45,8 +45,22 @@ export interface FitViewport {
   target: DisplayTarget
 }
 
+/** Only these point controls can be reapplied to the resident pre-point mip.
+ * The worker owns the source, ordering, mask coverage and WB calibration. */
+export interface FitEdit {
+  revision: number
+  serial: number
+  exposureEv: number
+  whiteBalance: import('./adjustments').AdjustmentParameters['whiteBalance']
+}
+
+export interface FitDisplay extends FitViewport {
+  edit?: FitEdit
+}
+
 /** A reduced spatial pass must never enter either exact cache. */
-export interface InteractiveFit extends FitViewport {
+export interface InteractiveFit extends FitDisplay {
+  editable?: true
   /** Transient monitor changes must not fill the browsing cache during an EDR ramp. */
   redisplay?: true
   photoId: string

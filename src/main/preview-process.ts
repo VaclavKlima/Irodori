@@ -82,7 +82,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
    * Only the worker that owns the reduced texture may answer. */
   async redisplayFit(
     lease: string,
-    fit: import('../shared/edited-view').FitViewport,
+    fit: import('../shared/edited-view').FitDisplay,
     output: string,
   ) {
     const child = this.child

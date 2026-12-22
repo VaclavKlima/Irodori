@@ -1673,6 +1673,10 @@ app
       trusted(event)
       library!.fullPreviews.updateFitViewport(token, extent)
     })
+    handleLibraryRequest('preview:edit-fit', (event, token, edit) => {
+      trusted(event)
+      return library!.fullPreviews.editFit(token, edit)
+    })
     handleLibraryRequest('preview:first-surface-release', (event, requestId, surfaceId) => {
       trusted(event)
       return library!.fullPreviews.releaseFirstSurface(requestId, surfaceId)
