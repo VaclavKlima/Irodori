@@ -106,6 +106,9 @@ export class EditedViewCache {
   }
   /** Does not open, promote or authenticate the body. Only a speculative
    * caller can stop here; foreground display always goes through get(). */
+  has(ref: EditedViewRef) {
+    return this.entries.has(`${ref.photoId}-${ref.key}`)
+  }
   isProvisional(ref: EditedViewRef) {
     const size = editedViewBytes(ref)
     const entry = this.entries.get(`${ref.photoId}-${ref.key}`)

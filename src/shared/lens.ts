@@ -91,6 +91,8 @@ export interface ProcessingOptions {
   firstSurface?: import('./hdr-first-surface').HdrFirstSurfacePreparation
   /** Display-only controls for Fit, before native Detail and crop on a fresh or cached RAW. */
   interactiveFit?: import('./edited-view').FitViewport & {
+    /** Background generation never acquires the editor's redisplay slot. */
+    background?: true
     crop: import('./crop').CropSettings
     noiseReduction: import('./spatial-detail').NoiseReductionSettings
     detailSharpening: import('./spatial-detail').DetailSharpeningSettings

@@ -560,6 +560,7 @@ export async function renderInteractiveFit(
     adjustments: options.adjustments ?? neutralAdjustments,
     whiteBalance: hdrWhiteBalance(options.metadata.whiteBalance),
     spatial: fit,
+    retainDisplay: !fit.background,
   })
 }
 

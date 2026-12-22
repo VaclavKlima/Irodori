@@ -17,6 +17,7 @@ import {
 } from 'node:fs/promises'
 import { join } from 'node:path'
 import { EditedViewCache } from './edited-view-cache'
+import { editedView, diskViewRef, type EditedRecipe } from '../shared/edited-recipe'
 import {
   editedViewBytes,
   fitBackingBytes,
@@ -344,6 +345,13 @@ export class FullPreviews {
   private whiteBalancePicking = false
   private active?: Request
   private idle?: { token: string; abort: AbortController }
+  private lastExtent?: Pick<FitViewport, 'viewport' | 'dpr'>
+  private savedFits = new Map<
+    string,
+    { revision: number; recipe: () => EditedRecipe | undefined }
+  >()
+  private savedTimer?: ReturnType<typeof setTimeout>
+  private generating?: AbortController
   private editingParent?: { id: string; token: string }
   private cpu?: NativeMaskController
   private firstConfiguration?: FirstSurfaceConfiguration
@@ -363,9 +371,12 @@ export class FullPreviews {
   }
   updateFitViewport(token: string, { viewport, dpr }: Pick<FitViewport, 'viewport' | 'dpr'>) {
     const request = this.active
-    if (!request?.fitExtent || request.token !== token || this.closed) return
+    if (this.closed || !tokenPattern.test(token)) return
     const extent = { viewport: { width: viewport.width, height: viewport.height }, dpr }
     if (!fitBackingBytes(extent)) return
+    if (request?.token !== token && this.editingParent?.token !== token) return
+    this.lastExtent = extent
+    if (!request?.fitExtent) return
     request.fitExtent = extent
     this.displayChanged()
   }
@@ -906,6 +917,179 @@ export class FullPreviews {
         return { provisional: true as const, pixels: undefined, bins: undefined }
       return this.editedViews.get(ref, exactOnly)
     })
+  }
+
+  /** Coalesce batch edits by photo. Never generate an entire folder or
+   * compete with the visible revision, which owns its own publication. */
+  queueSavedFit(id: string, revision: number, recipe: () => EditedRecipe | undefined) {
+    if (this.closed || !this.scheduler || !this.firstConfiguration || !this.lastExtent) return
+    this.savedFits.delete(id)
+    this.savedFits.set(id, { revision, recipe })
+    if (this.savedFits.size > 8) this.savedFits.delete(this.savedFits.keys().next().value!)
+    clearTimeout(this.savedTimer)
+    this.savedTimer = setTimeout(() => this.generateNextFit(), 1000).unref()
+  }
+
+  private generateNextFit() {
+    const scheduler = this.scheduler
+    if (!scheduler || this.generating || this.closed) return
+    const controller = new AbortController()
+    this.generating = controller
+    const run = async () => {
+      while (this.savedFits.size && !this.closed && !controller.signal.aborted) {
+        await scheduler.checkpoint(controller.signal)
+        const [id, task] = this.savedFits.entries().next().value!
+        this.savedFits.delete(id)
+        if (this.active?.id === id || this.idle || !this.lastExtent || this.blocked.has(id))
+          continue
+        const target = this.firstConfiguration?.target?.()
+        const recipe = task.recipe()
+        if (!target || !recipe) continue
+        const fit = { ...this.lastExtent, target }
+        const view = editedView(
+          recipe,
+          fit.viewport,
+          { fit: true, scale: 1, x: 0, y: 0 },
+          target,
+          fit.dpr,
+        )
+        if (!view) continue
+        const ref = await diskViewRef(view)
+        if (this.editedViews.has(ref)) continue
+        // Resolve metadata before entering the background scheduler: an
+        // old catalog may itself need foreground metadata refresh.
+        const options = await this.options?.(id, controller.signal)
+        if (
+          !options ||
+          options.revision !== task.revision ||
+          options.processing !== 'hdr-v1' ||
+          !options.metadata.hdrEligible ||
+          options.workingAsset ||
+          options.retouch?.length ||
+          isUpscaled(options.upscaling) ||
+          authoredGainMap(options.metadata) ||
+          options.adjustments?.localMasks?.some((mask) =>
+            maskCoverageNodes(mask).some((node) => node.range),
+          )
+        )
+          continue
+        await scheduler.background(
+          (signal) => this.enqueue(() => this.generateSavedFit(ref, fit, options, signal)),
+          controller.signal,
+          true,
+        )
+      }
+    }
+    const off = scheduler.onChange(() => {
+      if (scheduler.waitingReason) controller.abort()
+    })
+    void run()
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted && process.env.IRODORI_PREVIEW_DIAGNOSTICS)
+          console.warn('Saved Fit unavailable', error)
+      })
+      .finally(() => {
+        off()
+        this.generating = undefined
+        if (!this.closed && this.savedFits.size) {
+          clearTimeout(this.savedTimer)
+          this.savedTimer = setTimeout(() => this.generateNextFit(), 1000).unref()
+        }
+      })
+  }
+
+  private async generateSavedFit(
+    ref: EditedViewRef,
+    fit: FitViewport,
+    options: ProcessingOptions,
+    signal: AbortSignal,
+  ) {
+    const id = ref.photoId
+    const current = () => {
+      const live = this.fitIdentity?.(id)
+      return (
+        !signal.aborted &&
+        !this.closed &&
+        !this.blocked.has(id) &&
+        this.active?.id !== id &&
+        live?.revision === options.revision &&
+        live.sourceSha256 === options.sourceSha256 &&
+        this.firstConfiguration?.target?.().generation === fit.target.generation &&
+        !!this.original(id)
+      )
+    }
+    if (!current() || this.running || this.redisplayReservation || !this.detailAdmission) return
+    const admission = await this.detailAdmission(signal)
+    const detail = resolveDetailSettings(options)
+    // The full uncropped sensor preparation is temporary. Do not evict a
+    // native working file to make space for speculative generation.
+    const bytes = 512 * 1024 ** 2 + fitBackingBytes(fit)
+    if (
+      bytes + this.retainedPreviewBytes() + this.editedViews.bytes + this.externalDiskBytes >
+      this.budget
+    )
+      return
+    const release = await this.reservePreviewDiskBytes(bytes, 'Saved Fit')
+    let temp: string | undefined
+    try {
+      if (!current()) return
+      const directory = (temp = await mkdtemp(join(this.directory, '.saved-fit-')))
+      const input: ProcessingOptions = {
+        ...options,
+        crop: undefined,
+        noiseReduction: undefined,
+        detailSharpening: undefined,
+        workingOnly: true,
+        prepareLinear: true,
+        depthAdmission: options.depthBlur ? admission : undefined,
+        interactiveFit: {
+          ...fit,
+          background: true,
+          crop: options.crop ?? identityCrop,
+          noiseReduction: detail.noiseReduction,
+          detailSharpening: detail.detailSharpening,
+        },
+      }
+      await this.processor.renderFull(
+        this.original(id)!,
+        directory,
+        signal,
+        input,
+        async (progress) => {
+          if (progress.status !== 'interactive-fit' || !progress.histogram || !current()) return
+          const pixels = await readFile(join(directory, 'interactive-fit.rgba16'), { signal })
+          if (
+            pixels.byteLength !== editedViewBytes(ref) ||
+            createHash('sha256').update(pixels).digest('hex') !== progress.sha256
+          )
+            throw new Error('Damaged saved Fit.')
+          const bins = new Uint32Array(progress.histogram.rgb.flat())
+          await this.diskOperation(async () => {
+            if (!current()) return
+            await this.editedViews.put(
+              ref,
+              pixels,
+              this.budget - this.retainedPreviewBytes() - this.externalDiskBytes,
+              bins,
+              true,
+            )
+          })
+        },
+        {
+          policy: admission.policy,
+          rendererReservation: admission.reservation,
+          originalSha256: options.sourceSha256 ?? id,
+          parentWorkingKey: workingSourceIdentity(id, input, true),
+        },
+      )
+    } finally {
+      try {
+        this.processor.releaseFrame?.()
+        if (temp) await rm(temp, { recursive: true, force: true })
+      } finally {
+        release()
+      }
+    }
   }
 
   async saveEditedView(
@@ -3284,6 +3468,8 @@ export class FullPreviews {
   }
 
   settingsChanged(id: string): void {
+    this.generating?.abort()
+    this.savedFits.delete(id)
     this.idle?.abort.abort()
     if (this.editingParent?.id === id) this.editingParent = undefined
     for (const [token, owner] of this.comparisons)
@@ -4417,6 +4603,9 @@ export class FullPreviews {
 
   async close(): Promise<void> {
     this.editingParent = undefined
+    clearTimeout(this.savedTimer)
+    this.generating?.abort()
+    this.savedFits.clear()
     for (const job of this.analyses.keys()) job.abort(new Error('Preview service closed.'))
     this.closed = true
     await Promise.all([...this.frozenPreviews.keys()].map((token) => this.release(token)))

@@ -1,5 +1,6 @@
 import { exportResizeGpuAllocation, requireExportAllocation } from '../shared/export-resources'
 import { isUpscaled } from '../shared/upscaling'
+import { editedRecipe } from '../shared/edited-recipe'
 import { DepthBlurService } from './depth-blur/service'
 import { activeDepth, type DepthEdit } from '../shared/depth-blur'
 import { readDepthBase } from './depth-blur/store'
@@ -2447,7 +2448,22 @@ export class PhotoLibrary {
       ? await write()
       : await this.editSaves.observe(history.photoId, write)
     this.retouch?.invalidate(confirmed.history.photoId)
-    if (!this.closed) this.fullPreviews.settingsChanged(confirmed.history.photoId)
+    if (!this.closed) {
+      const { photoId, revision, settings } = confirmed.history
+      this.fullPreviews.settingsChanged(photoId)
+      if (process.platform === 'darwin' && settings.processing === 'hdr-v1')
+        this.fullPreviews.queueSavedFit(photoId, revision, () => {
+          const photo = this.find(photoId)
+          if (!photo || photo.previewSource === 'image') return
+          const metadata = this.processingRecord(photoId)?.metadata
+          if (!metadata?.hdrEligible || authoredGainMap(metadata)) return
+          return editedRecipe(photo, {
+            photoId,
+            settings,
+            whiteBalanceProfile: metadata.whiteBalance,
+          })
+        })
+    }
     if (!this.closed)
       this.emit({
         editsChanged: {
