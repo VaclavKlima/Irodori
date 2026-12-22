@@ -1,5 +1,5 @@
 import { validateHdrSource, type HdrWorkingAsset } from '../../../shared/hdr'
-import { frameByteLength } from '../../../shared/preview-frame'
+import { frameByteLength, validateLinearRgba } from '../../../shared/preview-frame'
 import { validateWhiteBalanceProfile } from '../../../shared/white-balance'
 import { HDR_TRANSPORT_CHUNK_BYTES } from './hdr-memory'
 
@@ -58,17 +58,7 @@ export async function validateHdrStrip(
   if (digest !== strip.sha256) throw new Error('Damaged HDR strip.')
   const hashed = performance.now()
   const data = new Float32Array(bytes)
-  for (let i = 0; i < data.length; i += 4) {
-    if (
-      !Number.isFinite(data[i]) ||
-      !Number.isFinite(data[i + 1]) ||
-      !Number.isFinite(data[i + 2]) ||
-      !Number.isFinite(data[i + 3]) ||
-      data[i + 3] < 0 ||
-      data[i + 3] > 1
-    )
-      throw new Error('Invalid HDR sample.')
-  }
+  validateLinearRgba(data, 'Invalid HDR sample.')
   return {
     data,
     row: index * 64,

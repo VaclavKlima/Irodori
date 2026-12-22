@@ -20,6 +20,7 @@ import {
   type TexturePointJob,
 } from '../gpu/masked-texture-point.mjs'
 import { validateWorkingAsset } from '../working-assets'
+import { writeHdrStrip } from './write-hdr-strip'
 import { FIT_REDISPLAY_RESERVE, textureFitsWithDisplay } from '../preview-types'
 import {
   PREPARED_MASK_STACK_CONSUMED,
@@ -410,15 +411,31 @@ export async function prepareMaskStack(
       ),
       unionBytes = Buffer.from(union.buffer, union.byteOffset, union.byteLength)
     const writing = performance.now()
-    await candidateFile.writeFile(candidateBytes)
-    await unionFile.writeFile(unionBytes)
+    // Both planes are immutable and already admitted. Overlap the two
+    // writes with their digests; drain both before cleanup or publication.
+    const writePlane = async (
+      file: NonNullable<typeof candidateFile>,
+      bytes: Buffer,
+      stride: number,
+    ) => {
+      const band = asset.width * 64 * stride
+      for (let offset = 0; offset < bytes.length; offset += band)
+        await writeHdrStrip(file, bytes.subarray(offset, offset + band), offset, signal)
+    }
+    const writes = Promise.allSettled([
+      writePlane(candidateFile, candidateBytes, 16),
+      writePlane(unionFile, unionBytes, 4),
+    ])
+    const candidateHash = digest(candidate),
+      unionHash = digest(union)
+    timings.maskPlaneHashMs = performance.now() - writing
+    for (const result of await writes) if (result.status === 'rejected') throw result.reason
     await candidateFile.close()
     candidateFile = undefined
     await unionFile.close()
     unionFile = undefined
     timings.maskPlaneWriteMs = performance.now() - writing
     signal.throwIfAborted()
-    const hashing = performance.now()
     const unkeyed: Omit<PreparedMaskStack, 'key'> = {
       policy: PREPARED_MASK_STACK_POLICY,
       state: 'complete',
@@ -435,13 +452,12 @@ export async function prepareMaskStack(
         width: asset.width,
         height: asset.height,
         byteLength: candidate.byteLength,
-        sha256: digest(candidate),
+        sha256: candidateHash,
       },
-      union: { path: unionPath, byteLength: union.byteLength, sha256: digest(union) },
+      union: { path: unionPath, byteLength: union.byteLength, sha256: unionHash },
     }
     const stack: PreparedMaskStack = { ...unkeyed, key: preparedMaskStackKey(unkeyed) }
     validatePreparedMaskStack(stack, job)
-    timings.maskPlaneHashMs = performance.now() - hashing
     if (scratch && prefixKey && result.saved)
       scratch.prefix = { key: prefixKey, pixels: result.saved }
     const reusedField = !!result.reconstructed && result.reconstructed === scratch?.field?.data

@@ -1,4 +1,5 @@
 import type { HdrWorkingAsset, PreparedMaskPresentation } from '../../../shared/hdr'
+import { validateLinearRgba } from '../../../shared/preview-frame'
 import { HDR_TRANSPORT_CHUNK_BYTES } from './hdr-memory'
 
 export function validatePreparedMaskPresentation(
@@ -84,17 +85,14 @@ export async function* readPreparedMaskStrips(
         (n) => n.toString(16).padStart(2, '0'),
       ).join('')
       if (digest !== file.strips[row / 64].sha256) throw new Error('Damaged prepared mask strip.')
-      const data = new Float32Array(bytes.buffer),
-        bits = new Uint32Array(bytes.buffer)
-      for (let i = 0; i < data.length; i++) {
-        if (
-          !Number.isFinite(data[i]) ||
-          (channels === 1 && (data[i] < 0 || data[i] > 1)) ||
-          (channels === 4 && i % 4 === 3 && (data[i] < 0 || data[i] > 1))
-        )
-          throw new Error('Invalid prepared mask sample.')
-        if (channels === 1 && (bits[i] & 0x7fffffff) > 0x3f800000)
-          throw new Error('Invalid prepared mask union.')
+      const data = new Float32Array(bytes.buffer)
+      if (channels === 4) validateLinearRgba(data, 'Invalid prepared mask sample.')
+      else {
+        const bits = new Uint32Array(bytes.buffer)
+        for (let i = 0; i < bits.length; i++) {
+          if (!(data[i] >= 0 && data[i] <= 1)) throw new Error('Invalid prepared mask sample.')
+          if ((bits[i] & 0x7fffffff) > 0x3f800000) throw new Error('Invalid prepared mask union.')
+        }
       }
       signal.throwIfAborted()
       yield { row, rows, bytes }
@@ -120,20 +118,30 @@ export async function uploadPreparedMaskTexture(
   channels: 1 | 4,
   signal: AbortSignal,
 ) {
-  for await (const { row, rows, bytes } of readPreparedMaskStrips(
-    file,
-    width,
-    height,
-    channels,
-    signal,
-  )) {
-    device.queue.writeTexture(
-      { texture, origin: [0, row] },
-      bytes,
-      { bytesPerRow: width * channels * 4 },
-      [width, rows],
-    )
-    await device.queue.onSubmittedWorkDone()
+  // The HDR upload plan charges three staging strips. Pipeline transport
+  // and verification with GPU work, including the final partial batch.
+  let pending = 0
+  try {
+    for await (const { row, rows, bytes } of readPreparedMaskStrips(
+      file,
+      width,
+      height,
+      channels,
+      signal,
+    )) {
+      device.queue.writeTexture(
+        { texture, origin: [0, row] },
+        bytes,
+        { bytesPerRow: width * channels * 4 },
+        [width, rows],
+      )
+      if (++pending === 3) {
+        await device.queue.onSubmittedWorkDone()
+        pending = 0
+      }
+    }
+  } finally {
+    if (pending) await device.queue.onSubmittedWorkDone()
   }
 }
 

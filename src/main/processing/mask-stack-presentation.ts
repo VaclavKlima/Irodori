@@ -25,9 +25,10 @@ async function describe(
       throw new Error('Incomplete Texture presentation source.')
     const whole = createHash('sha256'),
       strips: { byteLength: number; sha256: string }[] = []
+    const band = Buffer.alloc(width * Math.min(64, height) * channels * 4)
     for (let y = 0; y < height; y += 64) {
       signal?.throwIfAborted()
-      const bytes = Buffer.alloc(width * Math.min(64, height - y) * channels * 4)
+      const bytes = band.subarray(0, width * Math.min(64, height - y) * channels * 4)
       let read = 0
       while (read < bytes.length) {
         signal?.throwIfAborted()

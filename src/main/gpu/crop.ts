@@ -109,14 +109,17 @@ export async function createCropGpu(): Promise<CropGpu> {
             staging.unmap()
           }
           let lowCoverage = false
-          for (let i = 0; i < result.length; i++) {
-            if (!Number.isFinite(result[i]))
+          for (let i = 0; i < result.length; i += 4) {
+            if (
+              !Number.isFinite(result[i]) ||
+              !Number.isFinite(result[i + 1]) ||
+              !Number.isFinite(result[i + 2]) ||
+              !Number.isFinite(result[i + 3])
+            )
               throw new Error('The GPU crop returned nonfinite working pixels.')
-            if (i % 4 === 3) {
-              if (result[i] < 0 || result[i] > 1)
-                throw new Error('The GPU crop returned invalid coverage.')
-              if (result[i] <= 16 * CROP_COVERAGE_FLOOR) lowCoverage = true
-            }
+            if (result[i + 3] < 0 || result[i + 3] > 1)
+              throw new Error('The GPU crop returned invalid coverage.')
+            if (result[i + 3] <= 16 * CROP_COVERAGE_FLOOR) lowCoverage = true
           }
           if (lowCoverage) {
             let partial = false

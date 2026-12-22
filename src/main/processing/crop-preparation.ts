@@ -12,7 +12,7 @@ import { createCropGpu, type CropGpu } from '../gpu/crop'
 import { cropBands, type CropBandDiagnostics } from './crop-bands'
 import { prepareIntegerCrop, type CroppedWorkingAsset } from './crop-working'
 import { readHdrStrips } from './hdr-processing'
-import { writeHdrStrip } from './write-hdr-strip'
+import { writeVerifiedStrip } from './write-hdr-strip'
 import { croppedMaskGeometry, identityMaskGeometry } from '../../shared/mask-geometry'
 
 export interface CropPreparationJob extends CropAdmission {
@@ -91,9 +91,8 @@ export async function prepareCropWorkingAsset(
     signal.throwIfAborted()
     const data = new Float32Array(asset.width * asset.height * 4)
     let top = 0
-    for await (const strip of readHdrStrips(sourcePath, asset)) {
+    for await (const strip of readHdrStrips(sourcePath, asset, undefined, data)) {
       signal.throwIfAborted()
-      data.set(strip, top * asset.width * 4)
       top += strip.length / (asset.width * 4)
       await progress?.({ phase: 'source', completed: top, total: asset.height })
     }
@@ -113,12 +112,7 @@ export async function prepareCropWorkingAsset(
       makeGpu,
     )) {
       const bytes = new Uint8Array(strip.buffer, strip.byteOffset, strip.byteLength)
-      await writeHdrStrip(file, bytes, y * geometry.width * 16, signal)
-      digest.update(bytes)
-      strips.push({
-        byteLength: bytes.byteLength,
-        sha256: createHash('sha256').update(bytes).digest('hex'),
-      })
+      strips.push(await writeVerifiedStrip(file, bytes, y * geometry.width * 16, signal, digest))
       y += strip.length / (geometry.width * 4)
       await progress?.({ phase: 'output', completed: y, total: geometry.height })
     }

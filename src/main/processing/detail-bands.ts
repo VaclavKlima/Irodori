@@ -5,7 +5,7 @@ import {
   detailStreamMemoryPlan,
   type DetailAdmission,
 } from '../../shared/detail-resources'
-import { frameByteLength } from '../../shared/preview-frame'
+import { frameByteLength, validateLinearRgba } from '../../shared/preview-frame'
 import {
   compileDetailSharpening,
   compileNoiseReduction,
@@ -122,12 +122,7 @@ export async function* detailBands(
         next.value.length !== size.width * height * 4
       )
         throw new Error('Incomplete detail source strip.')
-      for (let i = 0; i < next.value.length; i++)
-        if (
-          !Number.isFinite(next.value[i]) ||
-          (i % 4 === 3 && (next.value[i] < 0 || next.value[i] > 1))
-        )
-          throw new Error('Invalid detail source pixels.')
+      validateLinearRgba(next.value, 'Invalid detail source pixels.')
       strips.set(
         loadedRows / DETAIL_BAND_ROWS,
         new Float32Array(next.value.buffer, next.value.byteOffset, next.value.length),
@@ -199,8 +194,12 @@ export async function* detailBands(
               original = ((y + row - bounds.top) * bounds.width + x + column - bounds.left) * 4
             if (resultWords[at + 3] !== sourceWords[original + 3])
               throw new Error('The detail tile changed source alpha.')
-            for (let c = 0; c < 3; c++)
-              if (!Number.isFinite(result[at + c])) throw new Error('Invalid detail tile pixels.')
+            if (
+              !Number.isFinite(result[at]) ||
+              !Number.isFinite(result[at + 1]) ||
+              !Number.isFinite(result[at + 2])
+            )
+              throw new Error('Invalid detail tile pixels.')
           }
         for (let row = 0; row < height; row++)
           band.set(

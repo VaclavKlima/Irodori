@@ -1,5 +1,5 @@
 import { RGB_TO_XYZ, type ColorPrimaries } from './color-model'
-import { frameByteLength, MAX_FRAME_BYTES } from './preview-frame'
+import { frameByteLength, MAX_FRAME_BYTES, validateLinearRgba } from './preview-frame'
 
 export const NOISE_REDUCTION_VERSION = 'linear-asinh-opponent-nlm7-patch3-h048-v1'
 export const DETAIL_SHARPENING_VERSION = 'linear-asinh-luminance-gaussian-protected-3pct-v1'
@@ -215,12 +215,7 @@ export function validateDetailWindow(
     source.data.length !== source.width * source.height * 4
   )
     throw new Error('Incomplete or unbounded detail source window.')
-  for (let i = 0; i < source.data.length; i++)
-    if (
-      !Number.isFinite(source.data[i]) ||
-      (i % 4 === 3 && (source.data[i] < 0 || source.data[i] > 1))
-    )
-      throw new Error('Invalid detail source pixels.')
+  validateLinearRgba(source.data, 'Invalid detail source pixels.')
 }
 
 /** Stable inverse-coordinate difference; exact zero does not reconstruct unchanged channels. */

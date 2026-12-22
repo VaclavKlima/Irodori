@@ -40,7 +40,7 @@ import { analyzeHdr, hdrStatistics } from '../../shared/hdr-statistics'
 import { validateNativeInspectionBounds } from '../../shared/inspection'
 import type { ProcessingOptions } from '../../shared/lens'
 import { validateMergeVersion } from '../../shared/merge'
-import { frameByteLength } from '../../shared/preview-frame'
+import { frameByteLength, validateLinearRgba } from '../../shared/preview-frame'
 import { renderFirstSurface } from '../gpu/hdr-first-surface'
 import { DepthParentIntegrityError } from '../preview-types'
 import { publishInteractiveFit, renderInteractiveFit, type FitSource } from '../gpu/interactive-fit'
@@ -165,13 +165,19 @@ export async function sampleHdrPixel(path: string, job: HdrPixelJob): Promise<Hd
 }
 
 /** Disk strips keep corrections, presentation and analysis independent of full float copies. */
-export async function* readHdrStrips(path: string, asset: HdrWorkingAsset, onlyStrip?: number) {
+export async function* readHdrStrips(
+  path: string,
+  asset: HdrWorkingAsset,
+  onlyStrip?: number,
+  destination?: Float32Array<ArrayBuffer>,
+) {
   validateHdrSource(asset?.source)
   if (
     asset.kind !== 'hdr-working-v1' ||
     asset.source.processing !== 'hdr-v1' ||
     asset.byteLength !== frameByteLength(asset.width, asset.height) * 4 ||
     asset.byteLength > 512 * 1024 ** 2 ||
+    (destination && destination.byteLength !== asset.byteLength) ||
     !Array.isArray(asset.strips) ||
     asset.strips.length !== Math.ceil(asset.height / 64) ||
     !/^[a-f0-9]{64}$/.test(asset.sha256) ||
@@ -193,7 +199,9 @@ export async function* readHdrStrips(path: string, asset: HdrWorkingAsset, onlyS
     for (const strip of strips) {
       const expected = Math.min(64 * asset.width * 16, asset.byteLength - offset)
       if (strip.byteLength !== expected) throw new Error('Invalid HDR strip size.')
-      const bytes = Buffer.alloc(expected)
+      const bytes = destination
+        ? Buffer.from(destination.buffer, destination.byteOffset + offset, expected)
+        : Buffer.alloc(expected)
       let read = 0
       while (read < expected) {
         const result = await file.read(bytes, read, expected - read, offset + read)
@@ -203,9 +211,7 @@ export async function* readHdrStrips(path: string, asset: HdrWorkingAsset, onlyS
       if (sha(bytes) !== strip.sha256) throw new Error('Damaged HDR strip.')
       digest.update(bytes)
       const data = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4)
-      for (let i = 0; i < data.length; i++)
-        if (!Number.isFinite(data[i]) || (i % 4 === 3 && (data[i] < 0 || data[i] > 1)))
-          throw new Error('Invalid HDR pixels.')
+      validateLinearRgba(data, 'Invalid HDR pixels.')
       yield data
       offset += expected
     }

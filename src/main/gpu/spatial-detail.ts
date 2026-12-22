@@ -184,9 +184,11 @@ export function createSpatialDetailGpu(
           throw new Error('Detail GPU processing exceeds the frozen managed image budgets.')
         await initialize(signal)
         signal.throwIfAborted()
-        const prepare = await program('prepareDetailFeatures'),
-          n = noise.active ? await program('denoiseDetail') : undefined,
-          s = sharp.active ? await program('sharpenDetail') : undefined
+        const [prepare, n, s] = await Promise.all([
+          program('prepareDetailFeatures'),
+          noise.active ? program('denoiseDetail') : undefined,
+          sharp.active ? program('sharpenDetail') : undefined,
+        ])
         signal.throwIfAborted()
         const dev = device!,
           encoder = dev.createCommandEncoder(),
@@ -278,11 +280,14 @@ export function createSpatialDetailGpu(
               at = ((tile.top + y - source.top) * source.width + tile.left + x - source.left) * 4
             if (actualWords[i + 3] !== sourceWords[at + 3])
               throw new Error('The GPU detail result changed source alpha.')
-            for (let c = 0; c < 3; c++)
-              if (!Number.isFinite(result[i + c]))
-                throw new Error(
-                  'The GPU detail result contains non-finite RGB; this precision domain is unsupported.',
-                )
+            if (
+              !Number.isFinite(result[i]) ||
+              !Number.isFinite(result[i + 1]) ||
+              !Number.isFinite(result[i + 2])
+            )
+              throw new Error(
+                'The GPU detail result contains non-finite RGB; this precision domain is unsupported.',
+              )
           }
         signal.throwIfAborted()
         return result

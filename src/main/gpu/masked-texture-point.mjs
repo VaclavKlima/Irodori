@@ -462,7 +462,16 @@ export async function createOrderedPointGpu(borrowed) {
         for (const { read } of reads) {
           await read.mapAsync(mapMode.READ)
           try {
-            results.push(new Uint8Array(read.getMappedRange()).slice())
+            const mapped = read.getMappedRange()
+            // Validate the status in place and copy only the owned pixels.
+            // Slicing again after unmap used to duplicate a complete F32 plane.
+            const status = spec.point && !results.length
+            if (status)
+              check(
+                new Uint32Array(mapped, 0, 1)[0] === 0,
+                'nonfinite point/composite output; no precision repair',
+              )
+            results.push(new Uint8Array(mapped, status ? 4 : 0).slice())
           } finally {
             read.unmap()
           }
@@ -590,6 +599,7 @@ export async function createOrderedPointGpu(borrowed) {
       inputs.push({ binding: 5, buffer: resident.previous }, { binding: 6, buffer: resident.union })
     }
     const result = await execute(job, signal, {
+      point: true,
       shader: shaderFor(
         kind,
         domain,
@@ -607,11 +617,9 @@ export async function createOrderedPointGpu(borrowed) {
       pixels,
       maskAtlas: packed?.plan.bases.length ? packed : undefined,
     })
-    const words = copyWords(result.results[0])
-    check(words[0] === 0, 'nonfinite point/composite output; no precision repair')
     return {
       ...result,
-      data: destination ? undefined : new Float32Array(words.slice(1).buffer),
+      data: destination ? undefined : new Float32Array(result.results[0].buffer),
       ...(root && !resident
         ? { coverage: new Float32Array(copyWords(result.results[1]).buffer) }
         : {}),

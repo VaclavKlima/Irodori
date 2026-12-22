@@ -1,3 +1,5 @@
+import { createHash, type Hash } from 'node:crypto'
+
 export interface HdrStripWriter {
   write(
     bytes: Uint8Array,
@@ -25,5 +27,27 @@ export async function writeHdrStrip(
     if (!Number.isSafeInteger(bytesWritten) || bytesWritten <= 0 || bytesWritten > remaining)
       throw new Error('Cannot write HDR strip.')
     offset += bytesWritten
+  }
+}
+
+/** Hash while the OS consumes the same immutable band. Even on error,
+ * the generator must not refill its borrowed buffer until the write ends. */
+export async function writeVerifiedStrip(
+  file: HdrStripWriter,
+  bytes: Uint8Array,
+  position: number,
+  signal: AbortSignal,
+  digest: Hash,
+) {
+  signal.throwIfAborted()
+  const pending = writeHdrStrip(file, bytes, position, signal)
+  try {
+    digest.update(bytes)
+    return {
+      byteLength: bytes.byteLength,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    }
+  } finally {
+    await pending
   }
 }

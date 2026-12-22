@@ -1,4 +1,5 @@
 import { setImmediate } from 'node:timers/promises'
+import { validateLinearRgba } from '../../shared/preview-frame'
 import type { CropGeometry } from '../../shared/crop'
 import {
   copyCropTile,
@@ -84,9 +85,7 @@ export async function* cropBands(
         }
         if (!(result instanceof Float32Array) || result.length !== tile.width * tile.height * 4)
           throw new Error('Invalid crop tile result.')
-        for (let i = 0; i < result.length; i++)
-          if (!Number.isFinite(result[i]) || (i % 4 === 3 && (result[i] < 0 || result[i] > 1)))
-            throw new Error('Invalid crop tile pixels.')
+        validateLinearRgba(result, 'Invalid crop tile pixels.')
         for (let row = 0; row < height; row++)
           strip.set(
             result.subarray(row * tile.width * 4, (row + 1) * tile.width * 4),
