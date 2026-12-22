@@ -403,6 +403,32 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     return result
   }
 
+  async renderSavedFit(
+    path: string,
+    output: string,
+    signal: AbortSignal,
+    options: ProcessingOptions,
+    publish: (progress: HdrFirstSurfaceProgress) => Promise<void>,
+    preparation: HdrRawPreparation,
+  ) {
+    this.assertIdle(await this.waitForWarmup(signal))
+    const result = await this.run<{ savedFitComplete: true }>(
+      'saved-fit',
+      path,
+      output,
+      signal,
+      options,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      publish,
+      undefined,
+      preparation,
+    ).finally(() => this.scheduleIdle())
+    if (!result.savedFitComplete) throw new Error('Missing saved Fit completion.')
+  }
+
   async statistics(
     path: string,
     frame: { width: number; height: number; sha256: string },
@@ -663,6 +689,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     clearTimeout(this.idle)
     if (this.busy || (this.captureSession && mode !== 'capture-metadata-session'))
       throw new Error('The preview worker is busy.')
+    const rawRequest = mode === 'full' || mode === 'saved-fit'
     const maskJob =
       mode === 'mask-stack-working'
         ? { jobId: randomBytes(16).toString('hex'), releaseFrame: false }
@@ -750,7 +777,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
             return
           if (value.type === 'raw-source-request' || value.type === 'raw-source-reader-ready') {
             try {
-              if (mode !== 'full' || !nativeOwner) throw new Error('Unexpected native RAW request.')
+              if (!rawRequest || !nativeOwner) throw new Error('Unexpected native RAW request.')
               if (value.type === 'raw-source-request') nativeOwner.request(value.nonce)
               else nativeOwner.readerReady(value.nonce)
             } catch (error) {
@@ -769,7 +796,11 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
             }
             const progress = value.progress
             publication = publication.then(() => {
-              if (maskJob && signal.aborted) return
+              if (maskJob && signal.aborted) {
+                if (progress.status === 'interactive-fit' && progress.lease)
+                  return this.releaseFit(progress.lease)
+                return
+              }
               return onFirstSurface(progress)
             })
             if (maskJob)
@@ -809,7 +840,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
             .then(async () => {
               if (finishing || completed) return
               signal.throwIfAborted()
-              if (!value.result && (mode === 'full' || mode === 'warmup')) {
+              if (!value.result && (rawRequest || mode === 'warmup')) {
                 if (
                   mode === 'full' &&
                   value.type === 'error' &&
@@ -866,7 +897,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
           fail(new Error('The preview worker stopped. Try again.'))
         }
         const forceCancellation =
-          mode === 'full' ||
+          rawRequest ||
           mode === 'mask-stack-working' ||
           mode === 'output-proof' ||
           mode === 'thumbnail-fallback' ||
@@ -891,7 +922,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
         signal.addEventListener('abort', aborted, { once: true })
         if (preparation) {
           try {
-            if (mode !== 'full') throw new Error('Native RAW admission requires a full request.')
+            if (!rawRequest) throw new Error('Native RAW admission requires a full request.')
             const context = { ...preparation, nonce: randomBytes(16).toString('hex') }
             nativeOwner = new NativeRawOwner({
               worker,

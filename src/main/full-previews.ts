@@ -376,7 +376,7 @@ export class FullPreviews {
     if (!fitBackingBytes(extent)) return
     if (request?.token !== token && this.editingParent?.token !== token) return
     this.lastExtent = extent
-    if (!request?.fitExtent) return
+    if (!request?.fitExtent || request.token !== token) return
     request.fitExtent = extent
     this.displayChanged()
   }
@@ -420,6 +420,11 @@ export class FullPreviews {
           reply = offer
         },
       )
+      // An interrupted optional draft must not poison future admissions.
+      // A null response makes the renderer retire this draft and its input.
+      .catch(() => {
+        reply = null
+      })
       .finally(() => {
         this.redisplaying = undefined
         this.displayChanged()
@@ -1018,14 +1023,19 @@ export class FullPreviews {
         !!this.original(id)
       )
     }
-    if (!current() || this.running || this.redisplayReservation || !this.detailAdmission) return
+    if (
+      !current() ||
+      this.running ||
+      this.redisplayReservation ||
+      !this.detailAdmission ||
+      !this.processor.renderSavedFit
+    )
+      return
     const admission = await this.detailAdmission(signal)
     const detail = resolveDetailSettings(options)
-    // The uncropped sensor preparation is temporary. Use the same LRU and
-    // protected entries as foreground work; a batch can fill the cache
-    // with geometry probes before even one edited view is generated.
-    const bytes = 512 * 1024 ** 2 + fitBackingBytes(fit)
-    const release = await this.reservePreviewDiskBytes(bytes, 'Saved Fit')
+    // Both temporary and destination pixels coexist during atomic save.
+    // Use the ordinary LRU; the active native source remains pinned.
+    const release = await this.reservePreviewDiskBytes(fitBackingBytes(fit), 'Saved Fit')
     let temp: string | undefined
     try {
       if (!current()) return
@@ -1046,7 +1056,7 @@ export class FullPreviews {
           detailSharpening: detail.detailSharpening,
         },
       }
-      await this.processor.renderFull(
+      await this.processor.renderSavedFit(
         this.original(id)!,
         directory,
         signal,
@@ -1825,6 +1835,9 @@ export class FullPreviews {
     if (fit !== undefined) {
       validateFitViewport(fit)
       if (fit.target.mode !== mode) throw new Error('Interactive Fit target changed.')
+      // Only a viewport is renderer-supplied. Never inherit lease, draft
+      // or background flags from a display hint.
+      fit = { viewport: fit.viewport, dpr: fit.dpr, target: fit.target }
     }
     if (rendererReservation !== undefined) {
       validateManagedImageBytes(rendererReservation)
@@ -3972,9 +3985,10 @@ export class FullPreviews {
     if (progress.status !== 'interactive-fit') return
     const path = join(directory, 'interactive-fit.rgba16')
     const { id, token, abort } = request
-    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    let file: FileHandle | undefined
     let adopted = false
     try {
+      file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
       const info = await file.stat()
       if (!info.isFile() || info.size !== fitBackingBytes(fit)) return
       const pixels = await file.readFile({ signal: abort.signal })
@@ -4066,8 +4080,10 @@ export class FullPreviews {
       try {
         if (!adopted && progress.lease) await this.processor.releaseFit?.(progress.lease)
       } finally {
-        await file.close()
-        await rm(path, { force: true })
+        if (file) {
+          await file.close()
+          await rm(path, { force: true })
+        }
       }
     }
   }
@@ -4264,6 +4280,7 @@ export class FullPreviews {
     this.detach(token === undefined)
     await Promise.all([
       firstDrained,
+      this.retiringFit,
       ...comparisons.map((owner) => owner.work?.catch(() => undefined)),
       this.enqueue(() => this.prune()),
     ])

@@ -8,7 +8,7 @@ import {
   releaseFit,
   enableFitRedisplay,
 } from './gpu/interactive-fit'
-import { scanHdr, sampleHdrPixel } from './processing/hdr-processing'
+import { prepareSavedFit, scanHdr, sampleHdrPixel } from './processing/hdr-processing'
 import { scanSdrDiagnostics } from './processing/sdr-diagnostics'
 import { sampleNeutralWhiteBalance } from './processing/white-balance-picker'
 import { sampleCurveTone } from './processing/curve-tone'
@@ -179,6 +179,22 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
     return
   }
   try {
+    if (data.type === 'saved-fit') {
+      if (closing || !data.nativeRaw || !data.options)
+        throw new Error('Missing saved Fit preparation.')
+      engine.releaseFrame()
+      await prepareSavedFit(
+        data.path,
+        data.output,
+        data.options,
+        gpu,
+        async (progress) => send({ type: 'first-surface', progress }),
+        () => nativeRaw.prepare(data.nativeRaw!),
+        data.nativeRaw,
+      )
+      if (!closing) send({ type: 'result', result: { savedFitComplete: true } })
+      return
+    }
     if (data.type === 'output-proof') {
       if (closing || !data.frame?.outputProof)
         throw new Error('Missing output preview decode request.')

@@ -225,6 +225,41 @@ export async function* readHdrStrips(
   }
 }
 
+/** A saved Fit uses the very same corrected RAW and optional Depth pass,
+ * but cannot publish a working asset. Do not write, hash and then delete
+ * a full-resolution linear file for each off-screen photograph. */
+export async function prepareSavedFit(
+  path: string,
+  output: string,
+  options: ProcessingOptions,
+  gpu: RawGpuRenderer,
+  publish: (progress: HdrFirstSurfaceProgress) => Promise<void>,
+  rawSource: HdrRawSourceFactory,
+  preparation: HdrRawPreparation,
+) {
+  if (
+    !options.interactiveFit?.background ||
+    !options.workingOnly ||
+    options.rawDepthParent ||
+    options.workingAsset ||
+    options.firstSurface ||
+    options.metadata.mergeMaster ||
+    options.retouch?.length
+  )
+    throw new Error('Invalid saved Fit source.')
+  await prepare(
+    path,
+    output,
+    options,
+    gpu,
+    process.env.IRODORI_PREVIEW_BACKEND ?? 'auto',
+    publish,
+    rawSource,
+    preparation,
+    'fit',
+  )
+}
+
 async function prepare(
   path: string,
   output: string,
@@ -235,6 +270,7 @@ async function prepare(
   onFirstSurface?: (progress: HdrFirstSurfaceProgress) => Promise<void>,
   rawSource?: HdrRawSourceFactory,
   rawPreparation?: HdrRawPreparation,
+  destination: 'native' | 'fit' = 'native',
 ) {
   if (!['auto', 'gpu'].includes(backend))
     throw new Error('The CPU RAW preparation override was retired.')
@@ -305,7 +341,7 @@ async function prepare(
       const { device, adapter } = await gpu.mergeDevice()
       await captureFit({ device, adapter, data, width, height, flip: 0 }, maskGeometry, signal)
     }
-    await writeNative(output, data, asset, timings)
+    if (destination === 'native') await writeNative(output, data, asset, timings)
   }
   const parent = options.rawDepthParent
   if (parent) {

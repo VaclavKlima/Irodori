@@ -1216,6 +1216,12 @@ function CurrentPhotoPreview({
   const early = fitPaint ? 'interactive-fit' : editedFrame?.source
   const earlyVisible = early !== undefined
   const fitEditRevision = fitAvailable ? editableFit?.revision : undefined
+  const interruptedFit = !!editableFit && !fitAvailable && gesturing
+  useLayoutEffect(() => {
+    // A pressure revocation or a lost draft device must not strand an
+    // accepted input when its disabled range stops receiving pointer-up.
+    if (interruptedFit) onPresentationFailure()
+  }, [interruptedFit, onPresentationFailure])
   useLayoutEffect(() => {
     update({ fitEditRevision })
     return () => update({ fitEditRevision: undefined })

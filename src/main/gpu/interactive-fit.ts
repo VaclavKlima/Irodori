@@ -285,7 +285,7 @@ export function interactiveFitLevel(
   // A live lease can outlast the initial viewport. Start at the finest
   // reduced grid the same plane budget admits, not a thumbnail-sized mip
   // that cannot cover a later enlarged Fit.
-  if (allowRedisplay) level = 1
+  if (process.platform === 'darwin' && allowRedisplay) level = 1
   for (; level <= 4; level++) {
     const width = image.width >> level,
       height = image.height >> level
@@ -303,6 +303,7 @@ interface FitLayers {
   data: Float32Array<ArrayBuffer>
   parameters: AdjustmentParameters
   whiteBalance: HdrWorkingAsset['whiteBalance']
+  edges?: MaskFitSession['edges']
 }
 
 // The lease holds only reduced data, never the full source or RAW loan.
@@ -319,14 +320,18 @@ let retained:
     }
   | undefined
 
-export async function releaseFit(id?: string) {
-  if (!retained || (id && id !== retained.id)) return
+let fitDrain = Promise.resolve()
+export function releaseFit(id?: string) {
+  // The expiry timer and the parent's revocation can cross. A receipt
+  // must wait for the real fence even if expiry has removed the handle.
+  if (!retained || (id && id !== retained.id)) return fitDrain
   const { device } = retained
   clearTimeout(retained.expiry)
   retained.controller.abort()
   retained.texture.destroy()
   retained = undefined
-  await device.queue.onSubmittedWorkDone().catch(() => undefined)
+  fitDrain = device.queue.onSubmittedWorkDone().catch(() => undefined)
+  return fitDrain
 }
 
 // Only the long-lived preview worker accepts retarget messages. Direct
@@ -359,7 +364,10 @@ export async function redisplayFit(id: string, fit: FitDisplay, output: string) 
   }
   // The filtered input, retained texture, padded staging, point scratch
   // and transfer all fit inside the previously charged redisplay reserve.
-  const baseEstimatedRamBytes = size * 2 + (layers ? layers.data.byteLength + 16 * 1024 ** 2 : 0)
+  const baseEstimatedRamBytes =
+    size * 2 +
+    (layers ? layers.data.byteLength + 16 * 1024 ** 2 : 0) +
+    (layers?.edges ? 128 * 1024 ** 2 : 0)
   const baseEstimatedGpuBytes = size * 3
   const renderer = new RawGpuRenderer()
   let queue: GPUQueue | undefined
@@ -392,6 +400,7 @@ export async function redisplayFit(id: string, fit: FitDisplay, output: string) 
               width,
               height,
               data: layers.data,
+              edgeCache: layers.edges,
               adjustments,
               maskParameters: adjustments,
               domain: 'scene-linear',
@@ -498,6 +507,7 @@ export async function publishInteractiveFit(
   } catch (error) {
     // Never unlink the winner of an exclusive-create collision. The worker
     // owns this request directory, but only the file it actually created.
+    if (result.lease) await releaseFit(result.lease)
     if (owned) {
       try {
         const current = await lstat(path)
@@ -774,6 +784,19 @@ async function renderFit(
   const admission = { policy, reservation }
   if (spatial && !detailFrameMemoryPlan({ width, height }, admission, true, plane).gpuAccepted)
     return
+  // The projected edge cache is independent of Exposure and WB. Only
+  // retain the already generated coverage when both the cold computation
+  // and a later reconversion can afford its bounded encoded storage.
+  const edgeCache: MaskFitSession['edges'] | undefined =
+    session?.edges ??
+    (process.platform === 'darwin' &&
+    allowRedisplay &&
+    retainDisplay &&
+    roots.length &&
+    reservation.ramBytes + FIT_REDISPLAY_RESERVE.ramBytes <= policy.ram.effectiveBytes &&
+    size * 12 + plane * 3 + 160 * 1024 ** 2 <= FIT_REDISPLAY_RESERVE.ramBytes
+      ? new Map()
+      : undefined)
   const scopes = ['out-of-memory', 'internal', 'validation'] as const
   for (const filter of scopes) device.pushErrorScope(filter)
   let texture: GPUTexture | undefined
@@ -854,7 +877,7 @@ async function renderFit(
             admission,
             adjustments,
             maskParameters,
-            edgeCache: session?.edges,
+            edgeCache,
             whiteBalance: hdrAdjustmentMatrix(adjustments, whiteBalance) ?? undefined,
           }
           await point.composeFit(job, level, signal, texture!)
@@ -874,7 +897,7 @@ async function renderFit(
         data.buffer.byteLength <= 32 * 1024 ** 2 &&
         Buffer.byteLength(JSON.stringify(projected)) * 4 <= 16 * 1024 ** 2
       )
-        layers = { data, parameters: projected, whiteBalance }
+        layers = { data, parameters: projected, whiteBalance, edges: edgeCache }
       if (!roots.length)
         device.queue.writeTexture({ texture }, data, { bytesPerRow: width * 16 }, [width, height])
       const image = { width: crop.width, height: crop.height }

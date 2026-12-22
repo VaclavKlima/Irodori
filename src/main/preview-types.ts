@@ -198,6 +198,7 @@ export type PreviewWorkerRequest =
         | 'thumbnail'
         | 'thumbnail-fallback'
         | 'full'
+        | 'saved-fit'
         | 'metadata'
         | 'capture-metadata'
         | 'capture-metadata-session'
@@ -249,6 +250,7 @@ export type PreviewWorkerResponse =
         | import('./processing/detail-preparation').DetailPreparationResult
         | import('./processing/mask-stack-preparation').MaskStackPreparationResult
         | PreviewWarmResult
+        | { savedFitComplete: true }
         | import('./export/proof-decode').OutputProofDecoded
         | import('../shared/capture-sequence').CaptureMetadata
     }
@@ -394,6 +396,14 @@ export interface FullPreviewResult {
 
 export interface FullPreviewProcessor {
   readonly retainedMaskBytes?: number
+  renderSavedFit?(
+    path: string,
+    output: string,
+    signal: AbortSignal,
+    options: ProcessingOptions,
+    publish: (progress: HdrFirstSurfaceProgress) => Promise<void>,
+    preparation: HdrRawPreparation,
+  ): Promise<void>
   redisplayFit?(
     lease: string,
     fit: import('../shared/edited-view').FitDisplay,
