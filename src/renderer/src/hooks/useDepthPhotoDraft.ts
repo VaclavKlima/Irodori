@@ -39,7 +39,7 @@ export function useDepthPhotoDraft(
   const current = useRef<Surface | undefined>(undefined)
   // An accepted control edit retires the normal canvas, not the verified
   // upstream image. Keep the last displayed identity only for this surface.
-  const anchor = useRef<string | undefined>(undefined)
+  const [anchor, setAnchor] = useState<string>()
   const gesture = useRef<PhotoGesture | undefined>(undefined)
   const enabled =
     allowed &&
@@ -71,7 +71,7 @@ export function useDepthPhotoDraft(
     let active: Surface | undefined
     const fail = (reason: unknown) => {
       if (signal.aborted) return
-      anchor.current = undefined
+      setAnchor(undefined)
       gesture.current = undefined
       hide()
       active?.close()
@@ -122,7 +122,7 @@ export function useDepthPhotoDraft(
     return () => {
       controller.abort()
       current.current = undefined
-      anchor.current = undefined
+      setAnchor(undefined)
       gesture.current = undefined
       hide()
       active?.close()
@@ -132,32 +132,52 @@ export function useDepthPhotoDraft(
     // The generation changes on a control write. Only immutable source,
     // geometry, corrected stroke content, parameters and display own the pass.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, draft.draftId, draft.gridIdentity, mapKey, state, parameters, target.generation])
+  }, [
+    enabled,
+    draft.photoId,
+    draft.draftId,
+    draft.expectedRevision,
+    draft.gridIdentity,
+    mapKey,
+    state,
+    parameters,
+    target.generation,
+  ])
+
+  // Capture the verified *normal* drawing independently of projection setup.
+  // An accepted focus edit can retire the main canvas before the upstream
+  // projection's IPC reply arrives. The projection owner above revokes this
+  // anchor on changes to the draft, map, recipe, geometry or display.
+  useLayoutEffect(() => {
+    if (!enabled || !mapKey || !photoReady || source?.generation !== draft.generation) return
+    const data = main.current?.dataset
+    const verified =
+      data?.targetGeneration === String(target.generation) &&
+      data.quality === 'normal' &&
+      data.presentedSourceIdentity?.includes(`/library/${draft.photoId}/`) &&
+      data.requestedSourceIdentity === data.presentedSourceIdentity &&
+      data.presentedSettingsRevision === String(draft.expectedRevision)
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the normal canvas is only authoritative after commit
+    setAnchor(verified ? data.presentedSourceIdentity : undefined)
+  }, [enabled, mapKey, source, photoReady, main, draft, parameters, state, target.generation])
 
   const feedback = depth.feedback
   useLayoutEffect(() => {
     const c = canvas.current
-    if (!enabled || !c || !presenter || presenter !== current.current || !source) {
+    if (!enabled || !c || !presenter || presenter !== current.current || !source || !anchor) {
       gesture.current = undefined
       hide()
       return
     }
-    if (photoReady) {
-      const data = main.current?.dataset
-      anchor.current =
-        data?.targetGeneration === String(target.generation)
-          ? data.presentedSourceIdentity
-          : undefined
-    }
-    const identity = anchor.current
+    const identity = anchor
     const live = feedback?.generation === draft.generation ? feedback : undefined
     // Never use an old corrected map for a different stroke generation.
     // During the short surface refresh keep the last submitted photo.
-    if (source.generation !== draft.generation && !photoReady) {
+    if (source.generation !== draft.generation) {
       if (gesture.current) gesture.current.pending = undefined
       return
     }
-    if (!identity || (!live && (photoReady || !gesture.current))) {
+    if (!live && photoReady) {
       gesture.current = undefined
       hide()
       return
@@ -166,9 +186,9 @@ export function useDepthPhotoDraft(
     // while their native render is still outstanding.
     const controls = live?.controls ?? draft.controls
     const recipe = JSON.stringify(controls)
-    if (!live && gesture.current?.recipe === recipe) return
     if (gesture.current?.generation !== draft.generation || gesture.current.source !== identity)
       gesture.current = undefined
+    if (!live && gesture.current?.recipe === recipe) return
     const owner: PhotoGesture = (gesture.current ??= {
       id: crypto.randomUUID(),
       source: identity,
@@ -213,10 +233,11 @@ export function useDepthPhotoDraft(
       })
     if (owner.busy && live && !live.released) owner.pending = run
     else run()
-  }, [feedback, draft, main, enabled, photoReady, presenter, source, target.generation])
+  }, [feedback, draft, anchor, enabled, photoReady, presenter, source, target.generation])
   return {
     canvas,
     failure,
-    ready: !!presenter,
+    ready:
+      enabled && !!presenter && !!anchor && !failure && source?.generation === draft.generation,
   }
 }

@@ -156,6 +156,8 @@ export function hdrPresentationIdentity(
 }
 
 interface DisposableSurface {
+  readonly width: number
+  readonly height: number
   destroy: () => void
 }
 export interface CompletedHdrPresentation<Surface extends DisposableSurface> {
@@ -245,6 +247,8 @@ export class HdrPresentationCache<Surface extends DisposableSurface> {
       completed.serial < 1 ||
       completed.width !== identity.width ||
       completed.height !== identity.height ||
+      completed.surface.width !== identity.width ||
+      completed.surface.height !== identity.height ||
       this.owned.has(completed.surface) ||
       !this.canRetain(identity)
     )
@@ -278,6 +282,8 @@ export class HdrPresentationCache<Surface extends DisposableSurface> {
       !entry ||
       entry.device !== device ||
       !this.valid(identity) ||
+      entry.surface.width !== identity.width ||
+      entry.surface.height !== identity.height ||
       entry.identity.width !== identity.width ||
       entry.identity.height !== identity.height ||
       entry.identity.byteLength !== identity.byteLength

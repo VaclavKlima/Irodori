@@ -192,6 +192,9 @@ export interface HdrFrameTimings {
 interface PresentationRequest {
   image: Size
   viewport: Size
+  dpr: number
+  width: number
+  height: number
   view: View
   parameters: AdjustmentParameters
   target: DisplayTarget
@@ -911,7 +914,7 @@ export class HdrPresenter {
       image: snapshot.image,
       viewport: snapshot.viewport,
       view: snapshot.view,
-      dpr: window.devicePixelRatio || 1,
+      dpr: rendered?.dpr ?? (window.devicePixelRatio || 1),
     })
     if (!identity || !state.recipe || mode !== 'after' || (rendered?.ranges ?? this.hdrRanges))
       return identity
@@ -920,7 +923,7 @@ export class HdrPresenter {
       snapshot.viewport,
       snapshot.view,
       target,
-      window.devicePixelRatio || 1,
+      rendered?.dpr ?? (window.devicePixelRatio || 1),
     )
     return {
       ...identity,
@@ -931,10 +934,16 @@ export class HdrPresenter {
     }
   }
   private retainCompleted(completed: NonNullable<HdrPresenter['completedSurface']>) {
+    if (
+      this.deviceLost ||
+      this.sourceFailed ||
+      completed.identity.key !== this.presentationIdentity()?.key
+    )
+      return false
     return presentationCache.retain(this.device!, completed.identity, {
       surface: completed.surface,
-      width: completed.identity.width,
-      height: completed.identity.height,
+      width: completed.surface.width,
+      height: completed.surface.height,
       completed: true,
       quality: 'normal',
       transient: false,
@@ -2378,9 +2387,13 @@ export class HdrPresenter {
     this.refinementPending = false
     const requestedAt = performance.now()
     const sourceIdentity = this.frame.identity ?? this.frame.hdr!.sha256
+    const dpr = window.devicePixelRatio || 1
     let snapshot: PresentationRequest = {
       image: { ...image },
       viewport: { ...viewport },
+      dpr,
+      width: Math.max(1, Math.round(viewport.width * dpr)),
+      height: Math.max(1, Math.round(viewport.height * dpr)),
       view: { ...view },
       parameters,
       target: structuredClone(this.target),
@@ -2507,6 +2520,19 @@ export class HdrPresenter {
     } finally {
       this.gpuTimings?.finish(gpuFrame, imagePresented)
     }
+    // A monitor's scale may change before its resize or target notification.
+    // Don't wait for that event, and don't enqueue over newer input.
+    if (
+      !imagePresented &&
+      this.ready &&
+      this.view &&
+      !this.abort.signal.aborted &&
+      !this.deviceLost &&
+      !this.queue.hasPending &&
+      request.value.dpr !== (window.devicePixelRatio || 1)
+    ) {
+      this.draw(this.view.image, this.view.viewport, this.view.view, this.view.parameters)
+    }
     if (this.interactivePrecision && request.value.handoff) {
       if (!imagePresented)
         this.gestureHandoff.invalidateQueued(request.value.handoff.id, request.value.inputSerial)
@@ -2517,6 +2543,14 @@ export class HdrPresenter {
   }
   private requestSuperseded(request: HdrEditRequest<PresentationRequest>) {
     if (this.queue.superseded(request)) return true
+    const { dpr, viewport, target } = request.value
+    if (
+      dpr !== (window.devicePixelRatio || 1) ||
+      target.generation !== this.target.generation ||
+      viewport.width !== this.view?.viewport.width ||
+      viewport.height !== this.view.viewport.height
+    )
+      return true
     if (!this.interactivePrecision) return false
     const { handoff, context, parameters, epoch } = request.value
     // Only the exact owned final snapshot may cross its own accepted epoch transition.
@@ -2606,10 +2640,8 @@ export class HdrPresenter {
         ramBytes: (CREATIVE_COLOR_PARAMETER_BYTES + TONE_CURVE_PARAMETER_BYTES) * 6,
         vramBytes: (CREATIVE_COLOR_PARAMETER_BYTES + TONE_CURVE_PARAMETER_BYTES) * 2,
       }
-    const device = this.device!,
-      dpr = window.devicePixelRatio || 1
-    const width = Math.max(1, Math.round(viewport.width * dpr)),
-      height = Math.max(1, Math.round(viewport.height * dpr))
+    const device = this.device!
+    const { width, height, dpr } = request.value
     const memoryPlan = this.presentationMemory(
         this.frame!,
         width,
@@ -3140,7 +3172,7 @@ export class HdrPresenter {
     if (this.restoring) await this.restoring
     if (this.abort.signal.aborted || this.deviceLost || this.requestSuperseded(request))
       return false
-    const { viewport, view, parameters, target, mode, ranges, inputSerial } = request.value
+    const { view, parameters, target, mode, ranges, inputSerial } = request.value
     const confirmed = () =>
       !this.previewPolicy.presentationCache ||
       (!!this.presentationState &&
@@ -3153,9 +3185,14 @@ export class HdrPresenter {
     if (this.frame?.hdr?.preparedMasks) this.canvas.dataset.textureDrawStage = 'present-pending'
     const { timings } = rendered
     const submitting = performance.now()
-    const dpr = window.devicePixelRatio || 1
-    const width = Math.max(1, Math.round(viewport.width * dpr)),
-      height = Math.max(1, Math.round(viewport.height * dpr))
+    const { width, height } = request.value
+    const surface = this.surface
+    if (!surface || surface.width !== width || surface.height !== height) {
+      this.surfaceSize = ''
+      if (!this.queue.hasPending && this.view)
+        this.draw(this.view.image, this.view.viewport, this.view.view, this.view.parameters)
+      return false
+    }
     const device = this.device!,
       deviceQueue = device.queue,
       encoder = device.createCommandEncoder()
@@ -3213,13 +3250,18 @@ export class HdrPresenter {
       !this.abort.signal.aborted &&
       !this.deviceLost &&
       !this.requestSuperseded(request) &&
+      this.surface === surface &&
+      surface.width === width &&
+      surface.height === height &&
+      this.canvas.width === width &&
+      this.canvas.height === height &&
       confirmed() &&
       (!reuseCanvas || (this.cachedPaintReceipt === cachedReceipt && this.cachedCanvasCurrent()))
     try {
       if (retentionMethod === 'raw-half-cpu' && this.retainedCanvas) {
         const copying = performance.now()
         // Copy the exact encoded output, not Chromium's expiring drawing buffer.
-        raw = this.recovery.encode(device, encoder, this.surface!, width, height)
+        raw = this.recovery.encode(device, encoder, surface, width, height)
         timings.retainedCopyMs = performance.now() - copying
       }
       deviceQueue.submit([encoder.finish()])

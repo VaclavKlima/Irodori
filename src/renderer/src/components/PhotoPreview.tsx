@@ -1455,12 +1455,12 @@ function CurrentPhotoPreview({
     (owner: PreviewPresenter | HdrPresenter) => {
       if (working) {
         if (owner instanceof HdrPresenter) {
-          if (
-            full.preview?.format === 'hdr-working' &&
-            full.preview.firstSurfacePolicy &&
-            firstSurfacePolicyOwner.current !== owner
-          ) {
-            owner.setFirstSurfacePolicy(full.preview.firstSurfacePolicy)
+          if (firstSurfacePolicyOwner.current !== owner) {
+            // Freeze once, at the first bind. A later source reply (e.g. a
+            // capability refresh during Retry GPU) cannot replace a live
+            // presenter's independently admitted resource policy.
+            if (full.preview?.format === 'hdr-working' && full.preview.firstSurfacePolicy)
+              owner.setFirstSurfacePolicy(full.preview.firstSurfacePolicy)
             firstSurfacePolicyOwner.current = owner
           }
           owner.setWorking(

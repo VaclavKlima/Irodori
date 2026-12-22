@@ -492,7 +492,7 @@ test('only completed exact normal frames transfer ownership; all bypasses preser
     cache = new HdrPresentationCache(),
     device = {},
     key = identity()
-  const failures: Partial<CompletedHdrPresentation<{ destroy: () => void }>>[] = [
+  const failures: Partial<ReturnType<typeof frame>>[] = [
     { completed: false },
     { quality: 'draft' },
     { transient: true },
