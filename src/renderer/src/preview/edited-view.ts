@@ -162,6 +162,7 @@ export async function saveEditedView(
 // Coalesce repeated draws and slider commits. The supplier only lends the matching
 // recovery plane for the synchronous bridge copy; it may be recycled immediately.
 let saving = false
+let pendingSave: (() => void) | undefined
 export function persistEditedView(
   view: EditedView,
   ramLimit: number,
@@ -169,23 +170,40 @@ export function persistEditedView(
 ) {
   if (view.scaled) return () => {}
   let cancelled = false
-  const timer = setTimeout(() => {
-    if (saving) return
+  let ready = false
+  const start = () => {
+    if (!ready || saving || pendingSave !== start) return
+    pendingSave = undefined
     saving = true
-    void diskViewRef(view)
-      .then(async (ref) => {
-        if (cancelled) return
+    void Promise.all([diskViewRef(view), window.irodori.getResourcePolicy(null)])
+      .then(async ([ref, policy]) => {
+        const bytes = view.width * view.height * 8
+        if (
+          cancelled ||
+          pendingSave ||
+          view.dpr !== (window.devicePixelRatio || 1) ||
+          liveRendererImageBytes().ramBytes + bytes * 3 >
+            Math.min(ramLimit, policy.ram.effectiveBytes)
+        )
+          return
         const data = pixels()
-        if (!data || liveRendererImageBytes().ramBytes + data.byteLength * 3 > ramLimit) return
+        if (data?.byteLength !== bytes) return
         await saveEditedView(ref, data, view.histogram)
       })
       .catch(() => undefined)
       .finally(() => {
         saving = false
+        pendingSave?.()
       })
+  }
+  pendingSave = start
+  const timer = setTimeout(() => {
+    ready = true
+    start()
   }, 350)
   return () => {
     cancelled = true
+    if (pendingSave === start) pendingSave = undefined
     clearTimeout(timer)
   }
 }

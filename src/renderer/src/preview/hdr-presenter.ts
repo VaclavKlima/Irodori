@@ -3455,7 +3455,16 @@ export class HdrPresenter {
         this.cancelViewSave = persistEditedView(
           completedIdentity.editedView,
           this.presentationHeadroom!.limits.ramBytes,
-          () => this.recovery.pixelsFor(serial),
+          () =>
+            !this.abort.signal.aborted &&
+            !this.deviceLost &&
+            !this.sourceFailed &&
+            this.completedSurface?.serial === serial &&
+            this.presentationIdentity()?.key === completedIdentity.key &&
+            this.canvas.width === width &&
+            this.canvas.height === height
+              ? this.recovery.pixelsFor(serial)
+              : undefined,
         )
       }
     }

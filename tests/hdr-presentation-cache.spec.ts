@@ -55,6 +55,7 @@ test('a busy preview save drains only the newest still eligible serial without a
   const supplied: number[] = []
   const prior = Object.getOwnPropertyDescriptor(globalThis, 'window')
   let release!: () => void
+  let effectiveBytes = 1024 ** 2
   let next = 0
   const queue = (limit = 1024 ** 2) => {
     const serial = ++next
@@ -74,6 +75,7 @@ test('a busy preview save drains only the newest still eligible serial without a
     configurable: true,
     value: {
       irodori: {
+        getResourcePolicy: async () => ({ ram: { effectiveBytes } }),
         saveEditedView: async (_: unknown, pixels: Uint8Array) => {
           const serial = pixels[0]
           saved.push(serial)
@@ -94,14 +96,16 @@ test('a busy preview save drains only the newest still eligible serial without a
       const cancelB = queue()
       await wait(400)
       cancelB()
-      const cancelC = queue(mode === 'pressure' ? 1 : undefined)
+      const cancelC = queue()
       await wait(400)
       expect(supplied.at(-1)).toBe(base + 1)
       if (mode === 'navigate') cancelC()
+      if (mode === 'pressure') effectiveBytes = 1
       release()
       if (mode === 'navigate' || mode === 'pressure') {
         await wait(80)
         expect(saved.at(-1)).toBe(base + 1)
+        expect(supplied.at(-1)).toBe(base + 1)
       } else await expect.poll(() => saved.at(-1)).toBe(base + 3)
       expect(saved).not.toContain(base + 2)
     }
