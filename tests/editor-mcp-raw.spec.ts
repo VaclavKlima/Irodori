@@ -49,7 +49,10 @@ test(
         const changes = new MutationObserver(() => {
           const d = canvas.dataset
           const value = JSON.parse(d.whiteBalance ?? '{}').kelvin
-          const sample = samples.findLast((x) => x.value === value)
+          const sample = samples
+            .slice()
+            .reverse()
+            .find((x) => x.value === value)
           const serial = d.completedEditSerial
           if (!sample || !serial || sample.seen) return
           requestAnimationFrame(() => {
@@ -204,7 +207,7 @@ test(
           await edit('update_edits', {
             patch: {
               exposureEv: i % 8 ? -0.5 : 0.5,
-              whiteBalance: { mode: 'custom', kelvin: 5100 + i * 10, tint: 4 },
+              whiteBalance: { mode: 'custom', kelvin: 5100 + i * 50, tint: 4 },
             },
           })
         if (i % 4 === 1)
@@ -214,6 +217,9 @@ test(
         if (i % 4 === 2) await edit('undo_edit')
         if (i % 4 === 3) await edit('redo_edit')
       }
+      const last = start + 10000 - performance.now()
+      if (last > 0) await wait(last)
+      await edit('update_edits', { patch: { contrast: 9 } })
       const stale = await client.callTool({
         name: 'irodori_update_edits',
         arguments: { photoId, expectedRevision: 0, patch: { exposureEv: 4 } },
@@ -221,7 +227,8 @@ test(
       expect(stale.isError).toBe(true)
       const history = await page.evaluate((id) => window.irodori.getEditHistory(id), photoId)
       expect(history.revision).toBe(revision)
-      expect(history.cursor).toBe(12)
+      expect(history.cursor).toBe(13)
+      expect(history.settings.contrast).toBe(9)
       expect(history.settings.maskStack[0]).toMatchObject({ id, texture: -20 })
       const elapsed = performance.now() - start
       await expect(canvas).toHaveAttribute('data-presented-settings-revision', String(revision), {

@@ -550,7 +550,7 @@ async function checkNavigation(irodori: DesktopSession, info: TestInfo) {
             via,
             blank,
             elapsed: performance.now() - start,
-            viewport: [main.clientWidth, main.clientHeight, devicePixelRatio],
+            viewport: [innerWidth, innerHeight, devicePixelRatio],
           }
         },
         { photo, interval: 100 * (1 + (i % 3)) },
@@ -778,6 +778,11 @@ for (const withDepth of [false, true])
             { id: raw.id, revision },
           )
         const diagnostics = await page.evaluate(() => window.irodori.getPreviewDiagnostics())
+        // The native receipt can precede Chromium's compositor. The timing
+        // above is frozen; sample actual pixels only after a paint opportunity.
+        await page.evaluate(
+          () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+        )
         const viewport = await main.boundingBox()
         const digest = await (
           await app.browserWindow(page)
@@ -812,6 +817,7 @@ for (const withDepth of [false, true])
         description: JSON.stringify(samples),
       })
       expect(samples[1].provenance).toBe('native')
+      expect(samples[0].source?.split(':').at(-1)).toEqual(samples[1].source?.split(':').at(-1))
       expect(samples[0].digest).toBe(samples[1].digest)
     },
   )
