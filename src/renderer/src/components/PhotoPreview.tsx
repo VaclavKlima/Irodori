@@ -1663,9 +1663,31 @@ function CurrentPhotoPreview({
     !authoredHdr &&
     !working?.hdr &&
     !suspended
+  const [rasterGesture, setRasterGesture] = useState<{
+    frame: NonNullable<typeof rasterFrame>
+    recipe: string
+    revision: number
+    expected: AdjustmentParameters
+  }>()
+  const matchingSuccessor =
+    !!rasterGesture &&
+    !!fitAfter &&
+    rasterGesture.frame === rasterFrame &&
+    rasterFrame.fitAfter === fitAfter &&
+    geometryRevision === rasterGesture.revision + 1 &&
+    (!confirmedEdits ||
+      (confirmedEdits.revision === geometryRevision &&
+        rasterRecipe === rasterGesture.recipe &&
+        sameAdjustments(rasterGesture.expected, providedAdjustments)))
+  const recoveringRaster = matchingSuccessor && rasterFrame.key !== canvasKey
+  const keepingRelease = matchingSuccessor && holdingRaster
   useLayoutEffect(() => {
     const active = presenter.current
     if (!(active instanceof PreviewPresenter)) return
+    // The final draw may still be awaiting its fence when the catalog
+    // acknowledges the edit. A retained canvas owns this handoff too.
+    // Keep its receipt until setWorking installs the matching replacement.
+    if (keepingRelease) return
     if (!liveTexture || !confirmedEdits) {
       active.endTextureDraft()
       return
@@ -1679,6 +1701,7 @@ function CurrentPhotoPreview({
     if (releasingTexture) active.commitTextureDraft()
   }, [
     liveTexture,
+    keepingRelease,
     releasingTexture,
     providedAdjustments,
     confirmedEdits,
@@ -1686,23 +1709,6 @@ function CurrentPhotoPreview({
     editingEpoch,
     presenterGeneration,
   ])
-  const [rasterGesture, setRasterGesture] = useState<{
-    frame: NonNullable<typeof rasterFrame>
-    recipe: string
-    revision: number
-    expected: AdjustmentParameters
-  }>()
-  const recoveringRaster =
-    !!rasterGesture &&
-    !!fitAfter &&
-    rasterGesture.frame === rasterFrame &&
-    rasterFrame.fitAfter === fitAfter &&
-    rasterFrame.key !== canvasKey &&
-    geometryRevision === rasterGesture.revision + 1 &&
-    (!confirmedEdits ||
-      (confirmedEdits.revision === geometryRevision &&
-        rasterRecipe === rasterGesture.recipe &&
-        sameAdjustments(rasterGesture.expected, providedAdjustments)))
   if (holdingRaster && confirmedEdits && releasingTexture && rasterRecipe) {
     if (rasterGesture?.frame !== rasterFrame)
       setRasterGesture({

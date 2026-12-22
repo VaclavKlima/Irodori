@@ -521,11 +521,17 @@ async function checkNavigation(irodori: DesktopSession, info: TestInfo) {
           let first: number | undefined,
             blank = 0,
             via: string | undefined
-          const main = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
           const visible = (c: HTMLElement) =>
             c.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
           do {
             await new Promise(requestAnimationFrame)
+            // Selection remounts the viewport. The detached old element
+            // reports zero extent and cannot witness a newly painted image.
+            const main = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')
+            if (!main) {
+              blank++
+              continue
+            }
             const surfaces = Array.from(
               main.querySelectorAll<HTMLElement>(
                 '[data-testid="main-preview"],[data-testid="edited-view"],[data-testid="retained-preview"],[data-testid="bitmap-handoff"],[data-testid="preview-placeholder"]',
@@ -544,6 +550,7 @@ async function checkNavigation(irodori: DesktopSession, info: TestInfo) {
               via = ready.dataset.cache ?? 'native'
             }
           } while (performance.now() - start < interval)
+          const current = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
           return {
             start,
             interval,
@@ -552,7 +559,7 @@ async function checkNavigation(irodori: DesktopSession, info: TestInfo) {
             blank,
             elapsed: performance.now() - start,
             viewport: [innerWidth, innerHeight, devicePixelRatio],
-            photoViewport: [main.clientWidth, main.clientHeight],
+            photoViewport: [current.clientWidth, current.clientHeight],
           }
         },
         { photo, interval: 100 * (1 + (i % 3)) },

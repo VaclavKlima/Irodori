@@ -177,6 +177,8 @@ export const PREVIEW_VERSION = PREVIEW_ASSET_VERSION
 const hashPattern = /^[a-f0-9]{64}$/
 const tokenPattern = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 interface Entry extends FullPreviewResult, PreparedPreviewLineage {
+  /** Origin of a prepared stack, not work repeated on a cache hit. */
+  maskTimings?: Record<string, number>
   variant: string
   sourceKey?: string
   id: string
@@ -2811,6 +2813,9 @@ export class FullPreviews {
       renderId = flags.workingOnly
         ? `${renderingIdentity!}${entry.maskStackFiles ? `-${entry.maskStackFiles.key}` : ''}`
         : entry.renderId
+    // The editing request reopens the just-prepared bitmap's stack.
+    // Preserve the work that produced it, not just the subsequent hit.
+    if (maskTimings && entry.maskStackFiles) entry.maskTimings = maskTimings
     if (!flags.background)
       this.diagnostics = {
         photoId: id,
@@ -2821,7 +2826,7 @@ export class FullPreviews {
         loadingStage: 'prepared',
         timings: {
           ...sourceEntry.diagnostics?.timings,
-          ...maskTimings,
+          ...entry.maskTimings,
           preparationMs: performance.now() - flags.started,
         },
       }
