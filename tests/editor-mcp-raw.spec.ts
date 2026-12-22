@@ -380,9 +380,12 @@ test('RAW editing MCP combines white balance, lens and light history, statistics
       )
       .toMatchObject({ photoId, revision: 1, colorSpace: 'srgb', dynamicRange: 'sdr' })
     await irodori.page.getByRole('button', { name: 'Undo', exact: true }).click()
+    // Undo restores the whole edit, not the previously visible Inspector tab.
+    await openInspectorTool(irodori.page, 'Light')
     await expect(irodori.page.getByRole('spinbutton', { name: 'Exposure value' })).toHaveValue(
       '0.00',
     )
+    await openInspectorTool(irodori.page, 'Lens corrections')
     await expect(
       irodori.page.getByRole('checkbox', { name: 'Distortion', exact: true }),
     ).toBeChecked()
