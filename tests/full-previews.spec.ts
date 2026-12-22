@@ -13,7 +13,11 @@ import {
 } from '../src/main/native-mask-controller'
 import { PreviewEngine } from '../src/main/preview-engine'
 import { DepthParentIntegrityError } from '../src/main/preview-types'
-import { workingSourceIdentity } from '../src/main/working-assets'
+import {
+  validateWorkingAsset,
+  WorkingAssetIntegrityError,
+  workingSourceIdentity,
+} from '../src/main/working-assets'
 import type {
   FullPreviewProcessor,
   FullPreviewResult,
@@ -1685,6 +1689,47 @@ function nativePreparationPolicy(ramMiB: number, revision: number) {
     revision,
   )
 }
+
+test('a generated HDR file removed before open or during strip validation is a typed miss', async () => {
+  const path = test.info().outputPath('generated.f32')
+  const bytes = Buffer.alloc(16 * 128 * 16)
+  const hdr = workingAsset(bytes, 16, 128)
+  const asset = {
+    hdr,
+    width: hdr.width,
+    height: hdr.height,
+    path,
+    byteLength: bytes.length,
+    sha256: hdr.sha256,
+    transform: srgbTransform,
+  }
+  const signal = new AbortController().signal
+  const read = () => validateWorkingAsset(asset, signal, new Uint8Array(bytes.length))
+  const missing = () => expect(read()).rejects.toMatchObject({ missing: true })
+  await missing()
+  await writeFile(path, bytes)
+  // Remove the file after the handle is open, as soon as the first verified
+  // strip is consumed. The open descriptor may still return every byte.
+  const strips = hdr.strips
+  const { unlinkSync } = await import('node:fs')
+  Object.defineProperty(strips, Symbol.iterator, {
+    value: function* () {
+      yield strips[0]
+      unlinkSync(path)
+      yield strips[1]
+    },
+    configurable: true,
+  })
+  await missing()
+  Reflect.deleteProperty(strips, Symbol.iterator)
+  await writeFile(path, Buffer.alloc(bytes.length, 7))
+  await expect(read()).rejects.toBeInstanceOf(WorkingAssetIntegrityError)
+  await expect(read()).rejects.toThrow(/damaged.*strip/i)
+  const cancelled = new AbortController()
+  cancelled.abort()
+  await rm(path)
+  await expect(validateWorkingAsset(asset, cancelled.signal)).rejects.toBe(cancelled.signal.reason)
+})
 
 test('only a typed missing Depth parent retries; a pinned replacement and original errors survive', async () => {
   const cache = new FullPreviews(test.info().outputPath('parent-owner'), original, {
