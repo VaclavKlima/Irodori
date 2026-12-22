@@ -1,7 +1,11 @@
 import { depthPixels } from '../depth-blur/gpu'
 import { depthAllocation } from '../depth-blur/resources'
 import { activeDepth } from '../../shared/depth-blur'
-import { validateWorkingAsset, workingSourceIdentity } from '../working-assets'
+import {
+  validateWorkingAsset,
+  WorkingAssetIntegrityError,
+  workingSourceIdentity,
+} from '../working-assets'
 import { depthHdrFile } from '../depth-blur/hdr'
 import { createHash } from 'node:crypto'
 import { copyFile, open, writeFile } from 'node:fs/promises'
@@ -38,6 +42,7 @@ import type { ProcessingOptions } from '../../shared/lens'
 import { validateMergeVersion } from '../../shared/merge'
 import { frameByteLength } from '../../shared/preview-frame'
 import { renderFirstSurface } from '../gpu/hdr-first-surface'
+import { DepthParentIntegrityError } from '../preview-types'
 import { publishInteractiveFit, renderInteractiveFit, type FitSource } from '../gpu/interactive-fit'
 import { createPointGpu } from '../gpu/point-renderer'
 import { type FirstSurfaceConsumer, type RawGpuRenderer } from '../gpu/raw-renderer'
@@ -321,7 +326,13 @@ async function prepare(
       throw new Error('Unverified Depth Blur RAW parent.')
     depthAllocation(options.depthAdmission, asset.byteLength * 2 + 1024 ** 2, 0)
     const pixels = new Float32Array(asset.byteLength / 4)
-    await validateWorkingAsset(asset, new AbortController().signal, new Uint8Array(pixels.buffer))
+    try {
+      await validateWorkingAsset(asset, new AbortController().signal, new Uint8Array(pixels.buffer))
+    } catch (error) {
+      if (error instanceof WorkingAssetIntegrityError)
+        throw new DepthParentIntegrityError(parent.key, error.message)
+      throw error
+    }
     timings.workerDepthParentMs = performance.now() - started
     const child = { ...hdr, sha256: '', strips: [] }
     await finish(pixels, child)

@@ -104,6 +104,16 @@ export class EditedViewCache {
       await this.remove(id)
     }
   }
+  /** Does not open, promote or authenticate the body. Only a speculative
+   * caller can stop here; foreground display always goes through get(). */
+  isProvisional(ref: EditedViewRef) {
+    const size = editedViewBytes(ref)
+    const entry = this.entries.get(`${ref.photoId}-${ref.key}`)
+    return (
+      !!entry?.provisional &&
+      (entry.bytes === size || entry.bytes === size + EDITED_HISTOGRAM_BYTES)
+    )
+  }
   async get(ref: EditedViewRef, exactOnly = false): Promise<StoredEditedView | null> {
     const pixelBytes = editedViewBytes(ref)
     const id = `${ref.photoId}-${ref.key}`

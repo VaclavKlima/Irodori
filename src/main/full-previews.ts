@@ -124,6 +124,7 @@ import type {
   PreparedHdrSourceLease,
 } from './native-mask-controller'
 import type { HdrDiagnosticMask } from './native-mask-diagnostics'
+import { DepthParentIntegrityError } from './preview-types'
 import type { ClippingCoverageResult } from './clipping-coverage/types'
 import {
   preparedWorkingIdentity,
@@ -782,6 +783,8 @@ export class FullPreviews {
     editedViewBytes(ref)
     return this.diskOperation(async () => {
       if (this.closed || this.blocked.has(ref.photoId) || !this.original(ref.photoId)) return null
+      if (exactOnly && this.editedViews.isProvisional(ref))
+        return { provisional: true as const, pixels: undefined, bins: undefined }
       return this.editedViews.get(ref, exactOnly)
     })
   }
@@ -2225,6 +2228,12 @@ export class FullPreviews {
       })
       parent.usedAt = Date.now()
       return result
+    } catch (error) {
+      // Invalidate only the pinned file, not its valid descendants or
+      // siblings. A subsequent request will take the normal sensor path.
+      if (error instanceof DepthParentIntegrityError && error.parentKey === key)
+        parent.invalid = true
+      throw error
     } finally {
       parent.pins--
     }

@@ -377,7 +377,7 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
   getEditedView(
     ref: import('./edited-view').EditedViewRef,
     exactOnly?: boolean,
-  ): Promise<import('./edited-view').StoredEditedView | null>
+  ): Promise<import('./edited-view').EditedViewLookup | null>
   saveEditedView(
     ref: import('./edited-view').EditedViewRef,
     pixels: Uint8Array,

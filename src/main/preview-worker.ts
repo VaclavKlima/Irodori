@@ -13,6 +13,7 @@ import {
 } from './processing/detail-preparation'
 import { prepareDetailPreview } from './processing/detail-preview'
 import {
+  DepthParentIntegrityError,
   isMaskCancellation,
   type FullPreviewResult,
   type PreviewWorkerRequest,
@@ -374,6 +375,7 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
     send({
       type: 'error',
       jobId: data.type === 'mask-stack-working' ? data.jobId : undefined,
+      damagedDepthParent: error instanceof DepthParentIntegrityError ? error.parentKey : undefined,
       error: error instanceof Error ? error.message : String(error),
     })
   }

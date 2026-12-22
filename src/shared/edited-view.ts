@@ -18,6 +18,9 @@ export interface StoredEditedView {
   bins?: Uint32Array<ArrayBuffer>
   provisional?: true
 }
+/** Exact-only speculation can learn of a provisional hit without a pixel transfer. */
+export type EditedViewLookup =
+  StoredEditedView | { provisional: true; pixels?: never; bins?: never }
 
 export const EDITED_HISTOGRAM_BYTES = 3 * 512 * Uint32Array.BYTES_PER_ELEMENT
 

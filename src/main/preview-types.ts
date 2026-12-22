@@ -125,6 +125,14 @@ export type HdrFirstSurfaceProgress =
   | { readonly status: 'declined'; readonly reason: string }
 
 export type PreviewStage = 'unpack' | 'gpu' | 'cpu' | 'cache'
+export class DepthParentIntegrityError extends Error {
+  constructor(
+    readonly parentKey: string,
+    message: string,
+  ) {
+    super(message)
+  }
+}
 export interface PreviewWarmResult {
   readonly status: 'ready' | 'unavailable' | 'skipped'
   readonly kernel: import('../renderer/src/preview/hdr-shader').HdrCacheKernelKind
@@ -212,7 +220,7 @@ export type PreviewWorkerResponse =
         | import('./export/proof-decode').OutputProofDecoded
         | import('../shared/capture-sequence').CaptureMetadata
     }
-  | { type: 'error'; jobId?: string; error: string }
+  | { type: 'error'; jobId?: string; error: string; damagedDepthParent?: string }
 
 export interface PreviewResult {
   needsFallback?: boolean

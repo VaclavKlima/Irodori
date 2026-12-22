@@ -73,7 +73,10 @@ async function prepare(
   }
   const bytes = candidate.width * candidate.height * 8
   if (limits.ramBytes < 4 * bytes || limits.vramBytes < 2 * bytes) return
-  if (candidate.fit && presentationCache.bytes + bytes <= presentationCache.budget) {
+  if (candidate.fit) {
+    // No spare slot also means no speculative preparation. In particular
+    // never turn a skipped lookup into a full opposite-eye render.
+    if (presentationCache.bytes + bytes > presentationCache.budget) return
     const ref = await diskViewRef(candidate)
     if (signal.aborted) return
     const used = liveRendererImageBytes()
@@ -85,11 +88,11 @@ async function prepare(
     const owner = editedViewOwners.register(() => ({ ramBytes: 4 * bytes, vramBytes: 2 * bytes }))
     try {
       const saved = await window.irodori.getEditedView(ref, true)
-      const pixels = saved?.pixels
       signal.throwIfAborted()
       // A provisional frame already covers browsing. It must never enter
       // the exact presentation cache or displace native work speculatively.
       if (saved?.provisional) return 'fit-cache'
+      const pixels = saved?.pixels
       if (pixels && pixels.byteLength === bytes) {
         const { width, height } = candidate
         const texture = device.createTexture({

@@ -23,6 +23,8 @@ import { CROP_FILTER_VERSION } from '../shared/crop-filter'
 import { validateDetailTransform } from './processing/detail-identity'
 
 export type WorkingAsset = NonNullable<ProcessingOptions['workingAsset']>
+/** Positive evidence of damaged cache contents, never an I/O or device failure. */
+export class WorkingAssetIntegrityError extends Error {}
 export type WorkingAssetRendition = 'working' | 'primary'
 export interface WorkingGridSource {
   width: number
@@ -154,14 +156,36 @@ export async function validateWorkingAsset(
   const info = await lstat(asset.path)
   signal.throwIfAborted()
   if (!info.isFile() || info.isSymbolicLink() || info.size !== asset.byteLength)
-    throw new Error('Incomplete HDR working asset.')
+    throw new WorkingAssetIntegrityError('Incomplete HDR working asset.')
   const file = await open(asset.path, 'r')
   try {
     const opened = await file.stat()
     if (opened.dev !== info.dev || opened.ino !== info.ino || opened.size !== asset.byteLength)
-      throw new Error('HDR working asset changed during validation.')
+      throw new WorkingAssetIntegrityError('HDR working asset changed during validation.')
     signal.throwIfAborted()
     const digest = createHash('sha256')
+    if (hdr && destination) {
+      // The admitted native frame is already the read buffer. Hash its actual
+      // strips in place, without a second 300 MiB stream of temporary chunks.
+      let position = 0
+      for (const strip of hdr.strips) {
+        const end = position + strip.byteLength
+        const bytes = destination.subarray(position, end)
+        while (position < end) {
+          signal.throwIfAborted()
+          const { bytesRead } = await file.read(destination, position, end - position, position)
+          signal.throwIfAborted()
+          if (!bytesRead) throw new WorkingAssetIntegrityError('Incomplete HDR working strip.')
+          position += bytesRead
+        }
+        if (createHash('sha256').update(bytes).digest('hex') !== strip.sha256)
+          throw new WorkingAssetIntegrityError('Damaged HDR working strip.')
+        digest.update(bytes)
+      }
+      if (position !== asset.byteLength || digest.digest('hex') !== asset.sha256)
+        throw new WorkingAssetIntegrityError('Damaged HDR working asset.')
+      return
+    }
     let stripDigest = createHash('sha256'),
       stripIndex = 0,
       stripBytes = 0

@@ -1,6 +1,6 @@
 import type { ImageStatistics } from '../shared/statistics'
 import type { HdrStatistics } from '../shared/hdr-statistics'
-import { isMaskCancellation } from './preview-types'
+import { DepthParentIntegrityError, isMaskCancellation } from './preview-types'
 import type {
   HdrStatisticsJob,
   HdrPixelJob,
@@ -671,6 +671,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
           stage?: string
           result?: T
           error?: string
+          damagedDepthParent?: string
           progress?: HdrFirstSurfaceProgress
           nonce?: unknown
         }) => {
@@ -737,6 +738,20 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
               if (finishing || completed) return
               signal.throwIfAborted()
               if (!value.result && (mode === 'full' || mode === 'warmup')) {
+                if (
+                  mode === 'full' &&
+                  value.type === 'error' &&
+                  value.damagedDepthParent &&
+                  value.damagedDepthParent === options?.rawDepthParent?.key
+                ) {
+                  fail(
+                    new DepthParentIntegrityError(
+                      value.damagedDepthParent,
+                      value.error ?? 'Damaged RAW parent.',
+                    ),
+                  )
+                  return
+                }
                 fail(new Error(value.error ?? 'Preview generation failed.'), mode !== 'warmup')
                 return
               }
