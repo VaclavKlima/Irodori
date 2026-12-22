@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { Writable } from 'node:stream'
 import sharp from 'sharp'
 import { FullPreviews, PREVIEW_VERSION } from '../src/main/full-previews'
+import { EditedViewCache } from '../src/main/edited-view-cache'
 import { attestAndFeedCpuMaskSource } from '../src/main/native-cpu-input'
 import {
   NativeMaskController,
@@ -51,6 +52,24 @@ async function writeFrame(
 }
 
 const ids = ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)]
+
+test('exact-only speculation never opens, removes or promotes a provisional disk body', async () => {
+  const directory = test.info().outputPath('provisional')
+  const cache = new EditedViewCache(directory, 1024)
+  const refs = ids.map((photoId) => ({ photoId, key: ids[1], width: 8, height: 8 }))
+  const pixels = new Uint8Array(512).fill(11)
+  await cache.put(refs[0], pixels, 1024, undefined, true)
+  const path = join(directory, (await readdir(directory))[0])
+  await rename(path, path + '.busy')
+  expect(await cache.get(refs[0], true)).toBeNull()
+  await rename(path + '.busy', path)
+  expect((await cache.get(refs[0]))?.pixels).toEqual(Buffer.from(pixels))
+  await cache.put(refs[1], pixels, 1024)
+  expect(await cache.get(refs[0], true)).toBeNull()
+  await cache.put(refs[2], pixels, 1024)
+  expect(await cache.get(refs[0])).toBeNull()
+  expect((await cache.get(refs[1], true))?.pixels).toEqual(Buffer.from(pixels))
+})
 const original = (id: string) =>
   ids.includes(id) ? resolve('tests/fixtures/sony-zv1.ARW') : undefined
 

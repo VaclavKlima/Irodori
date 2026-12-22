@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { EditedViewCache } from './edited-view-cache'
 import {
   editedViewBytes,
-  fitViewportBytes,
+  fitBackingBytes,
   validateFitViewport,
   type EditedViewRef,
   type FitViewport,
@@ -776,11 +776,11 @@ export class FullPreviews {
     await this.prune()
   }
 
-  async getEditedView(ref: EditedViewRef) {
+  async getEditedView(ref: EditedViewRef, exactOnly = false) {
     editedViewBytes(ref)
     return this.diskOperation(async () => {
       if (this.closed || this.blocked.has(ref.photoId) || !this.original(ref.photoId)) return null
-      return this.editedViews.get(ref)
+      return this.editedViews.get(ref, exactOnly)
     })
   }
 
@@ -3578,7 +3578,7 @@ export class FullPreviews {
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
     try {
       const info = await file.stat()
-      if (!info.isFile() || info.size !== fitViewportBytes(fit)) return
+      if (!info.isFile() || info.size !== fitBackingBytes(fit)) return
       const pixels = await file.readFile({ signal: abort.signal })
       if (
         pixels.byteLength !== info.size ||

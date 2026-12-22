@@ -1455,6 +1455,10 @@ app
       trusted(event)
       return library!.editTransfers.store.results(id, offset)
     })
+    handleLibraryRequest('edits:recipe', (event, id) => {
+      trusted(event)
+      return library!.getEditRecipe(id)
+    })
     handleLibraryRequest('edits:get', (event, id) => {
       trusted(event)
       return library!.getEdits(id)
@@ -1705,9 +1709,9 @@ app
           )
       },
     )
-    handleLibraryRequest('preview:edited-view', (event, ref) => {
+    handleLibraryRequest('preview:edited-view', (event, ref, exactOnly) => {
       trusted(event)
-      return library!.fullPreviews.getEditedView(ref)
+      return library!.fullPreviews.getEditedView(ref, exactOnly === true)
     })
     handleLibraryRequest('preview:save-edited-view', (event, ref, pixels, bins, provisional) => {
       trusted(event)

@@ -48,7 +48,7 @@ import {
   snapshotPreviewGeometry,
   snapshotPreviewMasks,
 } from '../preview/preview-adjustments'
-import { fitViewportBytes } from '../../../shared/edited-view'
+import { fitBacking } from '../../../shared/edited-view'
 import { useHdrAnalysis } from '../hooks/useHdrAnalysis'
 import { usePanDrag } from '../hooks/usePanDrag'
 import { usePreviewAnalysis, type ClippingMask } from '../hooks/usePreviewAnalysis'
@@ -601,7 +601,7 @@ function CurrentPhotoPreview({
     model.view.fit &&
     tools.mode === 'after' &&
     !tools.hdrRanges &&
-    fitViewportBytes({ viewport: model.viewport, dpr }) > 0
+    fitBacking({ viewport: model.viewport, dpr })
       ? { viewport: model.viewport, dpr, target: displayTarget }
       : undefined
   const ordinaryRaster =

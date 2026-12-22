@@ -375,6 +375,7 @@ const api: IrodoriApi = {
     return result.statistics
   },
   getEdits: (id) => ipcRenderer.invoke('edits:get', id),
+  getEditRecipe: (id) => ipcRenderer.invoke('edits:recipe', id),
   getEditCapabilities: () => ipcRenderer.invoke('edits:capabilities'),
   getEditingGuidance: (request) => ipcRenderer.invoke('agent:guidance', request),
   getPhotoPresentationContext: async (request) => {
@@ -520,7 +521,7 @@ const api: IrodoriApi = {
   getEditSaveStatus: () => ipcRenderer.invoke('edits:save-status'),
   dismissEditSaveFailure: (attempt) => ipcRenderer.invoke('edits:dismiss-save-failure', attempt),
   listPhotos: (offset = 0) => ipcRenderer.invoke('library:list', offset),
-  getEditedView: (ref) => ipcRenderer.invoke('preview:edited-view', ref),
+  getEditedView: (ref, exactOnly) => ipcRenderer.invoke('preview:edited-view', ref, exactOnly),
   saveEditedView: (ref, pixels, bins, provisional) =>
     ipcRenderer.invoke('preview:save-edited-view', ref, pixels, bins, provisional),
   prepareIdleView: async (parent, id, revision, token, reservation, toggle) => {

@@ -428,12 +428,19 @@ export class MaskContentStore {
     return [...bases.values()]
   }
   content(photoId: string, stack: readonly MaskDescriptor[]): MaskStrokeChunk[] {
+    return this.snapshot(photoId, stack).chunks
+  }
+  /** Resolve from a single synchronous catalog snapshot. Never reuse validated
+   * bytes across requests, even for an unchanged descriptor or revision. */
+  snapshot(photoId: string, stack: readonly MaskDescriptor[]) {
+    const chunks = this.chunks(photoId, stack)
+    const bases = this.bases(photoId, stack)
+    return { chunks, bases, resolved: resolveMasks(stack, chunks, bases) }
+  }
+  private chunks(photoId: string, stack: readonly MaskDescriptor[]): MaskStrokeChunk[] {
     validateMaskStack(stack)
     const nodes = stack.flatMap((root) => [...coverageNodes(root)])
-    if (!nodes.some((node) => node.head || node.resultHead)) {
-      resolveMasks(stack, [], this.bases(photoId, stack))
-      return []
-    }
+    if (!nodes.some((node) => node.head || node.resultHead)) return []
     const content = new Map<string, MaskStrokeChunk>(),
       pending = nodes.flatMap((node) =>
         [node.head, node.resultHead].filter((head): head is string => Boolean(head)),
@@ -465,9 +472,7 @@ export class MaskContentStore {
       content.set(hash, { hash, parent: value.parent, stroke: value.stroke })
       if (value.parent) pending.push(value.parent)
     }
-    const chunks = [...content.values()]
-    resolveMasks(stack, chunks, this.bases(photoId, stack))
-    return chunks
+    return [...content.values()]
   }
   /** Called only inside the same catalog transaction that publishes history. */
   publish(

@@ -187,9 +187,11 @@ function useEditedCanvas(
       })
       if (!active) return
       ramLimit = policy.ram.effectiveBytes
-      const lease = presentationCache.acquireEdited(device, key)
+      const lease = view.scaled ? null : presentationCache.acquireEdited(device, key)
       if (replay && !lease) return
       let upload: GPUTexture | undefined
+      let uploadPending = false
+      let diskKey: string | undefined
       let fit: InteractiveFit | undefined
       let histogram = lease?.identity.editedView?.histogram
       let cachedFit = false
@@ -212,6 +214,8 @@ function useEditedCanvas(
           const ref = await diskViewRef(view)
           if (!active) return
           const saved = await window.irodori.getEditedView(ref)
+          if (view.scaled && saved && !saved.provisional) return
+          if (saved && !saved.provisional) diskKey = ref.key
           cachedFit = !!saved?.provisional
           let pixels = saved?.pixels
           histogram = restoredHistogram(saved?.bins, target)
@@ -236,6 +240,7 @@ function useEditedCanvas(
             width,
             height,
           ])
+          uploadPending = true
         }
         const blit = await presentationBlit(device)
         if (!active || (fit && !matches(fit))) return
@@ -260,11 +265,34 @@ function useEditedCanvas(
         pass.end()
         device.queue.submit([encoder.finish()])
         await device.queue.onSubmittedWorkDone()
+        uploadPending = false
         if (!active) return
         if (fit && !matches(fit)) {
           detach()
           return
         }
+        // Transfer the already fenced texture, but never displace a completed
+        // native owner to cache a navigation hit.
+        if (
+          diskKey &&
+          upload &&
+          !presentationCache.hasEdited(key) &&
+          presentationCache.bytes + bytes <= presentationCache.budget &&
+          presentationCache.retain(
+            device,
+            { key: diskKey, width, height, byteLength: bytes, editedView: { ...view, histogram } },
+            {
+              surface: upload,
+              width,
+              height,
+              serial: 1,
+              quality: 'normal',
+              completed: true,
+              transient: false,
+            },
+          )
+        )
+          upload = undefined
         reservation.ramBytes = 0
         reservation.vramBytes = bytes * 2
         const token = fit?.requestId
@@ -272,6 +300,7 @@ function useEditedCanvas(
         lookup?.close(!token)
         Object.assign(surface.dataset, {
           cache: source,
+          scaled: String(view.scaled),
           photoId: view.photoId,
           revision: String(revision),
           targetGeneration: String(target.generation),
@@ -287,6 +316,7 @@ function useEditedCanvas(
         if (active) detach()
         throw error
       } finally {
+        if (uploadPending) await device.queue.onSubmittedWorkDone().catch(() => undefined)
         upload?.destroy()
         lease?.release()
         if (!context) {

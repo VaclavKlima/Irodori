@@ -104,12 +104,13 @@ export class EditedViewCache {
       await this.remove(id)
     }
   }
-  async get(ref: EditedViewRef): Promise<StoredEditedView | null> {
+  async get(ref: EditedViewRef, exactOnly = false): Promise<StoredEditedView | null> {
     const pixelBytes = editedViewBytes(ref)
     const id = `${ref.photoId}-${ref.key}`
     const entry = this.entries.get(id)
     if (
       !entry ||
+      (exactOnly && entry.provisional) ||
       (entry.bytes !== pixelBytes && entry.bytes !== pixelBytes + EDITED_HISTOGRAM_BYTES)
     )
       return null

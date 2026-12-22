@@ -1,8 +1,4 @@
-import {
-  fitViewportBytes,
-  type FitViewport,
-  type InteractiveFit,
-} from '../../../shared/edited-view'
+import { fitBackingBytes, type FitViewport, type InteractiveFit } from '../../../shared/edited-view'
 
 type Authorization = FitViewport & {
   photoId: string
@@ -13,7 +9,7 @@ type Authorization = FitViewport & {
 
 export function matchingFit(offer: InteractiveFit, expected: Authorization, dpr: number) {
   const { target, viewport } = expected
-  const bytes = fitViewportBytes(expected)
+  const bytes = fitBackingBytes(expected)
   return (
     !!expected.requestId &&
     offer.requestId === expected.requestId &&

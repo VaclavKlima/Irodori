@@ -11,6 +11,7 @@ import { constrain, INITIAL_VIEW, type Size, type View } from '../preview/geomet
 import { hdrDevice } from '../preview/hdr-device'
 import { HdrPresenter } from '../preview/hdr-presenter'
 import {
+  editedViewOwners,
   liveRendererImageBytes,
   presentationCache,
   sourceCache,
@@ -37,7 +38,7 @@ async function prepare(
 ) {
   const photo = toggle ? current : adjacent
   if (!parent || !photo || !state || !policy.presentationCache) return
-  const original = toggle ? state : await window.irodori.getEdits(photo.id)
+  const original = toggle ? state : await window.irodori.getEditRecipe(photo.id)
   signal.throwIfAborted()
   const selected = toggle && original.settings.maskStack.find((mask) => mask.id === toggle)
   if (toggle && !selected) return
@@ -53,7 +54,7 @@ async function prepare(
   if (!recipe) return
   const requested = toggle ? view : INITIAL_VIEW
   const candidate = editedView(recipe, viewport, requested, target, window.devicePixelRatio || 1)
-  if (!candidate) return
+  if (!candidate || candidate.scaled) return
   if (presentationCache.hasEdited(candidate.key)) return 'resident'
   const device = await hdrDevice()
   const { vendor, architecture, description, device: name } = device.adapterInfo
@@ -72,60 +73,77 @@ async function prepare(
   }
   const bytes = candidate.width * candidate.height * 8
   if (limits.ramBytes < 4 * bytes || limits.vramBytes < 2 * bytes) return
-  if (candidate.fit) {
+  if (candidate.fit && presentationCache.bytes + bytes <= presentationCache.budget) {
     const ref = await diskViewRef(candidate)
     if (signal.aborted) return
-    const saved = await window.irodori.getEditedView(ref)
-    const pixels = saved?.pixels
-    signal.throwIfAborted()
-    // A provisional frame already covers browsing. It must never enter
-    // the exact presentation cache or displace native work speculatively.
-    if (saved?.provisional) return 'fit-cache'
-    if (pixels && pixels.byteLength === bytes) {
-      const { width, height } = candidate
-      const texture = device.createTexture({
-        size: [width, height],
-        format: 'rgba16float',
-        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
-      })
-      let retained = false
-      try {
-        device.queue.writeTexture({ texture }, pixels, { bytesPerRow: width * 8 }, [width, height])
-        await device.queue.onSubmittedWorkDone()
-        signal.throwIfAborted()
-        retained = presentationCache.retain(
-          device,
-          {
-            key: ref.key,
+    const used = liveRendererImageBytes()
+    if (
+      used.ramBytes + 4 * bytes > resources.ram.effectiveBytes ||
+      used.vramBytes + 2 * bytes > resources.vram.effectiveBytes
+    )
+      return
+    const owner = editedViewOwners.register(() => ({ ramBytes: 4 * bytes, vramBytes: 2 * bytes }))
+    try {
+      const saved = await window.irodori.getEditedView(ref, true)
+      const pixels = saved?.pixels
+      signal.throwIfAborted()
+      // A provisional frame already covers browsing. It must never enter
+      // the exact presentation cache or displace native work speculatively.
+      if (saved?.provisional) return 'fit-cache'
+      if (pixels && pixels.byteLength === bytes) {
+        const { width, height } = candidate
+        const texture = device.createTexture({
+          size: [width, height],
+          format: 'rgba16float',
+          usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+        })
+        let retained = false
+        try {
+          device.queue.writeTexture({ texture }, pixels, { bytesPerRow: width * 8 }, [
             width,
             height,
-            byteLength: bytes,
-            editedView: { ...candidate, histogram: restoredHistogram(saved.bins, target) },
-          },
-          {
-            surface: texture,
-            width,
-            height,
-            serial: 1,
-            quality: 'normal',
-            completed: true,
-            transient: false,
-          },
-        )
-      } finally {
-        if (!retained) texture.destroy()
+          ])
+          await device.queue.onSubmittedWorkDone()
+          signal.throwIfAborted()
+          if (
+            presentationCache.hasEdited(candidate.key) ||
+            presentationCache.bytes + bytes > presentationCache.budget
+          )
+            return
+          retained = presentationCache.retain(
+            device,
+            {
+              key: ref.key,
+              width,
+              height,
+              byteLength: bytes,
+              editedView: { ...candidate, histogram: restoredHistogram(saved.bins, target) },
+            },
+            {
+              surface: texture,
+              width,
+              height,
+              serial: 1,
+              quality: 'normal',
+              completed: true,
+              transient: false,
+            },
+          )
+        } finally {
+          if (!retained) texture.destroy()
+        }
+        return retained ? 'disk' : undefined
       }
-      return retained ? 'disk' : undefined
+    } finally {
+      owner.release()
     }
   }
-  // Avoid displacing a useful source for an ordinary, unedited cold selection.
-  if (!toggle && !settings.maskStack.length && original.revision === 0) return
+  // Browsing is an exact disk lookup only. Do not fetch PNGs or start a
+  // full RAW job speculatively on a miss. A deliberate eye prediction
+  // uses the current photo's already confirmed snapshot.
+  if (!toggle) return
   if (limits.ramBytes < 512 * 1024 ** 2 || limits.vramBytes < 1024 ** 3) return
-  const masks = resolveMasks(
-    settings.maskStack,
-    original.maskContent ?? [],
-    original.maskBases ?? [],
-  )
+  const masks = resolveMasks(settings.maskStack, state.maskContent ?? [], state.maskBases ?? [])
   const maskIds = masks
     .filter((m) => m.enabled && hasMaskAdjustments(m))
     .flatMap((m) => maskCoverageNodes(m))

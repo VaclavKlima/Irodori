@@ -201,6 +201,14 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
     request: HdrAnalysisRequest,
   ): Promise<HdrPhotoStatistics>
   getEdits(photoId: string): Promise<EditState>
+  getEditRecipe(
+    photoId: string,
+  ): Promise<
+    Pick<
+      EditState,
+      'photoId' | 'revision' | 'settings' | 'heic' | 'hdrJpeg' | 'whiteBalanceProfile'
+    >
+  >
   getEditCapabilities(): Promise<import('./edits').EditCapabilities>
   getEditingGuidance(
     request: import('./agent-guidance').EditingGuidanceRequest,
@@ -368,6 +376,7 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
   listPhotos(offset?: number): Promise<PhotoPage>
   getEditedView(
     ref: import('./edited-view').EditedViewRef,
+    exactOnly?: boolean,
   ): Promise<import('./edited-view').StoredEditedView | null>
   saveEditedView(
     ref: import('./edited-view').EditedViewRef,

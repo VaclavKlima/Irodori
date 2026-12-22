@@ -23,7 +23,7 @@ import { neutralAdjustments } from '../src/shared/adjustments'
 import { SDR_TARGET } from '../src/shared/hdr'
 import { editedRecipe, editedView, diskViewRef } from '../src/renderer/src/preview/edited-view'
 import { beginFitLookup, matchingFit } from '../src/renderer/src/preview/fit-lookup'
-import { fitViewportBytes, type InteractiveFit } from '../src/shared/edited-view'
+import { fitBacking, fitViewportBytes, type InteractiveFit } from '../src/shared/edited-view'
 import { initialSettings, type EditState } from '../src/shared/edits'
 import type { Photo } from '../src/shared/contracts'
 import {
@@ -168,6 +168,39 @@ test('Fit publication charges nothing when declined and an exact hit releases na
 test('Fit publication admits 3072 × 2048 physical pixels, not one column more', () => {
   expect(fitViewportBytes({ viewport: { width: 1536, height: 1024 }, dpr: 2 })).toBe(48 * 1024 ** 2)
   expect(fitViewportBytes({ viewport: { width: 1536.5, height: 1024 }, dpr: 2 })).toBe(0)
+})
+
+test('large Fit uses a keyed provisional backing, never a scaled native or exact hit', () => {
+  for (const [w, h, dpr] of [
+    [1536, 1024, 2],
+    [1537, 1024, 2],
+    [1600, 1000, 2],
+    [3840, 2160, 1],
+    [2591, 1643, 1.25],
+  ]) {
+    const viewport = { width: w, height: h }
+    const backing = fitBacking({ viewport, dpr })!
+    expect(backing.width * backing.height * 8).toBeLessThanOrEqual(48 * 1024 ** 2)
+    expect(Math.abs(backing.width / backing.height - w / h)).toBeLessThan(0.002)
+    const recipe = { key: 'photo', photoId: 'key' }
+    const v = editedView(recipe, viewport, { fit: true, scale: 0.2, x: 0, y: 0 }, SDR_TARGET, dpr)!
+    expect(v).toMatchObject({ ...backing, viewport, dpr })
+    if (w > 1536) {
+      expect(v.scaled).toBe(true)
+      expect(
+        editedView(recipe, viewport, { fit: false, scale: 1, x: 0, y: 0 }, SDR_TARGET, dpr),
+      ).toBeUndefined()
+    }
+    expect(v.key).not.toBe(
+      editedView(
+        recipe,
+        { ...viewport, width: w + 0.1 },
+        { fit: true, scale: 0.2, x: 0, y: 0 },
+        SDR_TARGET,
+        dpr,
+      )?.key,
+    )
+  }
 })
 
 function input(): HdrPresentationIdentityInput {

@@ -15,7 +15,7 @@ import {
   type CropGeometry,
 } from '../../shared/crop'
 import { detailFrameMemoryPlan, type DetailAdmission } from '../../shared/detail-resources'
-import { fitViewportBytes, type FitViewport } from '../../shared/edited-view'
+import { fitBacking, type FitViewport } from '../../shared/edited-view'
 import { hdrAdjustmentMatrix, hdrWhiteBalance, type HdrWorkingAsset } from '../../shared/hdr'
 import {
   HDR_FIRST_SURFACE_VERSION,
@@ -532,7 +532,9 @@ async function renderFit(
       }
     }
   }
-  const size = fitViewportBytes(fit)
+  const backing = fitBacking(fit)
+  if (!backing) return
+  const size = backing.width * backing.height * 8
   // The RAW loan and the oriented frame upload are mutually exclusive. In the
   // latter case charge the owned frame and a staging copy before allocation.
   // An admitted session is already included in the caller's reservation.
@@ -680,7 +682,7 @@ async function renderFit(
           settingsRevision: revision,
           image,
           viewport: fit.viewport,
-          dpr: fit.dpr,
+          dpr: backing.density,
           target: fit.target,
           view: { fit: true, x: 0, y: 0, scale: 1 },
           comparison: 'after',
