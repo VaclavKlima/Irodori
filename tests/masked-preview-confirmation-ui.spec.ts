@@ -1171,6 +1171,43 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
   let page = restarted.page
   const canvas = page.getByTestId('main-preview')
   const early = page.getByTestId('edited-view')
+  // Keep the original assertion/RAF clocks, but compare both arms at the
+  // same presenter milestone too. A Playwright locator can wake much later
+  // than the draw it observed. Read diagnostics only after the timed interval.
+  const nativeReceipt = async (surface: typeof canvas, start: number) => {
+    const reading = await surface.evaluate(async (element, start) => {
+      const d = element.dataset
+      const draw = {
+        readyMs: Number(d.nativeEditingReadyAt) - start,
+        source: d.presentedSourceIdentity,
+        revision: d.presentedSettingsRevision,
+        target: d.targetGeneration,
+        serial: d.presentationSerial,
+        quality: d.quality,
+      }
+      const target = await window.irodori.getDisplayState()
+      const diagnostics = await window.irodori.getPreviewDiagnostics()
+      const timings =
+        diagnostics?.photoId &&
+        draw.source?.includes(`/${diagnostics.photoId}/`) &&
+        String(diagnostics.revision) === draw.revision
+          ? diagnostics.timings
+          : undefined
+      return {
+        ...draw,
+        generation: target.generation,
+        output: [target.mode, target.colorSpace, target.peak],
+        preparationMs: timings?.preparationMs,
+        compositionMs: timings?.maskOrderedCompositionMs,
+      }
+    }, start)
+    expect(reading.source).toContain(`/${raw.id}/`)
+    expect(reading).toMatchObject({ revision, quality: 'normal' })
+    expect(reading.target).toBe(String(reading.generation))
+    expect(Number(reading.serial)).toBeGreaterThan(0)
+    expect(reading.readyMs).toBeGreaterThan(0)
+    return reading
+  }
   await expect(canvas).toHaveAttribute('aria-label', 'alpine-lake.jpg')
   await expect(canvas).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
   const { started, firstMs } = await page
@@ -1270,6 +1307,7 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
   await expect(canvas).toBeVisible()
   const nativeMs = (await page.evaluate(() => performance.now())) - started
   const native = await capture()
+  const ready = await nativeReceipt(canvas, started)
   await expect(histogram).toHaveCount(0)
   await expect(page.locator('[data-samples="65536"]')).toHaveAttribute('data-pending', 'false')
   expect(await observeHandoff.evaluate((stop) => stop())).toEqual([
@@ -1314,6 +1352,7 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
   expect(worker.workerInteractiveFitMs).toBeGreaterThan(0)
   expect(meanError).toBeLessThan(8)
   let controlMs: number | undefined
+  let noFit: Awaited<ReturnType<typeof nativeReceipt>> | undefined
   let restoredRequestToFenceMs: number | undefined
   if (testUiMode() === 'foreground') {
     // Same saved edit stack and source miss. Suppress only the optional viewport
@@ -1327,7 +1366,7 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
     await expect(main).toHaveAttribute('aria-label', 'alpine-lake.jpg')
     await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
     await omitFitHint(control.app, raw.id)
-    controlMs = await page
+    const timing = await page
       .getByRole('button', { name: `Select ${raw.filename}`, exact: true })
       .evaluate(
         async (button, { id, revision }) => {
@@ -1344,14 +1383,16 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
               getComputedStyle(canvas).visibility === 'visible'
             ) {
               await new Promise(requestAnimationFrame)
-              return performance.now() - start
+              return { start, elapsed: performance.now() - start }
             }
           }
           throw new Error('No native frame on the control open.')
         },
         { id: raw.id, revision },
       )
+    controlMs = timing.elapsed
     await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 20000 })
+    noFit = await nativeReceipt(main, timing.start)
     const reference = await receipts()
     expect(reference.worker.workerInteractiveFitMs).toBeUndefined()
     expect(reference.hashes).toEqual(hashes)
@@ -1389,6 +1430,8 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
       firstMs,
       nativeMs,
       controlMs,
+      ready,
+      noFit,
       restoredRequestToFenceMs,
       meanError,
       worker,
