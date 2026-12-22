@@ -228,7 +228,7 @@ function useEditedCanvas(
             if (!owner) return
             pixels = fit.pixels
             histogram = fit.histogram
-            pending = { ref, pixels }
+            if (!fit.redisplay) pending = { ref, pixels }
           }
           if (!active || !pixels || pixels.byteLength !== bytes) return
           upload = device.createTexture({

@@ -1,5 +1,6 @@
 export interface PreviewPresentation {
   photoId: string
+  requestId?: string
   revision: number
   targetGeneration: number
   backend: 'webgpu-hdr' | 'canvas2d-hdr-sdr' | 'legacy'

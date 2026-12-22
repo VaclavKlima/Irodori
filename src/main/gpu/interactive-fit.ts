@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { lstat, open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
@@ -16,7 +16,12 @@ import {
 } from '../../shared/crop'
 import { detailFrameMemoryPlan, type DetailAdmission } from '../../shared/detail-resources'
 import { fitBacking, type FitViewport } from '../../shared/edited-view'
-import { hdrAdjustmentMatrix, hdrWhiteBalance, type HdrWorkingAsset } from '../../shared/hdr'
+import {
+  hdrAdjustmentMatrix,
+  hdrWhiteBalance,
+  type DisplayTarget,
+  type HdrWorkingAsset,
+} from '../../shared/hdr'
 import {
   HDR_FIRST_SURFACE_VERSION,
   hdrFirstSurfaceImage,
@@ -35,6 +40,7 @@ import { activeNativeMaskEdges, prepareNativeMaskEdges } from '../mask-edges/nat
 import { mapMaskCoverage, maskCoverageNodes } from '../../shared/masks-gpu'
 import { verifiedMaskBaseBytes } from '../mask-store'
 import { validateWorkingAsset, type WorkingAsset } from '../working-assets'
+import { FIT_REDISPLAY_RESERVE } from '../preview-types'
 import type {
   HdrFirstSurfaceProgress,
   HdrPreparationTimings,
@@ -45,7 +51,7 @@ import type { DetailPreviewJob } from '../processing/detail-preview'
 import type { MaskFitSession, MaskStackPreparationJob } from '../processing/mask-stack-preparation'
 import { displayEditedMip } from './hdr-first-surface'
 import { createOrderedPointGpu } from './masked-texture-point.mjs'
-import type { FirstSurfaceBorrow, RawGpuRenderer } from './raw-renderer'
+import { type FirstSurfaceBorrow, RawGpuRenderer } from './raw-renderer'
 import { createSpatialDetailGpu } from './spatial-detail'
 
 /** CPU frames have already applied decoder orientation. The mask mapping
@@ -289,9 +295,117 @@ export function interactiveFitLevel(
   }
 }
 
+type DisplayJob = Parameters<typeof displayEditedMip>[1]
+type FitResult = NonNullable<Awaited<ReturnType<typeof displayEditedMip>>> & { lease?: string }
+
+// Keep only the last reduced linear plane, never the source, masks or RAW
+// loan. A monitor change borrows it for readback. Native work may already
+// own error scopes on that device, so the new display pass uses its own.
+let retained:
+  | {
+      id: string
+      job: DisplayJob
+      device: GPUDevice
+      texture: GPUTexture
+      controller: AbortController
+      expiry: ReturnType<typeof setTimeout>
+    }
+  | undefined
+
+export function releaseFit(id?: string) {
+  if (!retained || (id && id !== retained.id)) return
+  clearTimeout(retained.expiry)
+  retained.controller.abort()
+  retained.texture.destroy()
+  retained = undefined
+}
+
+// Only the long-lived preview worker accepts retarget messages. Direct
+// callers (including export and tests) must not retain any extra texture.
+let allowRedisplay = false
+export function enableFitRedisplay() {
+  allowRedisplay = true
+}
+
+export async function redisplayFit(id: string, target: DisplayTarget, output: string) {
+  const owner = retained
+  if (!owner || owner.id !== id) return
+  const {
+    job,
+    texture,
+    device,
+    controller: { signal },
+  } = owner
+  const { width, height } = texture
+  const pitch = Math.ceil((width * 16) / 256) * 256
+  const size = pitch * height
+  const staging = device.createBuffer({
+    size,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  })
+  const renderer = new RawGpuRenderer()
+  let uploaded: GPUTexture | undefined
+  try {
+    const encoder = device.createCommandEncoder()
+    encoder.copyTextureToBuffer({ texture }, { buffer: staging, bytesPerRow: pitch }, [
+      width,
+      height,
+    ])
+    device.queue.submit([encoder.finish()])
+    await staging.mapAsync(GPUMapMode.READ)
+    signal.throwIfAborted()
+    const next = await renderer.mergeDevice()
+    signal.throwIfAborted()
+    uploaded = next.device.createTexture({
+      size: [width, height],
+      format: 'rgba32float',
+      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+    })
+    next.device.queue.writeTexture(
+      { texture: uploaded },
+      new Uint8Array(staging.getMappedRange()),
+      { bytesPerRow: pitch },
+      [width, height],
+    )
+    staging.unmap()
+    const policy = {
+      ...job.policy,
+      ram: { ...job.policy.ram, effectiveBytes: FIT_REDISPLAY_RESERVE.ramBytes },
+      vram: { ...job.policy.vram, effectiveBytes: FIT_REDISPLAY_RESERVE.vramBytes },
+    }
+    const result = await displayEditedMip(
+      {
+        device: next.device,
+        texture: uploaded,
+        ...job.image,
+        flip: 0,
+        baseEstimatedRamBytes: size * 2,
+        baseEstimatedGpuBytes: size * 3,
+      },
+      { ...job, target, policy, rendererReservation: { ramBytes: 0, vramBytes: 0 } },
+      signal,
+    )
+    if (!result || renderer.failure || owner !== retained) return
+    let update: HdrFirstSurfaceProgress | undefined
+    await publishInteractiveFit(
+      output,
+      result,
+      async (progress) => {
+        update = progress
+      },
+      signal,
+    )
+    return update
+  } finally {
+    staging.destroy()
+    uploaded?.destroy()
+    renderer.close()
+  }
+}
+
 export async function publishInteractiveFit(
   output: string,
-  result: NonNullable<Awaited<ReturnType<typeof displayEditedMip>>>,
+  result: FitResult,
   report: (progress: HdrFirstSurfaceProgress) => Promise<void>,
   signal: AbortSignal,
 ) {
@@ -341,7 +455,12 @@ export async function publishInteractiveFit(
     return
   }
   // A damaged result, lost device or failed consumer is not a storage miss.
-  await report({ status: 'interactive-fit', sha256: result.sha256, histogram: result.histogram })
+  await report({
+    status: 'interactive-fit',
+    sha256: result.sha256,
+    histogram: result.histogram,
+    ...(result.lease ? { lease: result.lease } : {}),
+  })
 }
 
 /** A transient display pass, not an alternative source or a lower-quality retry.
@@ -579,7 +698,8 @@ async function renderFit(
   for (const filter of scopes) device.pushErrorScope(filter)
   let texture: GPUTexture | undefined
   let sampledInput: Float32Array<ArrayBuffer> | undefined
-  let result: Awaited<ReturnType<typeof displayEditedMip>>
+  let result: FitResult | undefined
+  let displayJob: DisplayJob | undefined
   let error: GPUError | undefined
   try {
     const start = performance.now()
@@ -616,6 +736,7 @@ async function renderFit(
         format: 'rgba32float',
         usage:
           (roots.length ? GPUTextureUsage.STORAGE_BINDING : GPUTextureUsage.COPY_DST) |
+          GPUTextureUsage.COPY_SRC |
           GPUTextureUsage.TEXTURE_BINDING,
       })
     }
@@ -666,6 +787,28 @@ async function renderFit(
       if (!roots.length)
         device.queue.writeTexture({ texture }, data, { bytesPerRow: width * 16 }, [width, height])
       const image = { width: crop.width, height: crop.height }
+      displayJob = {
+        originalSha256: preparation.originalSha256,
+        parentWorkingKey: preparation.parentWorkingKey,
+        policy,
+        rendererReservation,
+        version: HDR_FIRST_SURFACE_VERSION,
+        generation: 1,
+        settingsRevision: revision,
+        image,
+        viewport: fit.viewport,
+        dpr: backing.density,
+        target: fit.target,
+        view: { fit: true, x: 0, y: 0, scale: 1 },
+        comparison: 'after',
+        split: 0.5,
+        hdrRanges: false,
+        kernel: 'linear64',
+        // Ordered composition already includes the global point pass and WB.
+        parameters: roots.length ? neutralAdjustments : adjustments,
+        whiteBalance: roots.length ? undefined : whiteBalance,
+        sourceIdentity: { interactiveFitLevel: level },
+      }
       result = await displayEditedMip(
         {
           device,
@@ -675,33 +818,36 @@ async function renderFit(
           baseEstimatedRamBytes: ram,
           baseEstimatedGpuBytes: vram,
         },
-        {
-          ...preparation,
-          version: HDR_FIRST_SURFACE_VERSION,
-          generation: 1,
-          settingsRevision: revision,
-          image,
-          viewport: fit.viewport,
-          dpr: backing.density,
-          target: fit.target,
-          view: { fit: true, x: 0, y: 0, scale: 1 },
-          comparison: 'after',
-          split: 0.5,
-          hdrRanges: false,
-          kernel: 'linear64',
-          // Ordered composition already includes the global point pass and WB.
-          parameters: roots.length ? neutralAdjustments : adjustments,
-          whiteBalance: roots.length ? undefined : whiteBalance,
-          sourceIdentity: { interactiveFitLevel: level },
-        },
+        displayJob,
         signal,
       )
       timings.workerFitDisplayMs = performance.now() - composed
     }
   } finally {
-    texture?.destroy()
     const errors = await Promise.all(scopes.map(() => device.popErrorScope()))
     error = errors.find((e) => e !== null)
+    if (
+      !error &&
+      !signal.aborted &&
+      allowRedisplay &&
+      result &&
+      displayJob &&
+      texture &&
+      reservation.ramBytes + FIT_REDISPLAY_RESERVE.ramBytes <= policy.ram.effectiveBytes &&
+      reservation.vramBytes + FIT_REDISPLAY_RESERVE.vramBytes <= policy.vram.effectiveBytes
+    ) {
+      releaseFit()
+      const id = randomUUID()
+      retained = {
+        id,
+        device,
+        texture,
+        job: displayJob,
+        controller: new AbortController(),
+        expiry: setTimeout(() => releaseFit(id), 20_000).unref(),
+      }
+      result.lease = id
+    } else texture?.destroy()
   }
   if (error) throw new Error(error.message)
   signal.throwIfAborted()

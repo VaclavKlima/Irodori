@@ -120,11 +120,15 @@ export type HdrFirstSurfaceProgress =
   | {
       readonly status: 'interactive-fit'
       readonly sha256: string
+      readonly lease?: string
       readonly histogram?: import('../shared/rgb-histogram').RgbHistogram
     }
   | { readonly status: 'declined'; readonly reason: string }
 
 export type PreviewStage = 'unpack' | 'gpu' | 'cpu' | 'cache'
+/** Upper bound for an optional live display re-conversion, including
+ * the original reduced texture, staging, window and bridge copies. */
+export const FIT_REDISPLAY_RESERVE = { ramBytes: 768 * 1024 ** 2, vramBytes: 512 * 1024 ** 2 }
 export class DepthParentIntegrityError extends Error {
   constructor(
     readonly parentKey: string,
@@ -152,6 +156,8 @@ export function isMaskCancellation(signal: AbortSignal, error: unknown): boolean
 
 export type PreviewWorkerRequest =
   | { type: 'close' }
+  | { type: 'retarget-fit'; lease: string; target: DisplayTarget; output: string; id: string }
+  | { type: 'release-fit'; lease: string }
   | { type: 'release' }
   | { type: 'cancel-mask-stack'; jobId: string }
   | {
@@ -194,6 +200,7 @@ export type PreviewWorkerRequest =
     }
 export type PreviewWorkerResponse =
   | NativeRawWorkerRequest
+  | { type: 'retargeted-fit'; id: string; progress?: HdrFirstSurfaceProgress }
   | { type: 'mask-scratch'; ramBytes: number }
   | { type: 'stage'; stage: PreviewStage }
   | { type: 'first-surface'; jobId?: string; progress: HdrFirstSurfaceProgress }
@@ -356,6 +363,12 @@ export interface FullPreviewResult {
 
 export interface FullPreviewProcessor {
   readonly retainedMaskBytes?: number
+  redisplayFit?(
+    lease: string,
+    target: DisplayTarget,
+    output: string,
+  ): Promise<HdrFirstSurfaceProgress | undefined>
+  releaseFit?(lease: string): void
   prepareMaskStack?(
     output: string,
     job: import('./processing/mask-stack-preparation').MaskStackPreparationJob,

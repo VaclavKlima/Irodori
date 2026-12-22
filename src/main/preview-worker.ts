@@ -1,6 +1,13 @@
 import { PreviewEngine } from './preview-engine'
 import { isFirstSurfaceInterruption, RawGpuRenderer } from './gpu/raw-renderer'
-import { publishInteractiveFit, renderDetailFit, renderMaskFit } from './gpu/interactive-fit'
+import {
+  publishInteractiveFit,
+  renderDetailFit,
+  renderMaskFit,
+  redisplayFit,
+  releaseFit,
+  enableFitRedisplay,
+} from './gpu/interactive-fit'
 import { scanHdr, sampleHdrPixel } from './processing/hdr-processing'
 import { scanSdrDiagnostics } from './processing/sdr-diagnostics'
 import { sampleNeutralWhiteBalance } from './processing/white-balance-picker'
@@ -55,6 +62,7 @@ async function offerFit(
 }
 
 const gpu = new RawGpuRenderer()
+enableFitRedisplay()
 const engine = new PreviewEngine(undefined, undefined, gpu)
 let maskScratch: (MaskPreviewScratch & { sourceKey: string }) | undefined
 function releaseMaskScratch() {
@@ -79,6 +87,7 @@ let detailWork:
 async function close() {
   if (closing) return
   closing = true
+  releaseFit()
   const ownedDetail = detailWork
   if (ownedDetail) {
     ownedDetail.controller.abort()
@@ -96,6 +105,15 @@ process.on('SIGTERM', () => {
   void close()
 })
 process.on('message', async (data: PreviewWorkerRequest, handle) => {
+  if (data.type === 'release-fit') {
+    releaseFit(data.lease)
+    return
+  }
+  if (data.type === 'retarget-fit') {
+    const progress = await redisplayFit(data.lease, data.target, data.output).catch(() => undefined)
+    if (!closing) send({ type: 'retargeted-fit', id: data.id, progress })
+    return
+  }
   if (data.type === 'cancel-mask-stack') {
     // A result may already be in flight. Only the original job sends a terminal response.
     if (data.jobId && detailWork?.jobId === data.jobId) detailWork.controller.abort()

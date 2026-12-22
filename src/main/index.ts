@@ -183,12 +183,14 @@ async function cropAdmission(
       scope === 'replace-editor-raster' ? adapter : null,
     )
     active.throwIfAborted()
+    const fit = library?.fullPreviews.redisplayReservation
     return {
       policy,
       reservation: {
-        ...reservation,
+        vramBytes: reservation.vramBytes + (fit?.vramBytes ?? 0),
         ramBytes:
           reservation.ramBytes +
+          (fit?.ramBytes ?? 0) +
           (library?.agentPreviews?.bytes ?? 0) +
           (library?.outputProofs?.bytes ?? 0),
       },
@@ -743,6 +745,7 @@ app
       (state) => {
         if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())
           mainWindow.webContents.send('display:state', state)
+        library?.fullPreviews.displayChanged()
       },
       { refresh: refreshDisplay, compositorMode: outputModes?.forMonitor, sdrCompatibility },
     )
@@ -802,6 +805,13 @@ app
         (active.revision !== undefined && active.revision !== value.revision)
       )
         return
+      if (
+        value.stage === 'presented' &&
+        value.targetGeneration === displayState.get().generation &&
+        typeof value.requestId === 'string' &&
+        value.timings.nativeEditingReadyMs !== undefined
+      )
+        library!.fullPreviews.releaseDisplayFit(value.requestId)
       displayState.reportPresentation(value)
     })
     handleLibraryRequest('display:get', (event) => {
@@ -818,6 +828,14 @@ app
     })
     handleLibraryRequest('display:capabilities', (event, capabilities) => {
       trusted(event)
+      // Chromium can report the physical panel's wide gamut for seconds
+      // after a forced sRGB window opens. Never select P3 against an
+      // explicitly constrained compositor profile.
+      if (
+        capabilities?.p3 === true &&
+        app.commandLine.getSwitchValue('force-color-profile') === 'srgb'
+      )
+        return displayState.report({ ...capabilities, p3: false })
       return displayState.report(capabilities)
     })
     async function mergeReply<T>(operation: () => T | Promise<T>) {
@@ -915,6 +933,7 @@ app
     )
     library.fullPreviews.installFirstSurface({
       policy: () => resourceService!.getJobPolicy(),
+      target: () => displayState.get(),
       publish: (offer) => {
         if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed())
           throw new Error('The first HDR surface renderer is unavailable.')

@@ -47,6 +47,8 @@ export interface FitViewport {
 
 /** A reduced spatial pass must never enter either exact cache. */
 export interface InteractiveFit extends FitViewport {
+  /** Transient monitor changes must not fill the browsing cache during an EDR ramp. */
+  redisplay?: true
   photoId: string
   sourceSha256: string
   requestId: string

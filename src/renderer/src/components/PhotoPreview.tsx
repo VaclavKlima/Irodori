@@ -1404,6 +1404,7 @@ function CurrentPhotoPreview({
         nativeEditingReadyMs.current ??= performance.now() - selectedAt.current
       void window.irodori.reportPreviewPresentation({
         photoId: preview?.photoId ?? firstSurface!.photoId,
+        requestId: preview?.requestId,
         revision: preview
           ? (preview.settingsRevision ?? 0)
           : firstSurface!.identity.settingsRevision,

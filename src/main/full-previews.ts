@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, createReadStream } from 'node:fs'
 import {
   mkdir,
+  mkdtemp,
   open,
   readdir,
   readFile,
@@ -124,7 +125,7 @@ import type {
   PreparedHdrSourceLease,
 } from './native-mask-controller'
 import type { HdrDiagnosticMask } from './native-mask-diagnostics'
-import { DepthParentIntegrityError } from './preview-types'
+import { DepthParentIntegrityError, FIT_REDISPLAY_RESERVE } from './preview-types'
 import type { ClippingCoverageResult } from './clipping-coverage/types'
 import {
   preparedWorkingIdentity,
@@ -204,6 +205,12 @@ interface Request {
   work?: Promise<DisplayPreview | null>
   first?: HdrFirstSurfacePreparation
   firstDecline?: string
+  fit?: {
+    lease: string
+    generation: number
+    refresh: () => Promise<void>
+    expiry: ReturnType<typeof setTimeout>
+  }
 }
 interface ComparisonOwner {
   id: string
@@ -252,6 +259,7 @@ interface FirstSurfaceLease {
 }
 interface FirstSurfaceConfiguration {
   policy: () => Promise<ResourcePolicySnapshot>
+  target?: () => FitViewport['target']
   publish: (offer: HdrFirstSurfaceOffer) => void
   publishFit?: (offer: InteractiveFit) => void
 }
@@ -327,6 +335,7 @@ export class FullPreviews {
   private editingParent?: { id: string; token: string }
   private cpu?: NativeMaskController
   private firstConfiguration?: FirstSurfaceConfiguration
+  private redisplaying?: Promise<void>
   private cropAdmission?: (
     signal: AbortSignal,
     scope?: 'all' | 'replace-editor-raster',
@@ -338,6 +347,31 @@ export class FullPreviews {
   private firstPrograms = new Map<string, Readonly<Record<string, string>>>()
   installFirstSurface(configuration: FirstSurfaceConfiguration) {
     this.firstConfiguration = configuration
+  }
+  /** One conversion in flight and only the newest target pending. In
+   * particular, changing monitor primaries doesn't enqueue a second RAW. */
+  displayChanged() {
+    const fit = this.active?.fit
+    const target = this.firstConfiguration?.target?.()
+    if (!fit || !target || this.closed || this.redisplaying || fit.generation === target.generation)
+      return
+    fit.generation = target.generation
+    this.redisplaying = fit
+      .refresh()
+      .catch(() => {
+        // Optional display-only work never retires the native job.
+      })
+      .finally(() => {
+        this.redisplaying = undefined
+        this.displayChanged()
+      })
+  }
+  releaseDisplayFit(token: string) {
+    const request = this.active
+    if (!request?.fit || request.token !== token) return
+    clearTimeout(request.fit.expiry)
+    this.processor.releaseFit?.(request.fit.lease)
+    request.fit = undefined
   }
   installCpuController(controller: NativeMaskController) {
     this.cpu = controller
@@ -357,6 +391,9 @@ export class FullPreviews {
   }
   get retainedMaskBytes() {
     return this.processor.retainedMaskBytes ?? 0
+  }
+  get redisplayReservation() {
+    return this.active?.fit || this.redisplaying ? FIT_REDISPLAY_RESERVE : undefined
   }
   runCpuForeground<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
     return this.scheduler ? this.scheduler.detached(() => this.foreground(work, signal)) : work()
@@ -3645,7 +3682,7 @@ export class FullPreviews {
   private async acceptInteractiveFit(
     request: Request,
     directory: string,
-    options: ProcessingOptions,
+    options: Pick<ProcessingOptions, 'revision' | 'sourceSha256'>,
     fit: FitViewport,
     progress: HdrFirstSurfaceProgress,
     publish: (offer: InteractiveFit) => void,
@@ -3679,8 +3716,62 @@ export class FullPreviews {
         this.blocked.has(id)
       )
         return
+      const { lease } = progress
+      if (lease && tokenPattern.test(lease) && this.processor.redisplayFit) {
+        const { revision, sourceSha256 } = options
+        request.fit = {
+          lease,
+          expiry: setTimeout(() => this.releaseDisplayFit(token), 20_000).unref(),
+          generation: fit.target.generation,
+          refresh: async () => {
+            const target = this.firstConfiguration?.target?.()
+            if (
+              !target ||
+              abort.signal.aborted ||
+              this.active !== request ||
+              target.mode !== fit.target.mode
+            )
+              return
+            const release = await this.reservePreviewDiskBytes(
+              fitBackingBytes(fit),
+              'Fit display',
+              request,
+            )
+            let temporary: string | undefined
+            try {
+              temporary = await mkdtemp(join(this.directory, '.fit-'))
+              abort.signal.throwIfAborted()
+              const next = await this.processor.redisplayFit!(lease, target, temporary)
+              if (
+                next?.status === 'interactive-fit' &&
+                this.active === request &&
+                request.fit?.lease === lease &&
+                !abort.signal.aborted
+              )
+                await this.acceptInteractiveFit(
+                  request,
+                  temporary,
+                  { revision, sourceSha256 },
+                  { ...fit, target },
+                  next,
+                  publish,
+                )
+            } finally {
+              try {
+                if (temporary) await rm(temporary, { recursive: true, force: true })
+              } finally {
+                release()
+              }
+            }
+          },
+        }
+        this.displayChanged()
+      }
+      const latest = this.firstConfiguration?.target?.()
+      if (latest && latest.generation !== fit.target.generation) return
       publish({
         ...fit,
+        ...(!lease && request.fit ? { redisplay: true as const } : {}),
         photoId: id,
         sourceSha256: options.sourceSha256 ?? id,
         requestId: token,
@@ -3841,6 +3932,7 @@ export class FullPreviews {
 
   private detach(releaseFrame = true): void {
     if (!this.active) return
+    this.releaseDisplayFit(this.active.token)
     void this.retireFirstSurfaces(this.active.token)
     this.active.abort.abort(new Error('Preview request cancelled.'))
     if (this.active.entry) this.active.entry.pins--
@@ -4234,6 +4326,7 @@ export class FullPreviews {
     await Promise.allSettled(this.comparisonDrains)
     await this.tail
     await this.processor.close()
+    await this.redisplaying
     await this.retireFirstSurfaces()
     await this.prune()
   }

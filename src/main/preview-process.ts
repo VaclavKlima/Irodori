@@ -1,5 +1,6 @@
 import type { ImageStatistics } from '../shared/statistics'
 import type { HdrStatistics } from '../shared/hdr-statistics'
+import type { DisplayTarget } from '../shared/hdr'
 import { DepthParentIntegrityError, isMaskCancellation } from './preview-types'
 import type {
   HdrStatisticsJob,
@@ -76,6 +77,43 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
   private scratchBytes = 0
   get retainedMaskBytes() {
     return this.scratchBytes
+  }
+
+  /** Side-band display conversion never waits for the full-source queue.
+   * Only the worker that owns the reduced texture may answer. */
+  async redisplayFit(lease: string, target: DisplayTarget, output: string) {
+    const child = this.child
+    if (!child?.connected) return
+    const id = randomBytes(16).toString('hex')
+    return new Promise<HdrFirstSurfaceProgress | undefined>((resolve) => {
+      const finish = (progress?: HdrFirstSurfaceProgress) => {
+        child.off('message', receive)
+        child.off('exit', exited)
+        resolve(progress)
+      }
+      const exited = () => finish()
+      const receive = (response: PreviewWorkerResponse) => {
+        if (response.type === 'retargeted-fit' && response.id === id) finish(response.progress)
+      }
+      child.on('message', receive)
+      child.once('exit', exited)
+      try {
+        child.send({ type: 'retarget-fit', lease, target, output, id }, (error) => {
+          if (error) finish()
+        })
+      } catch {
+        finish()
+      }
+    })
+  }
+  releaseFit(lease: string) {
+    if (this.child?.connected) {
+      try {
+        this.child.send({ type: 'release-fit', lease }, () => {})
+      } catch {
+        // A disconnected worker drops its texture in close().
+      }
+    }
   }
   private captureSession = false
   private idle?: ReturnType<typeof setTimeout>
@@ -675,7 +713,13 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
           progress?: HdrFirstSurfaceProgress
           nonce?: unknown
         }) => {
-          if (terminal || value?.type === 'mask-scratch' || value?.jobId !== maskJob?.jobId) return
+          if (
+            terminal ||
+            value?.type === 'mask-scratch' ||
+            value?.type === 'retargeted-fit' ||
+            value?.jobId !== maskJob?.jobId
+          )
+            return
           if (value.type === 'raw-source-request' || value.type === 'raw-source-reader-ready') {
             try {
               if (mode !== 'full' || !nativeOwner) throw new Error('Unexpected native RAW request.')
