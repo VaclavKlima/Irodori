@@ -9,6 +9,7 @@ import { frameByteLength, validateLinearRgba } from '../../shared/preview-frame'
 import {
   compileDetailSharpening,
   compileNoiseReduction,
+  DETAIL_BAND_WIDTH,
   DETAIL_TILE_EDGE,
   detailLuminance,
   spatialDetailSourceBounds,
@@ -150,16 +151,20 @@ export async function* detailBands(
       return
     }
     const band = new Float32Array(size.width * Math.min(DETAIL_BAND_ROWS, size.height) * 4)
+    const tileWidth =
+      process.platform === 'darwin' && size.width >= DETAIL_BAND_WIDTH
+        ? DETAIL_BAND_WIDTH
+        : DETAIL_TILE_EDGE
     for (let y = 0; y < size.height; y += DETAIL_BAND_ROWS) {
       const height = Math.min(DETAIL_BAND_ROWS, size.height - y),
-        firstTile = { left: 0, top: y, width: Math.min(DETAIL_TILE_EDGE, size.width), height },
+        firstTile = { left: 0, top: y, width: Math.min(tileWidth, size.width), height },
         vertical = spatialDetailSourceBounds(size, firstTile, noise, sharp)
       for (const index of strips.keys())
         if ((index + 1) * DETAIL_BAND_ROWS <= vertical.top) strips.delete(index)
       await loadThrough(vertical.top + vertical.height)
-      for (let x = 0; x < size.width; x += DETAIL_TILE_EDGE) {
+      for (let x = 0; x < size.width; x += tileWidth) {
         signal.throwIfAborted()
-        const tile = { left: x, top: y, width: Math.min(DETAIL_TILE_EDGE, size.width - x), height },
+        const tile = { left: x, top: y, width: Math.min(tileWidth, size.width - x), height },
           bounds = spatialDetailSourceBounds(size, tile, noise, sharp),
           pixels = new Float32Array(bounds.width * bounds.height * 4)
         for (let row = 0; row < bounds.height; row++) {

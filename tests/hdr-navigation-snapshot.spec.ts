@@ -16,7 +16,7 @@ import { generatedMask } from './helpers/generated-mask'
 import { feedbackMetrics, feedbackTimeline, matchesPaint } from './photo-feedback.helpers'
 import { hdrCadence } from './hdr-paint.helpers'
 import { fitPaint } from './fit-paint.helpers'
-import { validateRasterPixels } from '../src/shared/preview-frame'
+import { validateLinearRgba, validateRasterPixels } from '../src/shared/preview-frame'
 import {
   mergeMaskColor,
   neutralMaskLight,
@@ -124,6 +124,19 @@ test('a fresh Photo request carrying the penultimate local or Depth recipe is no
       expect(matchesPaint(paint, { ...correct, ...change }, expected)).toBe(false)
     expect(matchesPaint({ ...paint, target: 4 }, correct, expected)).toBe(false)
     expect(matchesPaint({ ...paint, serial: 0 }, correct, expected)).toBe(false)
+  }
+})
+
+test('linear validation covers signed highlights, transparent RGB and the last coverage word', () => {
+  const rgba = new Float32Array([NaN, -4, 17, -0, 0, 301, 1, 0.5, 1, Infinity]).subarray(1, 9)
+  expect(() => validateLinearRgba(rgba, 'invalid')).not.toThrow()
+  for (let i = 0; i < rgba.length; i++) {
+    const original = rgba[i]
+    for (const bad of [NaN, Infinity, -Infinity, ...(i % 4 === 3 ? [-0.01, 1.01] : [])]) {
+      rgba[i] = bad
+      expect(() => validateLinearRgba(rgba, 'invalid')).toThrow('invalid')
+    }
+    rgba[i] = original
   }
 })
 

@@ -11,6 +11,19 @@ export const NOISE_SEARCH_RADIUS = 3
 export const NOISE_PATCH_RADIUS = 1
 export const NOISE_HALO = NOISE_SEARCH_RADIUS + NOISE_PATCH_RADIUS
 export const DETAIL_TILE_EDGE = 256
+// Three adjacent 64-row windows share their internal halos. Even with
+// maximum padding the input (794×90), intermediate (786×82) and output
+// (768×64) each fit the corresponding original square allocation.
+export const DETAIL_BAND_WIDTH = 3 * DETAIL_TILE_EDGE
+function fitsDetailTile(tile: DetailSize, edge: number) {
+  const padding = edge - DETAIL_TILE_EDGE
+  return (
+    (tile.width <= edge && tile.height <= edge) ||
+    (tile.width <= DETAIL_BAND_WIDTH + padding &&
+      tile.height <= 64 + padding &&
+      tile.width * tile.height <= edge * edge)
+  )
+}
 export const DETAIL_MAX_SHARPEN_RADIUS = 3
 export const DETAIL_MAX_SHARPEN_SUPPORT = 9
 export const DETAIL_MAX_STAGE_EDGE = DETAIL_TILE_EDGE + 2 * DETAIL_MAX_SHARPEN_SUPPORT
@@ -161,8 +174,7 @@ export function detailSourceBounds(
     tile.height < 1 ||
     halo < 0 ||
     halo > NOISE_HALO + DETAIL_MAX_SHARPEN_SUPPORT ||
-    tile.width > DETAIL_MAX_STAGE_EDGE ||
-    tile.height > DETAIL_MAX_STAGE_EDGE ||
+    !fitsDetailTile(tile, DETAIL_MAX_STAGE_EDGE) ||
     tile.left + tile.width > image.width ||
     tile.top + tile.height > image.height
   )
@@ -191,8 +203,7 @@ export function validateDetailLayout(
     source.top < 0 ||
     source.width < 1 ||
     source.height < 1 ||
-    source.width > DETAIL_MAX_WINDOW_EDGE ||
-    source.height > DETAIL_MAX_WINDOW_EDGE ||
+    !fitsDetailTile(source, DETAIL_MAX_WINDOW_EDGE) ||
     source.left + source.width > image.width ||
     source.top + source.height > image.height ||
     source.left > required.left ||
@@ -485,8 +496,7 @@ export function spatialDetailSourceBounds(
   noise: CompiledNoiseReduction,
   sharpening: CompiledDetailSharpening,
 ): DetailRectangle {
-  if (tile.width > DETAIL_TILE_EDGE || tile.height > DETAIL_TILE_EDGE)
-    throw new Error('Invalid combined detail tile.')
+  if (!fitsDetailTile(tile, DETAIL_TILE_EDGE)) throw new Error('Invalid combined detail tile.')
   return detailSourceBounds(
     image,
     tile,

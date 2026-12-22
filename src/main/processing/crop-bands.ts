@@ -3,6 +3,7 @@ import { validateLinearRgba } from '../../shared/preview-frame'
 import type { CropGeometry } from '../../shared/crop'
 import {
   copyCropTile,
+  cropBandWidth,
   CROP_TILE_EDGE,
   cropTileSourceBounds,
   type CropSourceWindow,
@@ -55,15 +56,17 @@ export async function* cropBands(
     }
     signal.throwIfAborted()
     const strip = new Float32Array(geometry.width * Math.min(64, geometry.height) * 4)
+    const tileWidth =
+      gpu && process.platform === 'darwin' ? cropBandWidth(geometry) : CROP_TILE_EDGE
     for (let y = 0; y < geometry.height; y += 64) {
       const height = Math.min(64, geometry.height - y)
-      for (let x = 0; x < geometry.width; x += CROP_TILE_EDGE) {
+      for (let x = 0; x < geometry.width; x += tileWidth) {
         if (!gpu) await setImmediate()
         signal.throwIfAborted()
         const tile = {
           left: x,
           top: y,
-          width: Math.min(CROP_TILE_EDGE, geometry.width - x),
+          width: Math.min(tileWidth, geometry.width - x),
           height,
         }
         let result: Float32Array
