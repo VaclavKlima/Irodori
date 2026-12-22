@@ -13,7 +13,7 @@ import { validateExportAdmission } from '../../shared/export-resources.ts'
 import { prepareNativeMaskEdges } from '../mask-edges/native.ts'
 import { createMaskBaseAtlas } from './mask-bases.ts'
 import { createTextureGpu } from './masked-texture.mjs'
-import { fitTextureControls, fitTextureWgsl } from './fit-texture.ts'
+import { fitTextureControls, fitTextureWgsl } from '../../shared/fit-texture.ts'
 
 const check = (condition, message) => {
   if (!condition) throw new Error(`Ordered Texture point: ${message}`)
@@ -693,28 +693,39 @@ export async function createOrderedPointGpu(borrowed) {
       }
       if (packed.plan.bases.length)
         packed.texture = await createMaskBaseAtlas(device, packed.parameters, true)
-      // Independent masks share a single dispatch (one Z layer per Texture
-      // root). A few flags replace a full coverage readback just to test emptiness.
-      const probe = await execute(pass, signal, {
-        shader: shaderFor(
-          'probe',
-          job.domain,
-          productionPrefix(job.domain, neutralAdjustments, true, !!packed.texture),
-        ),
-        entry: 'probeCoverage',
-        inputs: [
-          { binding: 7, data: new Uint32Array([pixels, job.width, job.height, 0]), uniform: true },
-          { binding: 5, data: new Uint32Array(indices) },
-          { binding: 16, data: packed.packed },
-        ],
-        outputs: [{ binding: 6, bytes: indices.length * 4 }],
-        pixels,
-        layers: indices.length,
-        maskAtlas: packed.texture ? packed : undefined,
-      })
-      remember(probe)
-      const flags = copyWords(probe.results[0])
-      const activeTexture = new Set(indices.filter((_, n) => flags[n]))
+      // At projected Fit the root kernel checks coverage before computing
+      // its band. An empty root writes its input unchanged, so there is no
+      // reason to dispatch and read back a separate emptiness probe. Native
+      // and level-one jobs still need it to avoid a whole-image filter.
+      const activeTexture = new Set(indices)
+      if (!fitLevel) {
+        const probe = await execute(pass, signal, {
+          shader: shaderFor(
+            'probe',
+            job.domain,
+            productionPrefix(job.domain, neutralAdjustments, true, !!packed.texture),
+          ),
+          entry: 'probeCoverage',
+          inputs: [
+            {
+              binding: 7,
+              data: new Uint32Array([pixels, job.width, job.height, 0]),
+              uniform: true,
+            },
+            { binding: 5, data: new Uint32Array(indices) },
+            { binding: 16, data: packed.packed },
+          ],
+          outputs: [{ binding: 6, bytes: indices.length * 4 }],
+          pixels,
+          layers: indices.length,
+          maskAtlas: packed.texture ? packed : undefined,
+        })
+        remember(probe)
+        const flags = copyWords(probe.results[0])
+        indices.forEach((index, n) => {
+          if (!flags[n]) activeTexture.delete(index)
+        })
+      }
       if (!activeTexture.size) {
         await checkScopes()
         return { textureJobs, memory: peak }

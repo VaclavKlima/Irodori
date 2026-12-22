@@ -22,6 +22,7 @@ import {
   type MaskBaseContent,
   type MaskDescriptor,
   type MaskMutation,
+  type PreparedMaskCoverage,
   type MaskStrokeChunk,
 } from '../shared/masks'
 
@@ -44,6 +45,21 @@ export function prepareMaskBaseReplacement(
   target.base = maskBaseReference(base)
   validateMaskStack(stack)
   return stack
+}
+
+/** Only for process-owned cache entries that passed verifiedMaskBaseBytes
+ * on insertion. Authenticate the bytes again, not a second base64 decode
+ * and PNG traversal of the exact same content. */
+export function cachedCoverage(
+  entry: { bytes: number; asset: Omit<PreparedMaskCoverage, 'pngBase64'> },
+  data: Buffer,
+): PreparedMaskCoverage {
+  if (
+    data.byteLength !== entry.bytes ||
+    createHash('sha256').update(data).digest('hex') !== entry.asset.hash
+  )
+    throw new Error('Cached mask coverage bytes changed.')
+  return { ...entry.asset, pngBase64: data.toString('base64') }
 }
 
 /** Native codecs produce these bytes; main checks the immutable envelope and every PNG CRC. */

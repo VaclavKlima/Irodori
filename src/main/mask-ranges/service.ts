@@ -24,7 +24,7 @@ import type { ExportSource, FileIdentity } from '../export/types'
 import { PreviewProcess } from '../preview-process'
 import type { PreviewDiskReservation } from '../preview-types'
 import { MaskEdgeProcess } from '../mask-edges/process'
-import { verifiedMaskBaseBytes } from '../mask-store'
+import { cachedCoverage, verifiedMaskBaseBytes } from '../mask-store'
 import type { MaskRangeSource } from './types'
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -260,8 +260,7 @@ export class MaskRangeService {
         let data: Buffer, asset: PreparedMaskCoverage
         try {
           data = await readFile(entry.path)
-          asset = { ...entry.asset, pngBase64: data.toString('base64') }
-          verifiedMaskBaseBytes({ ...maskBaseReference(asset), pngBase64: asset.pngBase64 })
+          asset = cachedCoverage(entry, data)
         } catch (error) {
           this.cache.delete(key)
           await rm(join(entry.path, '..'), { recursive: true, force: true })

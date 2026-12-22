@@ -337,6 +337,28 @@ test('one verified Fit input serves different mask eyes and displays without rea
       hashes.add(warm!.sha256)
     }
     expect(hashes.size).toBe(4)
+    const empty = { ...mask(), id: crypto.randomUUID(), texture: 100 }
+    const without = await renderMaskFit(
+      gpu,
+      { ...job, adjustments: { ...neutralAdjustments, localMasks: [{ ...first, texture: 0 }] } },
+      load,
+      admission,
+      signal(),
+      session,
+    )
+    const withEmpty = await renderMaskFit(
+      gpu,
+      {
+        ...job,
+        adjustments: { ...neutralAdjustments, localMasks: [{ ...first, texture: 0 }, empty] },
+      },
+      load,
+      admission,
+      signal(),
+      session,
+    )
+    expect(withEmpty?.sha256).toBe(without!.sha256)
+    expect(withEmpty?.histogram).toEqual(without!.histogram)
     const changed = { ...job, parent: { ...job.parent, identity: 'd'.repeat(64) } }
     await renderMaskFit(gpu, changed, load, admission, signal(), session)
     expect(reads).toBe(2)

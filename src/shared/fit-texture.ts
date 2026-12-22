@@ -1,4 +1,4 @@
-import { detailLuminance } from '../../shared/spatial-detail'
+import { detailLuminance } from './spatial-detail'
 
 /** Project the last visible local-Laplacian band at 1:4 Fit and smaller.
  * The native operator reconstructs bands 1 and 2. Running it unchanged on
