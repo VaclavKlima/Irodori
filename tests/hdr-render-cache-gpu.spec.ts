@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { createHash } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import {
   hdrCacheKernel,
@@ -135,13 +136,11 @@ test('full-coverage exposure follows the pixel at every outer and internal tile 
     const encoder = device.createCommandEncoder()
     const pass = encoder.beginComputePass()
     pass.setPipeline(pipeline)
-    pass.setBindGroup(
-      0,
-      device.createBindGroup({
-        layout,
-        entries: [...resources].map(([binding, resource]) => ({ binding, resource })),
-      }),
-    )
+    const bound = device.createBindGroup({
+      layout,
+      entries: [...resources].map(([binding, resource]) => ({ binding, resource })),
+    })
+    pass.setBindGroup(0, bound)
     pass.dispatchWorkgroups(...kernel.dispatch(extent, 2))
     pass.end()
     const pitch = Math.ceil((extent * 16) / 256) * 256
@@ -173,6 +172,105 @@ test('full-coverage exposure follows the pixel at every outer and internal tile 
         }
     read.unmap()
     expect(errors).toBe(0)
+
+    // Repeatable cross-build witness: same halo coordinates, with and without
+    // a local EV. Include the adjusted neutral from interactive sample 407.
+    const observed = async () => {
+      const directory = test.info().outputPath('masked-reference')
+      await mkdir(directory, { recursive: true })
+      const binary = buildAcesReference(directory)
+      const colors = [
+        [0, 0, 0],
+        [1e-8, 1e-7, 1e-6],
+        [-0.1, 16, 4],
+        [32, 0.1, 0.25],
+        Array(3).fill(0.4993468225002289),
+        ...acesRegressionInputs,
+      ]
+      const seeds = Array.from({ length: width * height }, (_, i) =>
+        colors[i % colors.length].map(Math.fround),
+      )
+      seeds.forEach((v, i) => pixels.set(v, i * 4))
+      device.queue.writeTexture({ texture: input }, pixels, { bytesPerRow: width * 16 }, [
+        width,
+        height,
+      ])
+      const bufferAt = (binding: number) => (resources.get(binding) as GPUBufferBinding).buffer
+      for (const [space, peak] of [
+        ['srgb', 1],
+        ['display-p3', 1],
+        ['rec2020', 10],
+      ] as const) {
+        device.queue.writeBuffer(
+          bufferAt(4),
+          0,
+          packAces(
+            prepareDisplayRendering({ mode: peak === 1 ? 'sdr' : 'hdr', colorSpace: space, peak }),
+          ),
+        )
+        params[14] = peak
+        params[31] = 0
+        device.queue.writeBuffer(bufferAt(0), 0, params)
+        for (const masked of [false, true]) {
+          const before = Number(!masked)
+          device.queue.writeBuffer(
+            bufferAt(5),
+            0,
+            new Uint32Array([0, 0, 0, before, 1, 0, 1, before]),
+          )
+          const fresh = referenceAces(
+            binary,
+            seeds.map((rgb) => rgb.map((v) => (masked ? v * 2 : v))),
+            peak,
+            space,
+          )
+          const command = device.createCommandEncoder()
+          const dispatch = command.beginComputePass()
+          dispatch.setPipeline(pipeline)
+          dispatch.setBindGroup(0, bound)
+          dispatch.dispatchWorkgroups(...kernel.dispatch(extent, 2))
+          dispatch.end()
+          command.copyTextureToBuffer(
+            { texture: output },
+            { buffer: read, bytesPerRow: pitch, rowsPerImage: extent },
+            [extent, extent, 2],
+          )
+          device.queue.submit([command.finish()])
+          await read.mapAsync(GPUMapMode.READ)
+          const actual = new Float32Array(read.getMappedRange())
+          const values = new Float32Array(pixels.length)
+          let worst = 0
+          for (let i = 0; i < seeds.length; i++) {
+            const x = i % width,
+              y = Math.floor(i / width)
+            const offset =
+              ((Math.floor(x / tile) * extent + y + 1) * pitch) / 4 + ((x % tile) + 1) * 4
+            values.set(actual.subarray(offset, offset + 4), i * 4)
+            if (actual[offset + 3] !== pixels[i * 4 + 3])
+              throw Error('Masked display changed alpha')
+            for (let c = 0; c < 3; c++) {
+              const v = fresh[i][c]
+              worst = Math.max(
+                worst,
+                Math.abs(actual[offset + c] - v) / (2e-6 + 2e-5 * Math.abs(v)),
+              )
+            }
+          }
+          read.unmap()
+          const hash = createHash('sha256').update(values).digest('hex')
+          test.info().annotations.push({
+            type: 'metal-reference',
+            description: JSON.stringify({ space, peak, masked, hash, worst }),
+          })
+          expect.soft(worst, `${space} masked=${masked}`).toBeLessThanOrEqual(1)
+        }
+      }
+    }
+    await observed()
+    // Faults below exercise the original scene-linear setup.
+    params[31] = 1
+    params[14] = 1
+    device.queue.writeBuffer((resources.get(0) as GPUBufferBinding).buffer, 0, params)
 
     // Poison the first submitted chunk of a real two-tile dispatch. Even
     // if the next request clears the GPU status word before observing it,
