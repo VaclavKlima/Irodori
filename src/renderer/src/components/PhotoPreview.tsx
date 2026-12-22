@@ -127,8 +127,21 @@ interface Model {
 interface HdrPublication {
   owner?: string
   target?: string
+  sdrOutput?: string
   revision: number
   after: boolean
+}
+function sdrOutput(target: DisplayTarget) {
+  if (target.mode !== 'sdr' || !target.capabilities?.hardware) return
+  return JSON.stringify([
+    target.outputVersion,
+    target.requested,
+    target.colorSpace,
+    target.compositorMode,
+    target.sdrCompatibility,
+    target.capabilities.monitor,
+    target.capabilities.adapter,
+  ])
 }
 function rasterFitKey(viewport: Size, generation: number) {
   return JSON.stringify([viewport.width, viewport.height, window.devicePixelRatio || 1, generation])
@@ -785,6 +798,10 @@ function CurrentPhotoPreview({
     setPresentedOwner({
       owner: data?.hdrPresentationOwner,
       target: data?.targetGeneration,
+      sdrOutput:
+        String(currentTarget.current.generation) === data?.targetGeneration
+          ? sdrOutput(currentTarget.current)
+          : undefined,
       revision: Number(data?.presentedSettingsRevision),
       after: data?.comparison === 'after' && data.hdrRanges === 'false',
     })
@@ -1229,7 +1246,11 @@ function CurrentPhotoPreview({
   // The graph follows the fenced pixels, not an offer in transit. Keep it
   // during native upload/readback until analyze() publishes the new graph.
   const previewGraph = useRef(false)
-  const graphKey = held?.input.view.key ?? requestedView?.key
+  // The headroom ramp can cross native handoff while the first native
+  // histogram is still running. The Rec.2020 content bins are independent
+  // of SDR headroom, just like the already fenced After surface.
+  const graphView = held?.input.view ?? requestedView
+  const graphKey = graphView?.sdrPaintKey ?? graphView?.key
   const graphRevision = held?.input.revision ?? confirmedEdits?.revision
   useLayoutEffect(() => {
     return () => {
@@ -1451,7 +1472,14 @@ function CurrentPhotoPreview({
     !suspended &&
     !gpuError &&
     !full.error &&
-    (previewShown || (hdrReady && tools.previewTargetGeneration === displayTarget.generation))
+    (previewShown ||
+      (hdrReady &&
+        (readyHdrOwner.target === String(displayTarget.generation) ||
+          (readyHdrOwner.sdrOutput &&
+            readyHdrOwner.after &&
+            !hdrRanges &&
+            mode === 'after' &&
+            readyHdrOwner.sdrOutput === sdrOutput(displayTarget)))))
       ? displayTarget.generation
       : undefined
   useLayoutEffect(
@@ -1461,7 +1489,11 @@ function CurrentPhotoPreview({
   useEffect(() => {
     const preview = full.preview
     if ((!preview && !firstSurface) || suspended) return
-    const ready = !gpuError && (working?.hdr ? hdrReady : rasterReady && !!displayedUrl)
+    const ready =
+      !gpuError &&
+      (working?.hdr
+        ? hdrReady && readyHdrOwner.target === String(displayTarget.generation)
+        : rasterReady && !!displayedUrl)
     let cancelled = false
     const report = () => {
       if (cancelled) return
@@ -1511,6 +1543,7 @@ function CurrentPhotoPreview({
     working?.hdr,
     rasterReady,
     hdrReady,
+    readyHdrOwner?.target,
     cachedDisplayReady,
     displayedUrl,
     gpuError,

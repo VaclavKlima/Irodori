@@ -1021,14 +1021,10 @@ export class FullPreviews {
     if (!current() || this.running || this.redisplayReservation || !this.detailAdmission) return
     const admission = await this.detailAdmission(signal)
     const detail = resolveDetailSettings(options)
-    // The full uncropped sensor preparation is temporary. Do not evict a
-    // native working file to make space for speculative generation.
+    // The uncropped sensor preparation is temporary. Use the same LRU and
+    // protected entries as foreground work; a batch can fill the cache
+    // with geometry probes before even one edited view is generated.
     const bytes = 512 * 1024 ** 2 + fitBackingBytes(fit)
-    if (
-      bytes + this.retainedPreviewBytes() + this.editedViews.bytes + this.externalDiskBytes >
-      this.budget
-    )
-      return
     const release = await this.reservePreviewDiskBytes(bytes, 'Saved Fit')
     let temp: string | undefined
     try {
@@ -1064,6 +1060,9 @@ export class FullPreviews {
           )
             throw new Error('Damaged saved Fit.')
           const bins = new Uint32Array(progress.histogram.rgb.flat())
+          // Make room for the atomic destination as well as the temporary
+          // plane, without releasing either claim early.
+          await this.prune(pixels.byteLength + bins.byteLength)
           await this.diskOperation(async () => {
             if (!current()) return
             await this.editedViews.put(
