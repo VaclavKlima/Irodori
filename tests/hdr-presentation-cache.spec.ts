@@ -247,10 +247,11 @@ function resources() {
   const destroyed: string[] = []
   const frame = (
     name: string,
+    { width, height } = { width: 64, height: 32 },
   ): CompletedHdrPresentation<{ width: number; height: number; destroy: () => void }> => ({
-    surface: { width: 64, height: 32, destroy: () => destroyed.push(name) },
-    width: 64,
-    height: 32,
+    surface: { width, height, destroy: () => destroyed.push(name) },
+    width,
+    height,
     completed: true,
     quality: 'normal',
     transient: false,
@@ -535,9 +536,7 @@ test('deterministic LRU admission preflights allocation without evicting on over
   expect(cache.retain(device, b, frame('blocked'))).toBe(false)
   const huge = hdrPresentationIdentity({ ...input(), viewport: { width: 128, height: 64 } })!
   expect(cache.canRetain(huge)).toBe(false)
-  expect(
-    cache.retain(device, huge, { ...frame('huge'), width: huge.width, height: huge.height }),
-  ).toBe(false)
+  expect(cache.retain(device, huge, frame('huge', huge))).toBe(false)
   expect(destroyed).toEqual(['b'])
   expect(cache.bytes).toBe(a.byteLength * 2)
   aLease.release()
@@ -718,9 +717,7 @@ test('two native-size retained surfaces and the active source fit independent RA
     })!,
   )
   for (const [i, key] of identities.entries())
-    expect(
-      cache.retain(device, key, { ...frame(String(i)), width: key.width, height: key.height }),
-    ).toBe(true)
+    expect(cache.retain(device, key, frame(String(i), key))).toBe(true)
   expect(cache.bytes).toBe(2452 * 1896 * 8 * 2)
   expect(cache.bytes).toBeLessThanOrEqual(HDR_PRESENTATION_CACHE_BUDGET)
   for (const [width, height] of [

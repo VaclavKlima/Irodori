@@ -128,8 +128,21 @@ function navigation() {
     run: () => Promise.resolve(),
   }) as { draw: HdrPresenter['draw'] }
   return (input: AdjustmentParameters, x: number) => {
-    owner.draw(image, { width: 4, height: 3 }, { fit: false, scale: 1, x, y: 0 }, input)
+    // The Node fixture has no browser. Supply a Retina scale only during
+    // submission; the queued draw must own its extent after that point.
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    Object.defineProperty(globalThis, 'window', {
+      value: { devicePixelRatio: 2 },
+      configurable: true,
+    })
+    try {
+      owner.draw(image, { width: 4, height: 3 }, { fit: false, scale: 1, x, y: 0 }, input)
+    } finally {
+      if (previous) Object.defineProperty(globalThis, 'window', previous)
+      else Reflect.deleteProperty(globalThis, 'window')
+    }
     const request = queue.take()!
+    expect(request.value).toMatchObject({ dpr: 2, width: 8, height: 6 })
     expect(queue.finish(request)).toBe(true)
     return request.value.parameters
   }
