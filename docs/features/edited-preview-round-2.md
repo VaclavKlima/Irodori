@@ -8,6 +8,8 @@
 [Paired results](#paired-observations) · [Measurements](#method-and-provenance) ·
 [Review fixes](#regression-map) · [Tests and reproduction](#gates-and-reproduction)
 
+Next: [Round 3 — masked RAW response, consecutive Depth edits and native refinement](edited-preview-round-3.md).
+
 ## What changed for a photographer
 
 In the original build you could already drag Exposure over a JPEG with
