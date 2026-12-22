@@ -602,7 +602,7 @@ The [round-four review](https://github.com/VaclavKlima/Irodori/pull/252#pullrequ
 | Before                                                             | `e4ffedbaffcf4e317ffea5e02ad53945ddd50813`                                                                                              |
 | Measured                                                           | `205a0c6146b7cb3b7429f075e6f0d6f1a0c9b208`                                                                                              |
 | Baseline source and tests trees                                    | `06c191c5dc8fadd1f41e4825da68f0f502e6d127`, `b5613699b06628f5edd6235b79e9c96cc795ea44`                                                  |
-| Measured source and tests trees                                    | `b028c0d304d3ceb195c2cd1df8ba9d9cb1c31ed9`, `ca708e9b058d46c95501ebb88bc2f70b061208de`                                                  |
+| Measured source and tests trees                                    | `b028c0d304d3ceb195c2cd1df8ba9d9cb1c31ed9`, `b43b01622d77a7242677d90b41aba179e0a63291`                                                  |
 | Additional functional tests, same production and benchmark harness | `ae8ae27b51b747d9bd5df138921e87d3703060d9`                                                                                              |
 | Common harness digest                                              | `2097365fc1a3fc87a5b0d7ee19e984ece43bbc8f6e4a9a63a6dbbf40baa3c547`                                                                      |
 | Earlier diagnostic harness                                         | `90ba3ea2079a4da6d854b1fd4ea9976afde170cb6b45722afc491f8dafdb35f8`                                                                      |
