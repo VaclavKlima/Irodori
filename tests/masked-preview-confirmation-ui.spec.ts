@@ -8,7 +8,7 @@ import { setEditorContentSize } from './editor-window-size.helpers'
 import { identityCrop } from '../src/shared/crop'
 import { PREVIEW_ASSET_VERSION } from '../src/shared/preview-frame'
 import { join } from 'node:path'
-import { open, readdir, readFile, stat } from 'node:fs/promises'
+import { open, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { testUiMode } from '../scripts/test-ui-mode.mjs'
 import { createHash } from 'node:crypto'
 import { foregroundTest } from './foreground'
@@ -16,6 +16,8 @@ import { measureDepthControl } from './masked-controls.helpers'
 import { photoVisibility, workingSet } from './photo-feedback.helpers'
 import { rapidRaw } from './rapid-raw.helpers'
 import { rawTimeline } from './raw-timeline.helpers'
+import { selectColdFit } from './fit-paint.helpers'
+import { earlyEdit, holdNative } from './early-edit.helpers'
 
 test(
   'live Depth Blur focus and radius on the saved eight-mask RAW',
@@ -164,6 +166,13 @@ test('Depth Photo projects the saved linear source and never publishes draft pix
   try {
     await at(0.8)
     await expect(preview).toBeVisible()
+    // Pointer-down can already have drawn the midpoint. Require the new
+    // submitted controls before fencing and inspecting their actual pixels.
+    await expect
+      .poll(() =>
+        preview.evaluate((c) => JSON.parse(JSON.parse(c.dataset.depthDraft!).recipe).background),
+      )
+      .toBe(Number(await slider.inputValue()))
     const first = await preview.evaluate(async (c) => {
       await (c as HTMLCanvasElement)
         .getContext('webgpu')!
@@ -205,6 +214,17 @@ test('Depth Photo projects the saved linear source and never publishes draft pix
   expect(await page.evaluate((id) => window.irodori.getEditHistory(id), raw.id)).toEqual(saved)
 })
 
+for (const scenario of ['held', 'ordinary', 'cancel', 'temperature'] as const)
+  test(
+    `early RAW adjustment on an eight-mask Fit: ${scenario}`,
+    foregroundTest('Time a trusted control and the first matching painted edit before native.'),
+    async ({ irodori }, info) => {
+      test.setTimeout(120000)
+      const { raw, revision } = await prepareEightMasks(irodori, scenario === 'temperature')
+      await earlyEdit(irodori, raw, revision, scenario, info)
+    },
+  )
+
 test('cold Fit shows the saved eight-mask RAW before native detail without caching the draft', async ({
   irodori,
 }) => {
@@ -219,6 +239,114 @@ test('cold Fit includes saved Depth Blur before Detail, off-center crop and eigh
 
 test.describe(() => {
   test.use({ hdrDisplay: true })
+  test(
+    'pending RAW Fit follows resize, late Retina and profile reversals without another native request',
+    foregroundTest(
+      'Resize a real window and delay both display notification and native replacement.',
+    ),
+    async ({ irodori }, info) => {
+      test.setTimeout(90000)
+      const { raw, revision } = await prepareEightMasks(irodori, false)
+      const { page, app } = await irodori.restart(true)
+      const main = page.getByTestId('main-preview')
+      await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
+      await setEditorContentSize(app, page, 1440, 900)
+      const gate = await holdNative(app, raw.id)
+      try {
+        const { serial } = await selectColdFit(
+          page.getByRole('button', { name: `Select ${raw.filename}`, exact: true }),
+          raw.id,
+          revision,
+        )
+        const token = await main.getAttribute('data-preview-request-id')
+        let last = serial
+        const rows = []
+        for (const [width, scale, change] of [
+          [1512, 2, false],
+          [1512, 1, false],
+          [1440, 1.25, true],
+          [1512, 2, true],
+        ] as const) {
+          const start = await page.evaluate(() => performance.now())
+          await page.evaluate(
+            async ({ scale, change }) => {
+              Object.defineProperty(window, 'devicePixelRatio', {
+                configurable: true,
+                value: scale,
+              })
+              window.dispatchEvent(new Event('resize'))
+              if (change) {
+                const api = window.irodori
+                const target = await api.getDisplayState()
+                await api.reportDisplayCapabilities({
+                  ...target.capabilities!,
+                  p3: !target.capabilities!.p3,
+                })
+              }
+            },
+            { scale, change },
+          )
+          if (change) await setEditorContentSize(app, page, 1300, 810)
+          await setEditorContentSize(app, page, width, 900)
+          const result = await page.evaluate(
+            async ({ start, id, revision, last }) => {
+              const display = await window.irodori.getDisplayState()
+              const viewport = document.querySelector<HTMLElement>(
+                '[data-testid="preview-viewport"]',
+              )!
+              const valid = (c: HTMLCanvasElement) =>
+                c.isConnected &&
+                c.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+                c.dataset.photoId === id &&
+                c.dataset.revision === revision &&
+                !!c.dataset.fencedAt &&
+                c.dataset.fencedAt !== last &&
+                c.dataset.targetGeneration === String(display.generation) &&
+                c.width === Math.round(viewport.clientWidth * devicePixelRatio) &&
+                c.height === Math.round(viewport.clientHeight * devicePixelRatio) &&
+                c.getContext('webgpu')?.getConfiguration()?.colorSpace === display.colorSpace &&
+                document.querySelectorAll('[data-preview-samples="65536"] svg path[d]').length === 3
+              while (performance.now() - start < 2500) {
+                await new Promise(requestAnimationFrame)
+                const c = document.querySelector<HTMLCanvasElement>('[data-testid="edited-view"]')
+                if (!c || !valid(c)) continue
+                const serial = c.dataset.fencedAt!
+                await new Promise(requestAnimationFrame)
+                if (valid(c) && serial === c.dataset.fencedAt)
+                  return {
+                    ms: performance.now() - start,
+                    serial,
+                    profile: display.colorSpace,
+                    generation: display.generation,
+                  }
+              }
+              return null
+            },
+            { start, id: raw.id, revision, last },
+          )
+          rows.push({ width, scale, change, result })
+          if (result) last = result.serial
+          await expect(main).toBeHidden()
+        }
+        const requests = await gate.evaluate((g) => g.read())
+        info.annotations.push({
+          type: 'fit-geometry',
+          description: JSON.stringify({ rows, requests: requests.length }),
+        })
+        expect(requests).toEqual([token])
+        expect(rows.every((x) => !!x.result)).toBe(true)
+        await page.getByRole('button', { name: 'Select alpine-lake.jpg', exact: true }).click()
+        await gate.evaluate((g) => g.release())
+        await expect(main).toHaveAttribute('aria-label', 'alpine-lake.jpg')
+        await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
+        await expect(page.getByTestId('edited-view')).toBeHidden()
+      } finally {
+        await page.evaluate(() => Reflect.deleteProperty(window, 'devicePixelRatio'))
+        await gate.evaluate((g) => g.release())
+        await gate.dispose()
+      }
+    },
+  )
   test(
     'a profile transition replaces the edited Fit and histogram while the original native reply is held',
     foregroundTest('Exercise a real WebGPU Fit with an independently delayed native handoff.'),
@@ -360,11 +488,22 @@ test.describe(() => {
     foregroundTest('Observe visible, revision-matched frames at real 100–300 ms dwell.'),
     async ({ irodori }, info) => checkNavigation(irodori, info, true),
   )
+  test(
+    'automatic edited RAW coverage after saving six recipes without selecting them',
+    foregroundTest('Compare idle generation with never-prepared real 100–300 ms dwell.'),
+    async ({ irodori }, info) => checkNavigation(irodori, info, true, true),
+  )
 })
 
-async function checkNavigation(irodori: DesktopSession, info: TestInfo, rapid = false) {
+async function checkNavigation(
+  irodori: DesktopSession,
+  info: TestInfo,
+  rapid = false,
+  automatic = false,
+) {
   test.setTimeout(180000)
   let { page } = irodori
+  if (automatic) await setEditorContentSize(irodori.app, page, 1440, 900)
   await requireEditorPreviewFeature(page, 'presentation-cache')
   await page.evaluate(async (rapid) => {
     await window.irodori.setResourceSettings({ version: 1, ramMiB: null, vramMiB: 6144 })
@@ -438,6 +577,7 @@ async function checkNavigation(irodori: DesktopSession, info: TestInfo, rapid = 
     return raw.map(({ id, filename }) => ({ id, filename }))
   }, identityCrop)
   expect(photos).toHaveLength(6)
+  if (automatic) return rapidRaw(irodori, photos, info, irodori.userDataDir)
   const initialWindow = await irodori.restart(true)
   page = initialWindow.page
   await reference()
@@ -1249,9 +1389,109 @@ for (const scenario of [
     },
   )
 
+test(
+  'constrained native Texture finishes with the same pixels as no Fit on a Sony RAW',
+  foregroundTest(
+    'Verify worker ownership under a 3072/6144 MiB RAM/GPU policy on the real editor.',
+  ),
+  async ({ irodori }, info) => {
+    test.setTimeout(120000)
+    const { raw, saved } = await prepareEightMasks(irodori, false, true)
+    await irodori.page.evaluate(
+      async ({ id, root, revision }) => {
+        await window.irodori.setResourceSettings({ version: 1, ramMiB: 3072, vramMiB: 6144 })
+        await window.irodori.mutateMasks(id, revision, {
+          operations: [{ kind: 'update', id: root, texture: 12 }],
+        })
+      },
+      { id: raw.id, root: saved.settings.maskStack[0].id, revision: saved.revision },
+    )
+    const results = []
+    for (const offer of [false, true]) {
+      const { app, page } = await irodori.restart(true)
+      const main = page.getByTestId('main-preview')
+      await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
+      if (!offer) await omitFitHint(app, raw.id)
+      const start = await page.evaluate(() => performance.now())
+      await activateButton(
+        page.getByRole('button', { name: `Select ${raw.filename}`, exact: true }),
+      )
+      const result = await page.evaluate(
+        async ({ id, start }) => {
+          let offered = false
+          while (performance.now() - start < 30000) {
+            const quick = document.querySelector<HTMLElement>('[data-testid="edited-view"]')
+            if (
+              quick?.dataset.photoId === id &&
+              quick.checkVisibility({ checkVisibilityCSS: true })
+            )
+              offered = true
+            const c = document.querySelector<HTMLElement>('[data-testid="main-preview"]')
+            if (
+              c?.dataset.presentedSourceIdentity?.includes(`/${id}/`) &&
+              c.dataset.editing === 'ready'
+            )
+              return {
+                offered,
+                native: Number(c.dataset.nativeEditingReadyAt) - start,
+                source: c.dataset.presentedSourceIdentity.split(':').at(-1),
+              }
+            const error = document.querySelector(
+              '[data-testid="preview-error"],[data-testid="preview-gpu-error"]',
+            )
+            if (error) return { offered, error: error.textContent }
+            await new Promise(requestAnimationFrame)
+          }
+          return { offered, error: 'timeout' }
+        },
+        { id: raw.id, start },
+      )
+      info.annotations.push({
+        type: 'constrained',
+        description: JSON.stringify({ offer, ...result }),
+      })
+      expect(result.error).toBeUndefined()
+      expect(result.native).toBeGreaterThan(0)
+      await expect(main).toHaveAttribute('data-presented-settings-revision', '2')
+      await expect(main).toHaveAttribute('data-quality', 'normal')
+      const cache = join(
+        irodori.userDataDir,
+        'folder-library-v1/cache/previews',
+        PREVIEW_ASSET_VERSION,
+      )
+      const entries = (await readdir(cache)).filter((n) => n.startsWith(raw.id))
+      const records = await Promise.all(
+        entries.map(async (name) =>
+          JSON.parse(await readFile(join(cache, name, 'entry.json'), 'utf8')),
+        ),
+      )
+      const stack = records.find((e) => e.maskStackFiles)?.maskStackFiles
+      expect(stack?.candidate.sha256).toMatch(/^[a-f0-9]{64}$/)
+      results.push({
+        offered: result.offered,
+        pixels: [result.source, stack.candidate.sha256, stack.union.sha256],
+      })
+      await activateButton(
+        page.getByRole('button', { name: 'Select alpine-lake.jpg', exact: true }),
+      )
+      await expect(main).toHaveAttribute('aria-label', 'alpine-lake.jpg')
+    }
+    expect(results[0].offered).toBe(false)
+    expect(results[1].pixels).toEqual(results[0].pixels)
+  },
+)
+
 test('a same-size corrupt Depth parent is quarantined for the next frozen request', async ({
   irodori,
 }, info) => {
+  await damagedParent(irodori, info, false)
+})
+test('a missing generated Depth parent is rebuilt once inside the frozen request', async ({
+  irodori,
+}, info) => {
+  await damagedParent(irodori, info, true)
+})
+async function damagedParent(irodori: DesktopSession, info: TestInfo, missing: boolean) {
   test.setTimeout(120000)
   const { raw } = await prepareEightMasks(irodori, true, true)
   const { page } = irodori
@@ -1299,14 +1539,18 @@ test('a same-size corrupt Depth parent is quarantined for the next frozen reques
     if (entry.linear?.sha256 === parent.hash) matching.push(name)
   }
   expect(matching).toHaveLength(1)
-  const file = await open(join(cache, matching[0], 'linear.f32'), 'r+')
-  try {
-    const byte = Buffer.alloc(1)
-    await file.read(byte, 0, 1, 4096)
-    byte[0] ^= 1
-    await file.write(byte, 0, 1, 4096)
-  } finally {
-    await file.close()
+  const path = join(cache, matching[0], 'linear.f32')
+  if (missing) await unlink(path)
+  else {
+    const file = await open(path, 'r+')
+    try {
+      const byte = Buffer.alloc(1)
+      await file.read(byte, 0, 1, 4096)
+      byte[0] ^= 1
+      await file.write(byte, 0, 1, 4096)
+    } finally {
+      await file.close()
+    }
   }
   const change = async (background: number) =>
     Object.assign(
@@ -1325,9 +1569,12 @@ test('a same-size corrupt Depth parent is quarantined for the next frozen reques
   const original = target.controls.background
   try {
     await change(29)
-    await expect(render()).rejects.toThrow(/damaged.*strip/i)
+    if (!missing) await expect(render()).rejects.toThrow(/damaged.*strip/i)
     const retry = await render().catch((e: Error) => ({ error: e.message }))
-    info.annotations.push({ type: 'parent-retry', description: JSON.stringify(retry) })
+    info.annotations.push({
+      type: 'parent-retry',
+      description: JSON.stringify({ missing, ...retry }),
+    })
     if ('error' in retry) throw Error(retry.error)
     expect(retry.hash).not.toBe(parent.hash)
     await change(original)
@@ -1352,7 +1599,7 @@ test('a same-size corrupt Depth parent is quarantined for the next frozen reques
   } finally {
     await page.evaluate((token) => window.irodori.releaseFullPreview(token), parent.token)
   }
-})
+}
 
 test('three new RAW blur saves match forced sensor preparations after a warm projection', async ({
   irodori,
@@ -1523,21 +1770,11 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
   await expect(canvas).toHaveAttribute('aria-label', 'alpine-lake.jpg')
   await expect(canvas).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
   const timeline = await rawTimeline(restarted.app, raw.id)
-  const { started, firstMs } = await page
-    .getByRole('button', { name: `Select ${raw.filename}`, exact: true })
-    .evaluate(async (button, id) => {
-      const started = performance.now()
-      ;(button as HTMLButtonElement).click()
-      while (performance.now() - started < 15000) {
-        await new Promise(requestAnimationFrame)
-        const quick = document.querySelector<HTMLElement>('[data-testid="edited-view"]')
-        if (quick?.dataset.photoId === id && getComputedStyle(quick).visibility === 'visible') {
-          await new Promise(requestAnimationFrame)
-          return { started, firstMs: performance.now() - started }
-        }
-      }
-      throw new Error('No visible interactive Fit on the cold RAW miss.')
-    }, raw.id)
+  const { started, firstMs } = await selectColdFit(
+    page.getByRole('button', { name: `Select ${raw.filename}`, exact: true }),
+    raw.id,
+    revision,
+  )
   await expect(page.getByTestId('preview-viewport')).toHaveAttribute(
     'data-resolution',
     'interactive-fit',

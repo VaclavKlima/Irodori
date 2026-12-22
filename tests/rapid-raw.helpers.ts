@@ -1,6 +1,10 @@
 import { expect, type TestInfo } from '@playwright/test'
 import type { DesktopSession } from './electron.fixture'
 import { setEditorContentSize } from './editor-window-size.helpers'
+import { fitPaint } from './fit-paint.helpers'
+import { setTimeout as wait } from 'node:timers/promises'
+import { readdir, stat } from 'node:fs/promises'
+import { join } from 'node:path'
 
 type Selection = { id: string; filename: string }
 
@@ -10,6 +14,7 @@ export async function rapidRaw(
   session: Pick<DesktopSession, 'page' | 'app'>,
   photos: Selection[],
   info: TestInfo,
+  idleProfile?: string,
 ) {
   const { page, app } = session
   const select = (p: Selection) =>
@@ -56,80 +61,59 @@ export async function rapidRaw(
   const quick = page.getByTestId('edited-view'),
     main = page.getByTestId('main-preview')
   const viewport = page.getByTestId('preview-viewport')
+  const witness = await page.evaluateHandle(fitPaint)
   const measure = async (photo: Selection, interval: number) => {
     return select(photo).evaluate(
-      async (button, { photo, interval }) => {
+      async (button, { photo, interval, witness }) => {
         const display = await window.irodori.getDisplayState()
         const generation = String(display.generation)
-        const visible = (c: HTMLElement) =>
-          !document.hidden &&
-          c.isConnected &&
-          c.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+        const { surfaces, same, classify } = witness
+        const previous = surfaces()
         let blankMs = 0,
+          heldMs = 0,
+          staleMs = 0,
+          correctMs = 0,
           stale = 0,
           held = 0,
           first: number | undefined,
           via: string | undefined
-        let pending: string | undefined, serial: string | undefined
+        let pending: (typeof previous)[number] | undefined, serial: string | undefined
         const start = performance.now()
         let last = start
         ;(button as HTMLButtonElement).click()
         do {
           await new Promise(requestAnimationFrame)
           const now = performance.now()
-          const surfaces = Array.from(
-            document.querySelectorAll<HTMLElement>(
-              '[data-testid="preview-viewport"] canvas, [data-testid="preview-placeholder"]',
-            ),
-          ).filter(
-            (c) =>
-              [
-                'edited-view',
-                'main-preview',
-                'retained-preview',
-                'bitmap-handoff',
-                'preview-placeholder',
-              ].includes(c.dataset.testid!) && visible(c),
-          )
-          if (!surfaces.length) blankMs += now - last
+          const visible = surfaces()
+          const elapsed = Math.min(now, start + interval) - last
           last = now
-          let current: string | undefined
-          for (const c of surfaces) {
-            const d = c.dataset
-            const early = d.testid === 'edited-view'
-            if (!early && d.testid !== 'main-preview') {
-              held++
-              continue
-            }
-            const source = early
-              ? d.photoId === photo.id
-              : d.presentedSourceIdentity?.includes(`/${photo.id}/`)
-            const revision = early ? d.revision : d.presentedSettingsRevision
-            const stamp = early ? d.fencedAt : d.presentationSerial
-            if (!source) {
-              if (
-                !document
-                  .querySelector<HTMLElement>('[data-testid="main-preview"]')
-                  ?.dataset.src?.includes(`/${photo.id}/`)
-              )
-                held++
-              else stale++
-              continue
-            }
+          let current: typeof pending
+          let wrong = false
+          for (const frame of visible) {
+            const state = classify(previous, frame, photo.id, '2', generation)
+            if (state === 'held') continue
+            if (state === 'stale' || !frame.completed) wrong = true
+            else current = frame
+          }
+          if (!visible.length) blankMs += elapsed
+          else if (wrong) {
+            stale++
+            staleMs += elapsed
+            current = undefined
+          } else if (!current) {
+            held++
+            heldMs += elapsed
+          } else {
+            correctMs += elapsed
             if (
-              revision !== '2' ||
-              d.targetGeneration !== generation ||
-              !stamp ||
-              (!early && d.quality !== 'normal')
+              pending &&
+              same(pending, current) &&
+              first === undefined &&
+              now - start <= interval
             ) {
-              stale++
-              continue
-            }
-            current = `${early ? d.cache : 'native'}:${stamp}`
-            if (pending === current && first === undefined && now - start <= interval) {
               first = now - start
-              via = early ? d.cache : 'native'
-              serial = stamp
+              via = current.via
+              serial = current.serial
             }
           }
           pending = current
@@ -141,6 +125,10 @@ export async function rapidRaw(
           via,
           serial,
           blankMs,
+          heldMs,
+          staleMs,
+          correctMs,
+          missed: first === undefined,
           stale,
           held,
           start,
@@ -149,13 +137,41 @@ export async function rapidRaw(
           profile: [display.mode, display.colorSpace, display.peak, display.headroom],
         }
       },
-      { photo, interval },
+      { photo, interval, witness },
     )
   }
   try {
     await setEditorContentSize(app, page, 1440, 900)
     const order = [1, 2, 3, 4, 5, 4, 3, 2, 1, 0]
-    for (const mode of ['cold', 'preseeded', 'warm', 'predicted'] as const) {
+    const modes = idleProfile ? ['automatic'] : ['cold', 'preseeded', 'warm', 'predicted']
+    if (idleProfile) {
+      await counts.evaluate((o) => o.reset(true))
+      // The photographer leaves the edited set idle, without visiting a RAW.
+      // The fixed interval is part of the workload on both builds.
+      await wait(12000)
+      const directory = join(idleProfile, 'folder-library-v1/cache/previews/edited-views')
+      const entries = (
+        await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return []
+          throw error
+        })
+      ).filter((name) => name.endsWith('.fit16') && photos.some((p) => name.startsWith(`${p.id}-`)))
+      const files = await Promise.all(entries.map((name) => stat(join(directory, name))))
+      const coverage = new Set(entries.map((name) => name.slice(0, 64))).size
+      info.annotations.push({
+        type: 'idle-work',
+        description: JSON.stringify({
+          ...(await counts.evaluate((o) => o.read())),
+          coverage,
+          files: entries.length,
+          written: files.reduce((total, file) => total + file.size, 0),
+        }),
+      })
+      expect
+        .soft(coverage, 'No automatically generated views for the edited set')
+        .toBeGreaterThan(0)
+    }
+    for (const mode of modes) {
       if (mode === 'preseeded') {
         // The cold reversal stopped at index zero. Do not select that
         // already-native photo again and wait for an obsolete quick canvas.
@@ -184,7 +200,7 @@ export async function rapidRaw(
           )
         }
       }
-      await counts.evaluate((o, on) => o.reset(on), mode === 'predicted')
+      await counts.evaluate((o, on) => o.reset(on), mode === 'predicted' || !!idleProfile)
       const probes = []
       for (const [i, index] of order.entries())
         probes.push(await measure(photos[index], (1 + (i % 3)) * 100))
@@ -242,6 +258,7 @@ export async function rapidRaw(
       .poll(() => main.evaluate((c) => JSON.parse(c.dataset.presentedView ?? '{}').scale))
       .toBe(1)
   } finally {
+    await witness.dispose()
     await counts.evaluate((o) => o.close())
     await counts.dispose()
   }
