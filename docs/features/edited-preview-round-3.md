@@ -1,5 +1,7 @@
 # Edited Photo feedback — PR #252, round 3
 
+Next: [Round 4 — Mac RAW editing, native preparation, profile changes and recovery](edited-preview-round-4.md). The measurements below are the original round-three results.
+
 **Hold the merge.** The Sony RAW reacts noticeably faster when you move Exposure or white balance. You can move directly from Depth focus to radius without waiting for full resolution. Repeated mask comparisons can be quick, but a new combination or a different edited RAW still takes perceptible time. This is not instant browsing or evidence of Lightroom parity.
 
 [Before and after](#matched-gestures) · [Navigation and mask visibility](#selection-visibility-toggles-and-cold-opens) · [Native publication](#separating-native-publication-from-assertion-latency) · [Review checklist](#review-checklist) · [Benchmarks](#independent-benchmarks) · [Verification](#verification-notes) · [Reproduction](#reproduction-and-platform-status)
