@@ -365,16 +365,27 @@ test(
       await visible.dispose()
       const field = page.getByRole('spinbutton', { name: 'Exposure value' })
       await openInspectorTool(page, 'Light')
+      const manualStart = await page.evaluate(() => performance.now())
       await field.fill('0.75')
       await field.press('Enter')
       await expect(canvas).toHaveAttribute('data-exposure', '0.75', { timeout: 60000 })
+      await expect(canvas).toHaveAttribute(
+        'data-presented-settings-revision',
+        String(revision + 1),
+        { timeout: 60000 },
+      )
+      const manualMs = await canvas.evaluate(
+        (el, start) => Number(el.dataset.nativeEditingReadyAt) - start,
+        manualStart,
+      )
       const next = await page.evaluate((id) => window.irodori.getEditHistory(id), photoId)
       expect(next.cursor).toBe(history.cursor + 1)
       expect(next.settings.maskStack).toEqual(history.settings.maskStack)
       info.annotations.push({
         type: 'mcp-chain',
-        description: JSON.stringify({ times, elapsed, nativeMs, paints }),
+        description: JSON.stringify({ times, elapsed, nativeMs, paints, manualMs }),
       })
+      expect(manualMs).toBeGreaterThan(0)
       expect(paints.at(-1)?.revision).toBe(revision)
       // The exact same frozen settings must export identically on the
       // working-cache path and after the fixture's caches are removed.

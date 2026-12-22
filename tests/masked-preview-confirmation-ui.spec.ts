@@ -1488,6 +1488,13 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
         requestMs: Number(d.sourceRequestStartedAt) - start,
         load: JSON.parse(d.loadTimings ?? '{}'),
         draw: JSON.parse(d.frameTimings ?? '{}'),
+        gpu: JSON.parse(d.gpuFrameTimings ?? 'null'),
+        memory: {
+          ram: Number(d.allocatedRamBytes),
+          gpu: Number(d.allocatedGpuBytes),
+          ramLimit: Number(d.ramBudgetBytes),
+          gpuLimit: Number(d.vramBudgetBytes),
+        },
       }
       const target = await window.irodori.getDisplayState()
       const diagnostics = await window.irodori.getPreviewDiagnostics()
@@ -1557,6 +1564,15 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
           'visible',
       )
       const graph = document.querySelectorAll('[aria-label="Histogram tonal value"] path[d]').length
+      const control = document.querySelector<HTMLInputElement>('input[type="range"]:not(:disabled)')
+      if (
+        !usable &&
+        control &&
+        control.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+        document.querySelector<HTMLElement>('[data-testid="main-preview"]')?.dataset.editing ===
+          'ready'
+      )
+        usable = performance.now()
       const mode = document.querySelector(
         '[aria-label="Preview display mode"] option:checked',
       )?.textContent
@@ -1575,10 +1591,11 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
       }
       requestAnimationFrame(monitor)
     }
+    let usable: number | undefined
     monitor()
     return () => {
       active = false
-      return { changes, intervals }
+      return { changes, intervals, usable }
     }
   })
   await expect(canvas).not.toHaveAttribute('data-editing', 'ready')
@@ -1757,6 +1774,8 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
       ready,
       jobs,
       noFit,
+      usableMs: handoff.usable && handoff.usable - started,
+      hashes,
       restoredRequestToFenceMs,
       meanError,
       worker,

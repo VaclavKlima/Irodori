@@ -28,7 +28,7 @@ export async function rapidRaw(
         const current = stats
         if (name === 'edits:recipe') {
           current.predictions++
-          if (!enabled) throw Error('Directional lookup disabled for the control.')
+          if (!enabled) return null
         }
         if (name === 'preview:hdr') current.starts++
         if (name === 'preview:release') current.releases++
