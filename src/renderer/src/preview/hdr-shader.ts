@@ -55,10 +55,6 @@ export function hdrCacheKernel(
       : precision === ACES_SDR_INTERACTIVE_PREVIEW_VERSION
         ? acesSdrPreviewWgsl
         : acesPreviewWgsl
-  // sampleCached can read the complete one-pixel halo, but not the unused
-  // padding of the final partial row/column. Do not evaluate the mask tree
-  // or reference display transform for those unreachable texels.
-  const skipPadding = masks ? 'if(any(point>vec2i(textureDimensions(pixels)))){return;}' : ''
   const shader = `
 ${hdrRenderingShader(creative, curves).replace(acesWgsl, math)}
 ${masks ? localMasksWgsl(16, bases ? 18 : undefined, 'acesPow') : ''}
@@ -70,7 +66,7 @@ ${masks ? '@group(0) @binding(17) var<storage,read_write> localMaskStatus:atomic
   if(p.x>=u32(size.x*size.y)) { return; }
   let at=vec2i(i32(p.x)%size.x,i32(p.x)/size.x);
   let job=jobs[p.z];
-  let point=vec2i(job.xy)*(size-2)+at-1;${skipPadding}
+  let point=vec2i(job.xy)*(size-2)+at-1;
   let pixel=textureLoad(pixels,clamp(point,vec2i(0),vec2i(textureDimensions(pixels))-1),0);
   var rgb=pixel.rgb;
   if(job.w==0u) { rgb=adjusted(rgb); ${masks ? 'rgb=applyLocalMasks(rgb,(vec2f(point)+.5)/vec2f(textureDimensions(pixels))*u.values[0].zw,1.,true);if(!localMaskFinite(rgb)){atomicOr(&localMaskStatus,1u);rgb=vec3f(0.);}' : ''} }

@@ -179,14 +179,12 @@ function useEditedCanvas(
         setShown(undefined)
       })
       const { vendor, architecture, description, device: name } = device.adapterInfo
-      // Start the small key digest and the device-only pipeline alongside
-      // policy lookup. Do not start a disk read, acquire a plane or touch
-      // the canvas until this effect is authorized and admitted.
-      const [policy, ref, blit] = await Promise.all([
-        window.irodori.getResourcePolicy({ vendor, architecture, description, device: name }),
-        view.fit && !replay ? diskViewRef(view) : undefined,
-        presentationBlit(device),
-      ])
+      const policy = await window.irodori.getResourcePolicy({
+        vendor,
+        architecture,
+        description,
+        device: name,
+      })
       if (!active) return
       ramLimit = policy.ram.effectiveBytes
       const lease = presentationCache.acquireEdited(device, key)
@@ -210,7 +208,9 @@ function useEditedCanvas(
         owner = reserve()
         if (!owner) return
         if (!lease) {
-          if (!ref) return
+          if (!view.fit) return
+          const ref = await diskViewRef(view)
+          if (!active) return
           const saved = await window.irodori.getEditedView(ref)
           cachedFit = !!saved?.provisional
           let pixels = saved?.pixels
@@ -237,6 +237,7 @@ function useEditedCanvas(
             height,
           ])
         }
+        const blit = await presentationBlit(device)
         if (!active || (fit && !matches(fit))) return
         context = surface.getContext('webgpu')
         if (!context) return

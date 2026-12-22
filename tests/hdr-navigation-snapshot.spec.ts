@@ -1,7 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { HdrPresenter } from '../src/renderer/src/preview/hdr-presenter'
 import { HdrEditQueue } from '../src/renderer/src/preview/hdr-edit-queue'
-import { hdrCacheKernel } from '../src/renderer/src/preview/hdr-shader'
 import { HdrGestureHandoff } from '../src/renderer/src/preview/hdr-gesture-handoff'
 import {
   snapshotPreviewAdjustments,
@@ -24,23 +23,6 @@ import {
 } from '../src/shared/masks'
 
 const image = { width: 8, height: 6 }
-
-test('partial masked tiles shade the complete four-tap footprint including the last halo', () => {
-  const kernel = hdrCacheKernel('reference', true, true, true, true)
-  expect(kernel.shader).toContain('if(any(point>vec2i(textureDimensions(pixels))))')
-  // Source coordinates are in [0, dimension). The two bilinear taps
-  // straddle source - 0.5. Even the second edge tap must survive.
-  for (const size of [1, 2, 127, 128, 129, 905, 1355]) {
-    const taps = new Set<number>()
-    for (let i = 0; i < size * 4; i++) {
-      const base = Math.floor(i / 4 - 0.5)
-      taps.add(base)
-      taps.add(base + 1)
-    }
-    expect(Math.max(...taps)).toBe(size)
-    expect(Math.min(...taps)).toBe(-1)
-  }
-})
 
 test('replacement uploads reject any nonfinite sample, including the end of a subview', () => {
   const backing = new Float32Array([NaN, -0, 1e-32, -3, 1, 1e22, 0, -0, 0, Infinity])
