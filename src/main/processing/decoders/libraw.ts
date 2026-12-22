@@ -11,6 +11,18 @@ export async function initializeLibRaw() {
     throw new Error(`The bundled WASM decoder must use LibRaw ${expectedLibRaw}.`)
 }
 
+/** Only for a newly read, exclusively owned file. Do not pass a shared
+ * backing store or unrelated pooled bytes to the WASM decoder. */
+export function ownedRawBytes(bytes: Uint8Array): ArrayBuffer {
+  if (
+    bytes.buffer instanceof ArrayBuffer &&
+    !bytes.byteOffset &&
+    bytes.byteLength === bytes.buffer.byteLength
+  )
+    return bytes.buffer
+  return new Uint8Array(bytes).buffer
+}
+
 export const librawDecoder: RawDecoder = {
   ...rawDecoderDefinitions[0],
   async open(path) {
@@ -21,7 +33,7 @@ export const librawDecoder: RawDecoder = {
     await decoder.waitUntilReady()
     try {
       const bytes = await readFile(path)
-      decoder.open(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+      decoder.open(ownedRawBytes(bytes))
       decoder.setHalfSize(0)
       decoder.setDemosaic(3)
       decoder.setUseCameraWb(1)

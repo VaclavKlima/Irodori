@@ -16,7 +16,7 @@ import { frameByteLength } from '../../shared/preview-frame'
 import { mergePrepareShader } from './merge-prepare-shader'
 import { mergePreparationParameters } from './merge-parameters'
 import { sensorBlendParameters } from './sensor-blend'
-import { copyHdrReadbackStrip } from './hdr-readback'
+import { copyHdrReadbackStrip, readbackRing } from './hdr-readback'
 import { HDR_CACHE_MAX_TILES } from '../../renderer/src/preview/hdr-render-cache'
 import {
   validateManagedImageBytes,
@@ -190,37 +190,33 @@ export class RawGpuRenderer {
       this.unavailable ||= `GPU device lost: ${info.message}`
       this.close()
     })
-    const module = device.createShaderModule({ code: ahdShader, label: 'Irodori AHD' })
-    const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
-    if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}: ${m.message}`).join('\n'))
-    for (const name of [
-      'interpolateGreen',
-      'interpolateColor',
-      'buildHomogeneity',
-      'combine',
-      'display',
-    ])
-      this.pipelines.set(
-        name,
-        await device.createComputePipelineAsync({
+    return device
+  }
+
+  /** Device borrowers (Depth, proof, masks) don't need a demosaicer.
+   * Publish a set only after every requested program has compiled. */
+  private async prepareRaw(device: GPUDevice, display: boolean, correct: boolean) {
+    const names = ['interpolateGreen', 'interpolateColor', 'buildHomogeneity', 'combine']
+    if (display) names.push('display')
+    if (correct) names.push('correct')
+    const missing = names.filter((name) => !this.pipelines.has(name))
+    if (!missing.length) return
+    let ahd: GPUShaderModule | undefined
+    const programs = await Promise.all(
+      missing.map((entryPoint) => {
+        const module =
+          entryPoint === 'correct'
+            ? device.createShaderModule({ code: lensShader, label: 'Irodori lens correction' })
+            : (ahd ??= device.createShaderModule({ code: ahdShader, label: 'Irodori AHD' }))
+        return device.createComputePipelineAsync({
           layout: 'auto',
-          compute: { module, entryPoint: name },
-          label: name,
-        }),
-      )
-    const lensModule = device.createShaderModule({
-      code: lensShader,
-      label: 'Irodori lens correction',
-    })
-    this.pipelines.set(
-      'correct',
-      await device.createComputePipelineAsync({
-        layout: 'auto',
-        compute: { module: lensModule, entryPoint: 'correct' },
+          compute: { module, entryPoint },
+          label: entryPoint,
+        })
       }),
     )
-    current()
-    return device
+    if (device !== this.device) throw new Error('GPU initialization cancelled.')
+    missing.forEach((name, i) => this.pipelines.set(name, programs[i]))
   }
 
   async mergeDevice(): Promise<{ device: GPUDevice; adapter: string }> {
@@ -295,13 +291,18 @@ export class RawGpuRenderer {
         new Error('Invalid first surface native RAM reservation.'),
       )
     const start = performance.now()
-    const device = await this.initialize().catch((error) => {
-      this.unavailable ||=
-        (error instanceof Error ? error.message : String(error)).trim() ||
-        'GPU initialization failed.'
-      this.close()
-      throw error
-    })
+    const device = await this.initialize()
+      .then(async (device) => {
+        await this.prepareRaw(device, !source.normalization && !creative, !!correction)
+        return device
+      })
+      .catch((error) => {
+        this.unavailable ||=
+          (error instanceof Error ? error.message : String(error)).trim() ||
+          'GPU initialization failed.'
+        this.close()
+        throw error
+      })
     checkFirstSurface()
     const timings: GpuFrame['timings'] = { initializeMs: performance.now() - start }
     let displayPipeline = this.pipelines.get('display')!
@@ -489,8 +490,8 @@ export class RawGpuRenderer {
         ['interpolateColor', [0, 1, 2, 3, 4, 10]],
         ['buildHomogeneity', [0, 4, 5]],
         ['combine', [0, 1, 3, 5, 6, 7]],
-        ['display', [0, 8, 9, 11, ...(creative ? [12] : [])]],
       ]
+      if (!source.normalization) names.push(['display', [0, 8, 9, 11, ...(creative ? [12] : [])]])
       const groups = new Map(
         names.map(([name, indices]) => [
           name,
@@ -849,19 +850,20 @@ export class RawGpuRenderer {
         ints[0] = correction.width
         ints[1] = correction.height
         device.queue.writeBuffer(uniform, 0, params)
-        groups.set(
-          'display',
-          device.createBindGroup({
-            layout: displayPipeline.getBindGroupLayout(0),
-            entries: [
-              { binding: 0, resource: { buffer: uniform } },
-              { binding: 8, resource: { buffer: output } },
-              { binding: 9, resource: { buffer: curve } },
-              { binding: 11, resource: corrected.createView() },
-              ...(colourBuffer ? [{ binding: 12, resource: { buffer: colourBuffer } }] : []),
-            ],
-          }),
-        )
+        if (!source.normalization)
+          groups.set(
+            'display',
+            device.createBindGroup({
+              layout: displayPipeline.getBindGroupLayout(0),
+              entries: [
+                { binding: 0, resource: { buffer: uniform } },
+                { binding: 8, resource: { buffer: output } },
+                { binding: 9, resource: { buffer: curve } },
+                { binding: 11, resource: corrected.createView() },
+                ...(colourBuffer ? [{ binding: 12, resource: { buffer: colourBuffer } }] : []),
+              ],
+            }),
+          )
         await device.queue.onSubmittedWorkDone()
         timings.correctionMs = performance.now() - correctionStart
         if (
@@ -930,14 +932,18 @@ export class RawGpuRenderer {
           const orientedWidth = source.flip & 4 ? outHeight : outWidth
           const pixels = new Float32Array(outWidth * outHeight * 4)
           timings.hdrReadbackMapMs = 0
-          timings.hdrOrientationCopyMs = 0
-          for (let top = 0; top < outHeight; top += 64) {
-            checkFirstSurface()
-            const count = Math.min(64, outHeight - top)
-            const staging = makeBuffer(
-              rowBytes * count,
+          let orientationMs = 0
+          // Both slots fit within the existing full readback GPU allowance.
+          const slots = Array.from({ length: outHeight > 64 ? 2 : 1 }, () =>
+            makeBuffer(
+              rowBytes * Math.min(64, outHeight),
               GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-            )
+            ),
+          )
+          const reading = performance.now()
+          await readbackRing(outHeight, 2, (slot, top, count) => {
+            checkFirstSurface()
+            const staging = slots[slot]
             const copy = device.createCommandEncoder()
             copy.copyTextureToBuffer(
               { texture: corrected ?? linear, origin: [0, top] },
@@ -945,26 +951,31 @@ export class RawGpuRenderer {
               [outWidth, count],
             )
             device.queue.submit([copy.finish()])
-            const mapping = performance.now()
-            await staging.mapAsync(GPUMapMode.READ)
-            checkFirstSurface()
-            timings.hdrReadbackMapMs += performance.now() - mapping
-            const values = new Float32Array(staging.getMappedRange())
-            const orienting = performance.now()
-            copyHdrReadbackStrip(
-              values,
-              pixels,
-              outWidth,
-              outHeight,
-              rowBytes,
-              top,
-              count,
-              source.flip,
-            )
-            timings.hdrOrientationCopyMs += performance.now() - orienting
-            staging.unmap()
-            staging.destroy()
-          }
+            return {
+              ready: staging.mapAsync(GPUMapMode.READ, 0, count * rowBytes),
+              copy() {
+                checkFirstSurface()
+                const values = new Float32Array(staging.getMappedRange(0, count * rowBytes))
+                const orienting = performance.now()
+                copyHdrReadbackStrip(
+                  values,
+                  pixels,
+                  outWidth,
+                  outHeight,
+                  rowBytes,
+                  top,
+                  count,
+                  source.flip,
+                )
+                orientationMs += performance.now() - orienting
+              },
+              release() {
+                staging.unmap()
+              },
+            }
+          })
+          timings.hdrOrientationCopyMs = orientationMs
+          timings.hdrReadbackMapMs = performance.now() - reading - orientationMs
           working = {
             data: pixels,
             width: orientedWidth,

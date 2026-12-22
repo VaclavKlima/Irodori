@@ -1,3 +1,39 @@
+interface Readback {
+  ready: Promise<void>
+  copy(): void
+  release(): void
+}
+
+/** Issue at most one map ahead of the CPU copy. Retire every submitted map
+ * on failure, including a rejected successor that completed out of order. */
+export async function readbackRing(
+  height: number,
+  slots: 1 | 2,
+  submit: (slot: number, top: number, rows: number) => Readback,
+) {
+  const pending: Readback[] = []
+  async function retire(copy: boolean) {
+    const item = pending.shift()!
+    try {
+      await item.ready
+      if (copy) item.copy()
+    } finally {
+      item.release()
+    }
+  }
+  try {
+    for (let top = 0; top < height; top += 64) {
+      if (pending.length === slots) await retire(true)
+      const item = submit((top / 64) % slots, top, Math.min(64, height - top))
+      void item.ready.catch(() => undefined)
+      pending.push(item)
+    }
+    while (pending.length) await retire(true)
+  } finally {
+    while (pending.length) await retire(false).catch(() => undefined)
+  }
+}
+
 /** Copy a mapped RGBA Float32 strip into its full native, oriented destination.
  * The mapped view starts at strip row zero; rowBytes includes GPU row padding.
  * Both views and their geometry are owned and validated by the readback caller. */
