@@ -528,6 +528,12 @@ test(
           type: 'mixed-control',
           description: JSON.stringify({ role, ...result }),
         })
+        if (role === 'later' && name === 'Saturation') {
+          // This root starts at +5. The reversal passes exactly through
+          // that value before the last move. The draft must survive it.
+          expect(result.lastInputToPreviewMs).not.toBeNull()
+          expect(result.lastInputToPreviewMs!).toBeLessThan(result.lastInputToNormalMs!)
+        }
       }
     }
   },

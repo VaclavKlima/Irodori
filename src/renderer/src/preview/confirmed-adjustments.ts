@@ -14,10 +14,13 @@ export function texturePreviewParameters(
   frozen: AdjustmentParameters,
   prepared: AdjustmentParameters,
   geometry: MaskGeometry | undefined,
+  rasterGesture = false,
 ) {
   const source = { ...frozen, maskGeometry: geometry }
   const candidate = { ...prepared, maskGeometry: geometry }
-  const ready = sameAdjustments(source, candidate)
+  // A reversal can pass through the saved value for one input. Do not
+  // promote that temporary numeric tree to the presenter's confirmed base.
+  const ready = !rasterGesture && sameAdjustments(source, candidate)
   return { parameters: ready ? candidate : source, ready }
 }
 

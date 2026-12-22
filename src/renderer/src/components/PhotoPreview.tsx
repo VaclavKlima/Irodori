@@ -43,6 +43,7 @@ import { useEditedView, type DisplayedView } from '../hooks/useEditedView'
 import { usePreviewLookahead } from '../hooks/usePreviewLookahead'
 import { editedRecipe, editedView } from '../preview/edited-view'
 import {
+  previewValues,
   snapshotPreviewAdjustments,
   snapshotPreviewGeometry,
   snapshotPreviewMasks,
@@ -638,6 +639,12 @@ function CurrentPhotoPreview({
   useEffect(() => {
     if (full.requestId) onSourceRequested?.()
   }, [full.requestId, onSourceRequested])
+  const rasterGestureActive =
+    ordinaryRaster &&
+    model.view.fit &&
+    tools.mode === 'after' &&
+    gesturing &&
+    (!masks?.gesturing || !!previewValues(providedAdjustments.localMasks))
   const { parameters: adjustments, ready: textureParametersReady } = useMemo(
     () =>
       full.preview?.sourceSpace !== 'uncropped' &&
@@ -647,6 +654,7 @@ function CurrentPhotoPreview({
             full.preview.adjustments,
             providedAdjustments,
             full.preview.maskGeometry,
+            rasterGestureActive,
           )
         : {
             parameters: {
@@ -657,7 +665,7 @@ function CurrentPhotoPreview({
             },
             ready: true,
           },
-    [providedAdjustments, full.preview],
+    [providedAdjustments, full.preview, rasterGestureActive],
   )
   // Don't detach a second set of encoded planes for a draw which the
   // ordered Texture guard cannot submit. Before still owns its full context.
@@ -1607,7 +1615,7 @@ function CurrentPhotoPreview({
     if (
       !s ||
       s.processing !== 'display-referred-v1' ||
-      !s.maskStack.some((m) => m.enabled && m.texture)
+      (!rasterFrame?.texture && !s.maskStack.some((m) => m.enabled && m.texture))
     )
       return
     return JSON.stringify([
@@ -1620,7 +1628,7 @@ function CurrentPhotoPreview({
       s.noiseReduction,
       s.detailSharpening,
     ])
-  }, [confirmedEdits, photo?.sourceSha256])
+  }, [confirmedEdits, photo?.sourceSha256, rasterFrame?.texture])
   const holdingRaster =
     !!fitAfter &&
     presenterRoute === 'raster-edit' &&
