@@ -186,9 +186,12 @@ export function useDepthPhotoDraft(
     // while their native render is still outstanding.
     const controls = live?.controls ?? draft.controls
     const recipe = JSON.stringify(controls)
+    // The acknowledgment advances generation, not the pixels of the
+    // identical, already submitted final value. Keep its gesture and
+    // serial until the next live input or a verified native replacement.
+    if (!live && gesture.current?.source === identity && gesture.current.recipe === recipe) return
     if (gesture.current?.generation !== draft.generation || gesture.current.source !== identity)
       gesture.current = undefined
-    if (!live && gesture.current?.recipe === recipe) return
     const owner: PhotoGesture = (gesture.current ??= {
       id: crypto.randomUUID(),
       source: identity,
