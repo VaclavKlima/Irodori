@@ -364,6 +364,8 @@ export async function prepareMaskStack(
     )
     const { data: candidate, union, textureJobs } = result
     timings.maskOrderedCompositionMs = performance.now() - composing
+    timings.maskEvaluatedAnchors = result.evaluatedAnchors
+    timings.maskFieldMs = result.fieldMs
     timings.maskTextureJobs = textureJobs
     timings.maskRoots = masks.length
     const memory = {

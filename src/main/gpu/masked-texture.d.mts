@@ -5,6 +5,7 @@ export interface TextureGpuPreparation {
   estimatedRamBytes: number
   preparationMs: number
   referenceAnchors: number
+  evaluatedAnchors: number
   backend: 'gpu'
   cpuFeatureFallback: false
 }

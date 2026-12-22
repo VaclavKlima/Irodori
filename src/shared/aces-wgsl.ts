@@ -632,6 +632,17 @@ fn acesMath(index:u32)->vec2f {
 fn acesProductError(a:f32,b:f32,product:f32)->f32 {
   let ab=bitcast<u32>(a);let bb=bitcast<u32>(b);let pb=bitcast<u32>(product);
   let ax=(ab>>23u)&255u;let bx=(bb>>23u)&255u;let px=(pb>>23u)&255u;
+  // For two normal operands the exact product unit is 2^(ax+bx-300).
+  // At ax+bx >= 174 this unit is normal. The signed significand residual
+  // fits in 24 bits, so conversion is exact and scaling only moves exponent
+  // bits. Handle zero explicitly; all other cases use the full path below.
+  let e=ax+bx;
+  if((min(ax,bx)>0u)&(max(ax,bx)<255u)&(e>=174u)&(px<255u)){
+    let m=((ab&0x7fffffu)|0x800000u)*((bb&0x7fffffu)|0x800000u);
+    let r=bitcast<i32>(m-(((pb&0x7fffffu)|0x800000u)<<(px+150u-e)));
+    let bits=bitcast<u32>(f32(r))+((e-300u)<<23u);
+    return bitcast<f32>(select(bits^((ab^bb)&0x80000000u),0u,r==0));
+  }
   // A nonzero rounding residual of a subnormal product is generally too small
   // for an error-free binary32 representation.
   // WGSL can flush subnormal inputs/results independently of this calculation.

@@ -71,10 +71,29 @@ fn upB(x:i32,y:i32)->vec2f {
  let x=2*i32(id.x%p.outputSize.x);let y=i32(id.x/p.outputSize.x);let c=readA(x,y);
  destination[id.x]=c+((readA(x-1,y)-c)+3.*(readA(x+1,y)-c)+(readA(x+2,y)-c))*.125;
 }
+fn anchorPosition(v:vec2f)->f32 {return clamp((norm(v)+6.)*8.,0.,96.);}
+// Only the two original bands select anchors. Include one guard anchor
+// on either side of the interpolation pair, even at an integer boundary.
+var<workgroup> support:array<atomic<u32>,4>;
+@compute @workgroup_size(64) fn collect(@builtin(global_invocation_id) gid:vec3u,
+ @builtin(local_invocation_index) lane:u32){
+ let i=gid.x+gid.y*16384u;
+ if(i<p.outputSize.x*p.outputSize.y){
+   let j=i32(anchorPosition(a[i]));
+   for(var k=max(j-1,0);k<=min(j+2,96);k++){
+     atomicOr(&support[u32(k)/32u],1u<<(u32(k)%32u));
+   }
+ }
+ workgroupBarrier();
+ if(lane<4u){
+   let flags=atomicLoad(&support[lane]);
+   if(flags!=0u){atomicOr(&invalid[lane+1u],flags);}
+ }
+}
 @compute @workgroup_size(64) fn accumulate(@builtin(global_invocation_id) gid:vec3u){
  let id=vec3u(gid.x+gid.y*16384u,0u,0u);
  let n=p.outputSize.x*p.outputSize.y;if(id.x>=n){return;}
- let v=original[id.x];let position=clamp((norm(v)+6.)*8.,0.,96.);
+ let v=original[id.x];let position=anchorPosition(v);
  let weight=max(0.,1.-abs(position-f32(p.outputSize.w)));
  var delta=0.;if(weight>0.){let x=i32(id.x%p.outputSize.x);let y=i32(id.x/p.outputSize.x);delta=norm(a[id.x])-norm(upB(x,y));}
  destination[id.x]=vec2f(destination[id.x].x+weight*delta*v.y,v.y);
@@ -188,13 +207,13 @@ export async function createTextureGpu(borrowed) {
     current.pending = []
     signal.throwIfAborted()
   }
-  async function invalidCount() {
+  async function readStatus() {
     const encoder = device.createCommandEncoder()
-    encoder.copyBufferToBuffer(current.invalid, 0, current.invalidRead, 0, 4)
+    encoder.copyBufferToBuffer(current.invalid, 0, current.invalidRead, 0, current.invalid.size)
     device.queue.submit([encoder.finish()])
     await current.invalidRead.mapAsync(GPUMapMode.READ)
     try {
-      return new Uint32Array(current.invalidRead.getMappedRange())[0]
+      return new Uint32Array(current.invalidRead.getMappedRange()).slice()
     } finally {
       current.invalidRead.unmap()
     }
@@ -273,8 +292,10 @@ export async function createTextureGpu(borrowed) {
             GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
           )
         current.numeric = allocate(resident ? 4 : pixels * 4, storage)
-        current.invalid = allocate(4, storage)
-        current.invalidRead = allocate(4, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST)
+        // The status word and four anchor words share the existing control
+        // allowance and validation readback. No per-pixel allocation or fence.
+        current.invalid = allocate(20, storage)
+        current.invalidRead = allocate(20, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST)
         const fieldBytes = sizes[1][0] * sizes[1][1] * 8
         current.reconstructed = allocate(fieldBytes, storage)
         if (resident?.field) {
@@ -329,12 +350,27 @@ export async function createTextureGpu(borrowed) {
             sizes[j],
           )
         }
+        for (const j of [1, 2])
+          await dispatch(
+            encoder,
+            'collect',
+            [
+              [2, current.original[j]],
+              [6, current.invalid],
+            ],
+            sizes[j],
+            sizes[j],
+          )
         device.queue.submit([encoder.finish()])
         await fence(signal)
-        if (await invalidCount())
+        const status = await readStatus()
+        if (status[0])
           throw new Error('Nonfinite/unsupported signed feature or alpha; no source clipping.')
+        // No root- or tile-local pruning: each contributing anchor still
+        // filters the entire native plane, in the original order.
         for (let anchor = 0; anchor < 97; anchor++) {
           signal.throwIfAborted()
+          if (!(status[1 + (anchor >> 5)] & (1 << (anchor & 31)))) continue
           encoder = device.createCommandEncoder()
           await dispatch(
             encoder,
@@ -386,8 +422,9 @@ export async function createTextureGpu(borrowed) {
             )
           device.queue.submit([encoder.finish()])
           current.gpuSubmissions++
-          if (anchor % 8 === 7 || anchor === 96) await fence(signal)
+          if (current.gpuSubmissions % 8 === 0) await fence(signal)
         }
+        if (!current.gpuSubmissions) throw new Error('Missing Texture anchor support.')
         encoder = device.createCommandEncoder()
         await dispatch(
           encoder,
@@ -410,6 +447,7 @@ export async function createTextureGpu(borrowed) {
           estimatedRamBytes,
           preparationMs: current.preparationMs,
           referenceAnchors: 97,
+          evaluatedAnchors: current.gpuSubmissions,
           backend: 'gpu',
           cpuFeatureFallback: false,
         }
@@ -473,7 +511,7 @@ export async function createTextureGpu(borrowed) {
         if (current.resident) {
           device.queue.submit([encoder.finish()])
           await fence(signal)
-          if (await invalidCount())
+          if ((await readStatus())[0])
             throw new Error('Invalid Texture result; no CPU precision repair or retry.')
           return
         }
@@ -499,7 +537,7 @@ export async function createTextureGpu(borrowed) {
           current.read.unmap()
           current.coverageRead.unmap()
         }
-        if (await invalidCount())
+        if ((await readStatus())[0])
           throw new Error('Invalid Texture result; no CPU precision repair or retry.')
         return {
           data,

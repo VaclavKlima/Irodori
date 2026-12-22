@@ -658,6 +658,8 @@ export async function createOrderedPointGpu(borrowed) {
     const resident = { fitLevel }
     let texture,
       reconstructed,
+      evaluatedAnchors = 0,
+      fieldMs = 0,
       textureJobs = 0
     async function readPlane(buffer) {
       charge(residentBytes + buffer.size, 2 * buffer.size)
@@ -728,7 +730,7 @@ export async function createOrderedPointGpu(borrowed) {
       }
       if (!activeTexture.size) {
         await checkScopes()
-        return { textureJobs, memory: peak }
+        return { textureJobs, evaluatedAnchors, fieldMs, memory: peak }
       }
       resident.previous = device.createBuffer({ size: plane, usage: storage })
       resident.union = device.createBuffer({ size: pixels * 4, usage: storage })
@@ -765,6 +767,8 @@ export async function createOrderedPointGpu(borrowed) {
             signal,
           )
           charge(residentBytes + plane + prep.estimatedGpuBytes, prep.estimatedRamBytes)
+          evaluatedAnchors += prep.evaluatedAnchors ?? 0
+          fieldMs += prep.preparationMs ?? 0
           await texture.apply({ amount: roots[index].texture }, signal)
           if (cached?.data) reconstructed = cached.data
           else if (prep.reconstructed) {
@@ -811,6 +815,8 @@ export async function createOrderedPointGpu(borrowed) {
         saved,
         reconstructed,
         textureJobs,
+        evaluatedAnchors,
+        fieldMs,
         memory: peak,
         written: !!destination,
       }

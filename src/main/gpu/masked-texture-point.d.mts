@@ -44,6 +44,8 @@ export function createOrderedPointGpu(borrowed?: { device: GPUDevice; adapter: s
     reconstructed?: Float32Array<ArrayBuffer>
     memory: TexturePointResult['memory']
     textureJobs: number
+    evaluatedAnchors: number
+    fieldMs: number
   }>
   global(job: TexturePointJob, signal: AbortSignal): Promise<TexturePointResult>
   legacy(job: TexturePointJob, signal: AbortSignal): Promise<TexturePointResult>

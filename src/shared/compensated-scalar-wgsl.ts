@@ -37,6 +37,17 @@ export function compensatedScalarWgsl(prefix: string, positiveZeroWord?: string)
       'fn scalarRound(v:f32)->f32 {let p=frexp(v);return ldexp(p.fract,p.exp);}',
       `fn scalarRound(v:f32)->f32 {return bitcast<f32>(bitcast<u32>(v)^bitcast<u32>(${positiveZeroWord}));}`,
     )
+  } else {
+    // Keep a bit-observable rounding boundary for cancelled sums. Normal
+    // binary32 values and either zero are unchanged by decomposition;
+    // retain the established frexp/ldexp behavior for subnormals.
+    source = source.replace(
+      'let p=frexp(v);',
+      `
+      let u=bitcast<u32>(v)&0x7fffffffu;
+      if(u==0u || u>=0x800000u){return v;}
+      let p=frexp(v);`,
+    )
   }
   return source.replaceAll('scalar', prefix)
 }
