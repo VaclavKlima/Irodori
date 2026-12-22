@@ -1,6 +1,11 @@
 import { expect, test } from '@playwright/test'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { hdrCacheKernel, hdrShader } from '../src/renderer/src/preview/hdr-shader'
+import {
+  hdrCacheKernel,
+  hdrPreparedCacheShader,
+  hdrShader,
+} from '../src/renderer/src/preview/hdr-shader'
+import { HdrRenderCache, hdrCachePlan } from '../src/renderer/src/preview/hdr-render-cache'
 import { grid8ReferenceKernel } from '../scripts/research/pipeline/grid8-reference'
 import { packAces, ACES_DATA_BYTES } from '../src/shared/aces-data'
 import { prepareDisplayRendering } from '../src/shared/display-rendering'
@@ -91,6 +96,7 @@ test('full-coverage exposure follows the pixel at every outer and internal tile 
       },
       { width, height },
     )
+    const status = buffer(new Uint32Array(1), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC)
     const resources = new Map<number, GPUBindingResource>([
       [0, buffer(params, GPUBufferUsage.UNIFORM)],
       [1, input.createView()],
@@ -98,7 +104,7 @@ test('full-coverage exposure follows the pixel at every outer and internal tile 
       [4, buffer(new Float32Array(ACES_DATA_BYTES / 4))],
       [5, buffer(new Uint32Array([0, 0, 0, 0, 1, 0, 1, 0]))],
       [16, buffer(packet)],
-      [17, buffer(new Uint32Array(1))],
+      [17, status],
       [18, atlas.createView({ dimension: '2d-array' })],
     ])
     const layout = device.createBindGroupLayout({
@@ -167,6 +173,81 @@ test('full-coverage exposure follows the pixel at every outer and internal tile 
         }
     read.unmap()
     expect(errors).toBe(0)
+
+    // Poison the first submitted chunk of a real two-tile dispatch. Even
+    // if the next request clears the GPU status word before observing it,
+    // it must compute that chunk again rather than sampling a cached zero.
+    const plan = hdrCachePlan(
+      { width, height },
+      { width, height },
+      { width, height },
+      { x: 0, y: 0, scale: 1, fit: false },
+      'after',
+      0.5,
+      tile,
+    )
+    const cache = new HdrRenderCache(2)
+    const broken = await device.createComputePipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      compute: {
+        module: device.createShaderModule({
+          code: kernel.shader.replace(
+            'if(!localMaskFinite(rgb))',
+            'rgb.x=bitcast<f32>(0x7f800000u);if(!localMaskFinite(rgb))',
+          ),
+        }),
+        entryPoint: 'renderTile',
+      },
+    })
+    const prepared = await device.createComputePipelineAsync({
+      layout: 'auto',
+      compute: {
+        module: device.createShaderModule({ code: hdrPreparedCacheShader() }),
+        entryPoint: 'applyPreparedTile',
+      },
+    })
+    const candidate = device.createTexture({
+      size: [width, height],
+      format: 'rgba32float',
+      usage: GPUTextureUsage.TEXTURE_BINDING,
+    })
+    for (const fault of [broken, prepared]) {
+      const bindings = new Map(resources)
+      if (fault === prepared) {
+        bindings.delete(16)
+        bindings.delete(17)
+        bindings.delete(18)
+        bindings.set(1, candidate.createView()) // zero alpha disagrees with the original
+        bindings.set(2, atlas.createView())
+        bindings.set(6, input.createView())
+        bindings.set(7, status)
+      }
+      const group = device.createBindGroup({
+        layout: fault.getBindGroupLayout(0),
+        entries: [...bindings].map(([binding, resource]) => ({ binding, resource })),
+      })
+      cache.reset()
+      await cache.validateWrites(async () => {
+        const batch = cache.batches(plan, false, 1).next().value!
+        expect(batch.renderedTiles).toBe(1)
+        const encoder = device.createCommandEncoder()
+        encoder.clearBuffer(status.buffer)
+        const pass = encoder.beginComputePass()
+        pass.setPipeline(fault)
+        pass.setBindGroup(0, group)
+        pass.dispatchWorkgroups(...kernel.dispatch(extent, 1))
+        pass.end()
+        encoder.copyBufferToBuffer(status.buffer, 0, read, 0, 4)
+        device.queue.submit([encoder.finish()])
+        await device.queue.onSubmittedWorkDone()
+        return false
+      })
+      device.queue.writeBuffer(status.buffer, 0, new Uint32Array(1))
+      await read.mapAsync(GPUMapMode.READ, 0, 4)
+      expect(new Uint32Array(read.getMappedRange(0, 4))[0]).toBe(1)
+      read.unmap()
+      expect([...cache.batches(plan, false)].map((b) => b.renderedTiles)).toEqual([2])
+    }
   } finally {
     device.destroy()
   }
