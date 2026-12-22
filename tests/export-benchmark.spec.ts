@@ -13,7 +13,7 @@ import { jpegIdentity } from '../src/main/export/jpeg'
 import { nativeEncoderPath } from '../src/main/export/encoder'
 import { verifyUltraHdrBundle } from '../src/main/export/codec'
 import { provenance } from '../scripts/research/pipeline/provenance'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 const requestedEncoder = process.env.IRODORI_EXPORT_BENCHMARK_ENCODER ?? 'auto'
 if (!['auto', 'native', 'wasm'].includes(requestedEncoder))
@@ -164,6 +164,15 @@ test('quality 100 original-size HDR export measures acceptance through durable p
         expect(file.diagnostics?.retries).toBe(0)
         const path = join(destination, file.outputName!),
           bytes = await readFile(path)
+        // Outside the timed interval: compare the published file, not just
+        // its length, across fresh processes and working-source policies.
+        info.annotations.push({
+          type: 'hdr-export-file',
+          description: JSON.stringify({
+            series,
+            sha256: createHash('sha256').update(bytes).digest('hex'),
+          }),
+        })
         measurements.push({
           series,
           ms: elapsed,
@@ -339,6 +348,13 @@ test('quality 100 warm working-source and retained-preparation retries measure d
         expect(file.diagnostics?.retries).toBe(series === 'warm-working-source' ? 0 : 1)
         const path = join(destination, file.outputName!),
           bytes = await readFile(path)
+        info.annotations.push({
+          type: 'hdr-export-file',
+          description: JSON.stringify({
+            series,
+            sha256: createHash('sha256').update(bytes).digest('hex'),
+          }),
+        })
         measurements.push({
           series,
           ms: elapsed,
