@@ -269,6 +269,10 @@ export interface ThumbnailProcessor {
  * map and orientation-copy children. Parent and child durations must not be added together.
  */
 export interface HdrPreparationTimings {
+  workerDepthParentMs?: number
+  workerDepthMs?: number
+  workerDepthStandalone?: number
+  workerDepthCompilations?: number
   workerInteractiveFitMs?: number
   workerFitSampleMs?: number
   workerFitDetailMs?: number

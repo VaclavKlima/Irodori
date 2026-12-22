@@ -1,4 +1,7 @@
-import { composeDepth } from '../depth-blur/gpu'
+import { depthPixels } from '../depth-blur/gpu'
+import { depthAllocation } from '../depth-blur/resources'
+import { activeDepth } from '../../shared/depth-blur'
+import { validateWorkingAsset, workingSourceIdentity } from '../working-assets'
 import { depthHdrFile } from '../depth-blur/hdr'
 import { createHash } from 'node:crypto'
 import { copyFile, open, writeFile } from 'node:fs/promises'
@@ -225,7 +228,7 @@ async function prepare(
   if (!['auto', 'gpu'].includes(backend))
     throw new Error('The CPU RAW preparation override was retired.')
   const started = performance.now()
-  const timings: HdrPreparationTimings = {}
+  const timings: HdrPreparationTimings & Record<string, number> = {}
   const decoder = rawDecoder(path)
   if (!decoder) throw new Error('HDR processing requires a verified Sony RAW.')
   let session: RawSession | undefined
@@ -265,6 +268,66 @@ async function prepare(
           timings.workerInteractiveFitMs = performance.now() - start
         }
       : undefined
+  // Both the cold sensor path and a verified parent converge here, before
+  // Detail, crop, ordered masks, analysis or presentation.
+  const finish = async (input: Float32Array<ArrayBuffer>, asset: HdrWorkingAsset) => {
+    const { width, height, maskGeometry } = asset
+    const started = performance.now()
+    const signal = new AbortController().signal
+    const data = await depthPixels(
+      { data: input, width, height, maskGeometry },
+      options.depthBlur,
+      options.depthAdmission,
+      signal,
+      gpu.mergeDevice
+        ? {
+            mergeDevice: gpu.mergeDevice.bind(gpu),
+            get failure() {
+              return gpu.failure
+            },
+          }
+        : undefined,
+      timings,
+    )
+    if (options.depthBlur) timings.workerDepthMs = performance.now() - started
+    if (captureFit && options.depthBlur && maskGeometry && gpu.mergeDevice) {
+      const { device, adapter } = await gpu.mergeDevice()
+      await captureFit({ device, adapter, data, width, height, flip: 0 }, maskGeometry, signal)
+    }
+    await writeNative(output, data, asset, timings)
+  }
+  const parent = options.rawDepthParent
+  if (parent) {
+    const { asset } = parent
+    const hdr = asset.hdr
+    if (
+      !options.workingOnly ||
+      options.workingAsset ||
+      !options.sourceSha256 ||
+      options.metadata.mergeMaster ||
+      !activeDepth(options.depthBlur?.edit) ||
+      parent.key !==
+        workingSourceIdentity(options.sourceSha256, { ...options, depthBlur: undefined }, true) ||
+      !hdr?.source.highlightBlend ||
+      hdr.source.display ||
+      !hdr.maskGeometry ||
+      hdr.maskGeometry.crop ||
+      hdr.source.decoder !== `${decoder.id}-${decoder.version}` ||
+      hdr.source.orientation !== 'applied-once' ||
+      !Number.isSafeInteger(asset.byteLength) ||
+      asset.byteLength <= 0 ||
+      asset.byteLength > 384 * 1024 ** 2
+    )
+      throw new Error('Unverified Depth Blur RAW parent.')
+    depthAllocation(options.depthAdmission, asset.byteLength * 2 + 1024 ** 2, 0)
+    const pixels = new Float32Array(asset.byteLength / 4)
+    await validateWorkingAsset(asset, new AbortController().signal, new Uint8Array(pixels.buffer))
+    timings.workerDepthParentMs = performance.now() - started
+    const child = { ...hdr, sha256: '', strips: [] }
+    await finish(pixels, child)
+    timings.workerPreparationMs = performance.now() - started
+    return { asset: child, backend: 'gpu' as const, applied: parent.appliedCorrections, timings }
+  }
   try {
     const native = rawSource ? await rawSource() : null
     let source: RawSource | null
@@ -316,7 +379,7 @@ async function prepare(
         const baseEstimatedRamBytes =
           source.pixels.byteLength * 3 +
           gpuPlan.width * gpuPlan.height * 16 +
-          Math.ceil((gpuPlan.width * 16) / 256) * 256 * 64
+          Math.ceil((gpuPlan.width * 16) / 256) * 256 * 128
         let firstConsumer: FirstSurfaceConsumer | undefined
         if (
           options.firstSurface &&
@@ -489,21 +552,6 @@ async function prepare(
       new AbortController().signal,
       'scene-linear-rec2020',
     )
-  await composeDepth(
-    { data: frame.data, width, height, maskGeometry },
-    options.depthBlur,
-    options.depthAdmission,
-  )
-  if (captureFit && options.depthBlur && maskGeometry && gpu.mergeDevice) {
-    // This is the actual full-grid blur, including corrections and contributions
-    // from outside the eventual crop. Readback already applied the decoder flip.
-    const { device, adapter } = await gpu.mergeDevice()
-    await captureFit(
-      { device, adapter, data: frame.data, width, height, flip: 0 },
-      maskGeometry,
-      new AbortController().signal,
-    )
-  }
   const asset: HdrWorkingAsset = {
     maskGeometry,
     kind: 'hdr-working-v1',
@@ -527,6 +575,26 @@ async function prepare(
       orientation: 'applied-once',
     },
   }
+  await finish(frame.data, asset)
+  timings.workerPreparationMs = performance.now() - started
+  return {
+    asset,
+    backend: 'gpu' as const,
+    applied: plan.applied,
+    timings,
+    sourceBackend,
+    firstSurface,
+    firstSurfaceDecline,
+  }
+}
+
+async function writeNative(
+  output: string,
+  pixels: Float32Array,
+  asset: HdrWorkingAsset,
+  timings: HdrPreparationTimings,
+) {
+  const { width, height } = asset
   const openingNative = performance.now()
   const file = await open(join(output, 'linear.f32'), 'wx')
   timings.workerNativeOpenMs = performance.now() - openingNative
@@ -537,17 +605,23 @@ async function prepare(
   try {
     for (let top = 0; top < height; top += 64) {
       const count = Math.min(64, height - top)
-      const data = frame.data.subarray(top * width * 4, (top + count) * width * 4)
+      const data = pixels.subarray(top * width * 4, (top + count) * width * 4)
       const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-      const writing = performance.now()
-      await writeHdrStrip(file, bytes, top * width * 16)
-      timings.workerNativeWriteMs += performance.now() - writing
-      const hashingWhole = performance.now()
-      digest.update(bytes)
-      timings.workerNativeWholeHashMs += performance.now() - hashingWhole
-      const hashingStrip = performance.now()
-      asset.strips.push({ byteLength: bytes.byteLength, sha256: sha(bytes) })
-      timings.workerNativeStripHashMs += performance.now() - hashingStrip
+      // The writer only borrows immutable bytes. Hash this strip while the
+      // filesystem consumes it; join even on failure before closing the file.
+      const write = writeHdrStrip(file, bytes, top * width * 16)
+      try {
+        const hashingWhole = performance.now()
+        digest.update(bytes)
+        timings.workerNativeWholeHashMs += performance.now() - hashingWhole
+        const hashingStrip = performance.now()
+        asset.strips.push({ byteLength: bytes.byteLength, sha256: sha(bytes) })
+        timings.workerNativeStripHashMs += performance.now() - hashingStrip
+      } finally {
+        const waiting = performance.now()
+        await write
+        timings.workerNativeWriteMs += performance.now() - waiting
+      }
     }
     const hashingWhole = performance.now()
     asset.sha256 = digest.digest('hex')
@@ -556,16 +630,6 @@ async function prepare(
     const closingNative = performance.now()
     await file.close()
     timings.workerNativeCloseMs = performance.now() - closingNative
-  }
-  timings.workerPreparationMs = performance.now() - started
-  return {
-    asset,
-    backend: 'gpu' as const,
-    applied: plan.applied,
-    timings,
-    sourceBackend,
-    firstSurface,
-    firstSurfaceDecline,
   }
 }
 
@@ -584,6 +648,7 @@ export async function renderHdr(
   if (options.metadata.mergeMaster)
     validateMergeVersion(options.metadata.mergeMaster.recipe?.version)
   const cached = options.workingAsset?.hdr
+  if (options.rawDepthParent && cached) throw new Error('Ambiguous RAW working source.')
   const prepared = cached
     ? undefined
     : await prepare(path, output, options, gpu, backend, onFirstSurface, rawSource, rawPreparation)

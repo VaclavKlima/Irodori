@@ -96,6 +96,13 @@ export interface ProcessingOptions {
     detailSharpening: import('./spatial-detail').DetailSharpeningSettings
   }
   processing?: ProcessingIdentity
+  /** Pinned uncropped RAW pixels before Depth. Unlike workingAsset this
+   * source must be transformed, never presented as the saved result. */
+  rawDepthParent?: {
+    key: string
+    asset: NonNullable<ProcessingOptions['workingAsset']>
+    appliedCorrections?: LensSettings
+  }
   /** Main-process owned cache asset, never accepted from the renderer. */
   workingAsset?: {
     maskGeometry?: import('./mask-geometry').MaskGeometry

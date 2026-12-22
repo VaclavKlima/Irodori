@@ -1872,15 +1872,17 @@ export class FullPreviews {
                     { rendererReservation },
                     request.abort.signal,
                   )
-                const dimensions = await this.processor.renderFull(
-                  this.original(id)!,
-                  temporary,
-                  request.abort.signal,
-                  options,
-                  options?.firstSurface
-                    ? (progress) => this.acceptFirstProgress(request, progress, temporary)
-                    : undefined,
-                  rawPreparation,
+                const dimensions = await this.withDepthParent(id, options, regenerate, (input) =>
+                  this.processor.renderFull(
+                    this.original(id)!,
+                    temporary,
+                    request.abort.signal,
+                    input,
+                    options?.firstSurface
+                      ? (progress) => this.acceptFirstProgress(request, progress, temporary)
+                      : undefined,
+                    rawPreparation,
+                  ),
                 )
                 check()
                 const file = workingOnly ? { size: 0 } : await stat(join(temporary, 'full.rgba'))
@@ -2172,6 +2174,60 @@ export class FullPreviews {
     return structuredClone(admission)
   }
 
+  /** Reuse only an already resident pre-Depth linear source. Do not fork
+   * the cold path or store a second full frame just to warm this cache. */
+  private async withDepthParent<T extends ProcessingOptions | undefined>(
+    id: string,
+    options: T,
+    regenerate: boolean | undefined,
+    render: (input: T) => Promise<FullPreviewResult>,
+  ) {
+    if (
+      regenerate ||
+      !options?.workingOnly ||
+      options.processing !== 'hdr-v1' ||
+      !options.depthBlur ||
+      options.workingAsset ||
+      options.metadata.mergeMaster ||
+      authoredGainMap(options.metadata) ||
+      !options.metadata.hdrEligible
+    )
+      return render(options)
+    const key = workingSourceIdentity(id, { ...options, depthBlur: undefined }, true)
+    const parent = [...this.entries.values()].find(
+      (entry) =>
+        entry.id === id &&
+        !entry.invalid &&
+        !entry.crop &&
+        !entry.detailSource &&
+        !entry.workingGrid &&
+        entry.sourceKey === key &&
+        entry.linear?.hdr?.source.highlightBlend &&
+        !entry.linear.hdr.source.display &&
+        entry.linear.hdr.maskGeometry &&
+        !entry.linear.hdr.maskGeometry.crop,
+    )
+    if (!parent?.linear) return render(options)
+    parent.pins++
+    try {
+      const asset = {
+        ...structuredClone(parent.linear),
+        width: parent.width,
+        height: parent.height,
+        path: join(parent.path, 'linear.f32'),
+      }
+      const result = await render({
+        ...options,
+        sourceSha256: options.sourceSha256 ?? id,
+        rawDepthParent: { key, asset, appliedCorrections: parent.appliedCorrections },
+      })
+      parent.usedAt = Date.now()
+      return result
+    } finally {
+      parent.pins--
+    }
+  }
+
   /** Runs inside the existing serialized request, with the same deletion/cancellation owner. */
   private async prepareSpatial(
     request: Request,
@@ -2327,16 +2383,18 @@ export class FullPreviews {
           upstreamKey,
           `uncropped-source-${upstreamKey}`,
           (directory) =>
-            this.processor.renderFull(
-              this.original(id)!,
-              directory,
-              signal,
-              baseOptions,
-              baseOptions.interactiveFit && fit && publish
-                ? (progress) =>
-                    this.acceptInteractiveFit(request, directory, options, fit, progress, publish)
-                : undefined,
-              preparation,
+            this.withDepthParent(id, baseOptions, flags.regenerate, (input) =>
+              this.processor.renderFull(
+                this.original(id)!,
+                directory,
+                signal,
+                input,
+                baseOptions.interactiveFit && fit && publish
+                  ? (progress) =>
+                      this.acceptInteractiveFit(request, directory, options, fit, progress, publish)
+                  : undefined,
+                preparation,
+              ),
             ),
         )
       }

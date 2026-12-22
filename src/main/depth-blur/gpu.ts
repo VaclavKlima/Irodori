@@ -24,6 +24,10 @@ type LinearFrame = {
   data: Float32Array
   maskGeometry?: MaskGeometry
 }
+type Borrower = Pick<RawGpuRenderer, 'mergeDevice' | 'failure'>
+// The worker serializes jobs. Device identity is also the loss/retry boundary;
+// no buffers or bind groups are shared between dispatches.
+const programs = new WeakMap<GPUDevice, Map<string, GPUComputePipeline>>()
 async function dispatch(
   render: DepthRender,
   g: MaskGeometry,
@@ -31,6 +35,8 @@ async function dispatch(
   frame: LinearFrame | undefined,
   admission: CropAdmission,
   signal: AbortSignal,
+  borrowed?: Borrower,
+  timings?: Record<string, number>,
 ) {
   validateDepthEdit(render.edit)
   validateMaskGeometry(g)
@@ -54,18 +60,32 @@ async function dispatch(
     params.byteLength +
     words.byteLength
   depthAllocation(admission, (frame ? 32 : 4) * width * height + bandBytes * 2, bandBytes)
-  const owner = new RawGpuRenderer()
+  const standalone = borrowed ? undefined : new RawGpuRenderer()
+  const owner = borrowed ?? standalone!
   const output = new Float32Array(width * height * (frame ? 4 : 1))
   try {
     const { device } = await owner.mergeDevice()
-    const pipeline = async (code: string, entryPoint: string) =>
-      device.createComputePipelineAsync({
+    let cache = programs.get(device)
+    if (!cache) programs.set(device, (cache = new Map()))
+    if (timings) {
+      timings.workerDepthStandalone = Number(!!standalone)
+      timings.workerDepthCompilations = 0
+    }
+    const pipeline = async (code: string, entryPoint: string) => {
+      const current = cache.get(entryPoint)
+      if (current) return current
+      const program = await device.createComputePipelineAsync({
         layout: 'auto',
         compute: {
           module: device.createShaderModule({ code, label: 'Depth Blur ' + entryPoint }),
           entryPoint,
         },
       })
+      if (owner.failure) throw new Error(owner.failure)
+      if (timings) timings.workerDepthCompilations++
+      cache.set(entryPoint, program)
+      return program
+    }
     const map = await pipeline(depthMapShader, 'map'),
       blur = frame ? await pipeline(depthBlurShader(192), 'blur') : undefined
     const buffers: GPUBuffer[] = []
@@ -157,16 +177,20 @@ async function dispatch(
     signal.throwIfAborted()
     return output
   } finally {
-    owner.close()
+    standalone?.close()
   }
 }
-export async function composeDepth(
-  frame: LinearFrame,
+/** Return a private output so an exclusive consumer can replace its input
+ * without mutating it or copying the complete native frame back over it. */
+export async function depthPixels<T extends Float32Array>(
+  frame: LinearFrame & { data: T },
   render: DepthRender | undefined,
   admission?: CropAdmission,
   signal = new AbortController().signal,
+  borrowed?: Borrower,
+  timings?: Record<string, number>,
 ) {
-  if (!activeDepth(render?.edit)) return
+  if (!activeDepth(render?.edit)) return frame.data
   const { width, height } = frame,
     geometry = frame.maskGeometry ?? identityMaskGeometry(width, height),
     size = maskOutputSize(geometry)
@@ -177,15 +201,25 @@ export async function composeDepth(
     geometry.crop
   )
     throw new Error('Depth Blur requires the registered uncropped linear source.')
-  const out = await dispatch(
+  return dispatch(
     render!,
     geometry,
     { width, height, bounds: { x: 0, y: 0, width, height } },
     frame,
     admission!,
     signal,
+    borrowed,
+    timings,
   )
-  frame.data.set(out)
+}
+export async function composeDepth(
+  frame: LinearFrame,
+  render: DepthRender | undefined,
+  admission?: CropAdmission,
+  signal = new AbortController().signal,
+) {
+  const out = await depthPixels(frame, render, admission, signal)
+  if (out !== frame.data) frame.data.set(out)
 }
 export function renderDepthMap(
   render: DepthRender,
