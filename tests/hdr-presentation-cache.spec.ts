@@ -21,7 +21,13 @@ import {
 } from '../src/shared/aces-preview-wgsl'
 import { neutralAdjustments } from '../src/shared/adjustments'
 import { SDR_TARGET } from '../src/shared/hdr'
-import { editedRecipe, editedView, diskViewRef } from '../src/renderer/src/preview/edited-view'
+import {
+  editedRecipe,
+  editedView,
+  diskViewRef,
+  persistEditedView,
+} from '../src/renderer/src/preview/edited-view'
+import { setTimeout as wait } from 'node:timers/promises'
 import { beginFitLookup, matchingFit } from '../src/renderer/src/preview/fit-lookup'
 import { fitBacking, fitViewportBytes, type InteractiveFit } from '../src/shared/edited-view'
 import { initialSettings, type EditState } from '../src/shared/edits'
@@ -43,6 +49,69 @@ import {
   type CompletedHdrPresentation,
   type HdrPresentationIdentityInput,
 } from '../src/renderer/src/preview/hdr-presentation-cache'
+
+test('a busy preview save drains only the newest still eligible serial without a redraw', async () => {
+  const saved: number[] = []
+  const supplied: number[] = []
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  let release!: () => void
+  let next = 0
+  const queue = (limit = 1024 ** 2) => {
+    const serial = ++next
+    const view = editedView(
+      { photoId: 'a'.repeat(64), key: `recipe-${serial}` },
+      { width: 8, height: 8 },
+      { fit: true, scale: 1, x: 0, y: 0 },
+      SDR_TARGET,
+      1,
+    )!
+    return persistEditedView(view, limit, () => {
+      supplied.push(serial)
+      return new Uint8Array(8 * 8 * 8).fill(serial)
+    })
+  }
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      irodori: {
+        saveEditedView: async (_: unknown, pixels: Uint8Array) => {
+          const serial = pixels[0]
+          saved.push(serial)
+          if (serial % 3 === 1)
+            await new Promise<void>((done) => {
+              release = done
+            })
+          if (serial === 4) throw Error('Injected disk failure')
+        },
+      },
+    },
+  })
+  try {
+    for (const mode of ['success', 'failure', 'navigate', 'pressure']) {
+      const base = next
+      queue()
+      await expect.poll(() => saved.at(-1)).toBe(base + 1)
+      const cancelB = queue()
+      await wait(400)
+      cancelB()
+      const cancelC = queue(mode === 'pressure' ? 1 : undefined)
+      await wait(400)
+      expect(supplied.at(-1)).toBe(base + 1)
+      if (mode === 'navigate') cancelC()
+      release()
+      if (mode === 'navigate' || mode === 'pressure') {
+        await wait(80)
+        expect(saved.at(-1)).toBe(base + 1)
+      } else await expect.poll(() => saved.at(-1)).toBe(base + 3)
+      expect(saved).not.toContain(base + 2)
+    }
+    expect(saved).toEqual([1, 3, 4, 6, 7, 10])
+  } finally {
+    release?.()
+    if (prior) Object.defineProperty(globalThis, 'window', prior)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+})
 
 function lookupFixture() {
   const viewport = { width: 4, height: 3 }

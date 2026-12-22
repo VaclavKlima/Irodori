@@ -12,6 +12,8 @@ import {
   type PreparedHdrSourceLease,
 } from '../src/main/native-mask-controller'
 import { PreviewEngine } from '../src/main/preview-engine'
+import { DepthParentIntegrityError } from '../src/main/preview-types'
+import { workingSourceIdentity } from '../src/main/working-assets'
 import type {
   FullPreviewProcessor,
   FullPreviewResult,
@@ -1683,6 +1685,162 @@ function nativePreparationPolicy(ramMiB: number, revision: number) {
     revision,
   )
 }
+
+test('only a typed missing Depth parent retries; a pinned replacement and original errors survive', async () => {
+  const cache = new FullPreviews(test.info().outputPath('parent-owner'), original, {
+    renderFull: (_, directory) => writeFrame(directory),
+    close: async () => {},
+  })
+  const options = nativePreparationOptions()
+  options.workingOnly = true
+  const key = workingSourceIdentity(ids[0], options, true)
+  options.depthBlur = {} as NonNullable<ProcessingOptions['depthBlur']>
+  const entry = () => ({
+    id: ids[0],
+    sourceKey: key,
+    path: 'generated',
+    pins: 1,
+    invalid: false,
+    linear: { hdr: { source: { highlightBlend: true }, maskGeometry: {} } },
+  })
+  const entries = new Map<string, ReturnType<typeof entry>>()
+  Object.assign(cache, { entries })
+  try {
+    for (const reason of ['ENOENT', 'EACCES', 'GPU device lost', 'cancelled', 'budget refused']) {
+      const current = entry()
+      entries.set(key, current)
+      const error = Object.assign(new Error(reason), { code: reason })
+      let calls = 0
+      await expect(
+        cache['withDepthParent'](ids[0], options, false, async (input) => {
+          calls++
+          expect(input.rawDepthParent?.key).toBe(key)
+          throw error
+        }),
+      ).rejects.toBe(error)
+      expect(calls).toBe(1)
+      expect(current).toMatchObject({ pins: 1, invalid: false })
+    }
+    const old = entry(),
+      replacement = entry()
+    entries.set(key, old)
+    const missing = Object.assign(new DepthParentIntegrityError(key, 'removed'), { missing: true })
+    const originalError = Object.assign(new Error('Missing original'), { code: 'ENOENT' })
+    let attempts = 0
+    await expect(
+      cache['withDepthParent'](ids[0], options, false, async (input) => {
+        attempts++
+        if (attempts === 1) {
+          expect(old.pins).toBe(2)
+          entries.set(key, replacement)
+          throw missing
+        }
+        expect(input.rawDepthParent).toBeUndefined()
+        throw originalError
+      }),
+    ).rejects.toBe(originalError)
+    expect(attempts).toBe(2)
+    expect(old).toMatchObject({ pins: 1, invalid: true })
+    expect(replacement).toMatchObject({ pins: 1, invalid: false })
+  } finally {
+    entries.clear()
+    await cache.close()
+  }
+})
+
+test('mandatory native Texture admission drains optional Fit before taking a fresh reservation', async () => {
+  const mib = 1024 ** 2
+  const image = { width: 5472, height: 3648 }
+  const renderer = { ramBytes: 64 * mib, vramBytes: 64 * mib }
+  for (const mode of ['none', 'idle', 'busy', 'cancel', 'spare']) {
+    const worker = cpuLeaseGate(),
+      redisplay = cpuLeaseGate()
+    const token = randomUUID(),
+      lease = randomUUID()
+    const abort = new AbortController()
+    let releases = 0,
+      snapshots = 0
+    const cache = new FullPreviews(test.info().outputPath(mode), original, {
+      renderFull: (_, directory) => writeFrame(directory),
+      close: async () => {},
+      releaseFit: async (id) => {
+        expect(id).toBe(lease)
+        releases++
+        await worker.promise
+      },
+    })
+    const policy = resolveResourcePolicy(
+      { version: 1, ramMiB: mode === 'spare' ? 6144 : 3072, vramMiB: 6144 },
+      {
+        ram: { totalBytes: 24 * 1024 ** 3, availableBytes: 16 * 1024 ** 3 },
+        gpu: { status: 'unknown', reason: 'adapter-unverified' },
+      },
+      1,
+    )
+    cache.installDetailAdmission(async () => {
+      snapshots++
+      const current = cache.redisplayReservation
+      return {
+        policy,
+        reservation: {
+          ramBytes: renderer.ramBytes + (current?.ramBytes ?? 0),
+          vramBytes: renderer.vramBytes + (current?.vramBytes ?? 0),
+        },
+      }
+    })
+    // Isolate main's owner and the two asynchronous worker acknowledgments
+    // without allocating several GiB in a service test.
+    const expiry = setTimeout(() => {}, 60000)
+    const active = { token, abort, fit: mode === 'none' ? undefined : { lease, expiry } }
+    Object.assign(cache, { active })
+    if (mode === 'busy' || mode === 'cancel') {
+      const pending = redisplay.promise.finally(() =>
+        Object.assign(cache, { redisplaying: undefined }),
+      )
+      Object.assign(cache, { redisplaying: pending })
+    }
+    try {
+      const start = cache['spatialAdmission'].bind(cache) as (
+        stage: 'detail',
+        flags: object,
+        signal: AbortSignal,
+        size: typeof image,
+      ) => Promise<{ reservation: typeof renderer }>
+      let done = false
+      const work = start('detail', {}, abort.signal, image).finally(() => {
+        done = true
+      })
+      if (mode !== 'none' && mode !== 'spare') {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect.soft(done, mode).toBe(false)
+        expect.soft(cache.redisplayReservation).toBeDefined()
+        if (mode === 'cancel') abort.abort()
+        redisplay.resolve()
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect.soft(cache.redisplayReservation).toBeDefined()
+        worker.resolve()
+      }
+      if (mode === 'cancel') await expect(work).rejects.toThrow(/abort/i)
+      else {
+        const { reservation } = await work
+        expect(
+          reservation.ramBytes + image.width * image.height * 140 + 2 * mib,
+        ).toBeLessThanOrEqual(policy.ram.effectiveBytes)
+        if (mode !== 'spare') expect(reservation).toEqual(renderer)
+      }
+      if (mode === 'spare') expect(cache.redisplayReservation).toBeDefined()
+      else expect(cache.redisplayReservation).toBeUndefined()
+      expect(releases).toBe(mode === 'none' || mode === 'spare' ? 0 : 1)
+      if (mode === 'idle' || mode === 'busy') expect(snapshots).toBeGreaterThan(1)
+    } finally {
+      clearTimeout(expiry)
+      worker.resolve()
+      redisplay.resolve()
+      Object.assign(cache, { active: undefined })
+      await cache.close()
+    }
+  }
+})
 
 test('a cold Fit offer is bounded, valid only for its active revision and never a source', async () => {
   const selected = nativePreparationOptions()
