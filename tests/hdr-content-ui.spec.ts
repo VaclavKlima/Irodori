@@ -1,11 +1,54 @@
 import { openInspectorTool } from './inspector.helpers'
 import { writeFile } from 'node:fs/promises'
 import { expect, test } from './electron.fixture'
+import { hdrPaintObserver } from './hdr-paint.helpers'
 import { importPhotos } from './import.helpers'
 import { expectActiveHdrPreview, expectReferenceHdrPreview } from './hdr-test-policy.helpers'
 import { HDR_CACHE_MAX_TILES } from '../src/renderer/src/preview/hdr-render-cache'
 
 test.use({ hdrDisplay: true })
+test('two HDR completions before one paint count only the visible serial and its own curve', async ({
+  irodori: { page },
+}) => {
+  const observe = await page.evaluateHandle(hdrPaintObserver)
+  const counts = await observe.evaluate(async (observe) => {
+    const root = document.createElement('div')
+    root.innerHTML = '<canvas></canvas><svg role="slider"><path d="M0 0L1 1"/></svg>'
+    document.body.append(root)
+    const canvas = root.querySelector('canvas')!,
+      plot = root.querySelector('svg')!
+    const o = observe(canvas, root, { onSubmittedWorkDone: async () => {} })
+    const submit = (serial: number, curve = serial) => {
+      Object.assign(canvas.dataset, {
+        completedEditSerial: String(serial),
+        presentedSourceIdentity: 'test',
+        targetGeneration: '1',
+        displayedAnalysisKey: String(serial),
+        analysisKey: String(curve),
+        analysisSerial: String(curve),
+      })
+      root.dataset.editSerial = plot.dataset.curveEditSerial = String(curve)
+      o.complete(serial, performance.now())
+    }
+    try {
+      submit(1)
+      submit(2)
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+      submit(3, 2)
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+      root.style.opacity = '0'
+      submit(4)
+      await o.finish()
+      return [[...o.images.keys()], [...o.curves.keys()]]
+    } finally {
+      root.remove()
+    }
+  })
+  await observe.dispose()
+  expect(counts).toEqual([[2, 3], [2]])
+})
 test('HDR edits retain the photograph, histogram geometry and source upload through commits, history and monitor changes', async ({
   irodori,
 }, info) => {

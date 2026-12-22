@@ -15,8 +15,7 @@ import { foregroundTest } from './foreground'
 import { setTimeout as wait } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 
-// The historical adjustments benchmark requires a WebGL-only editor. Keep
-// its assertions intact; exercise the actual RAW pipeline independently.
+// Trusted pointer timing is distinct from the synthetic paced slider benchmark.
 test(
   'trusted RAW white balance at Fit and native zoom observes completed reference frames',
   foregroundTest('Use the native input target and foreground Photo surface.'),
@@ -41,19 +40,44 @@ test(
       const b = (await range.boundingBox())!
       const observer = await range.evaluateHandle((el) => {
         const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]')!
-        const { presentedSourceIdentity, targetGeneration } = canvas.dataset
-        const samples: { value: number; at: number; seen?: number }[] = []
+        const { presentedSourceIdentity, targetGeneration, presentedSettingsRevision } =
+          canvas.dataset
+        const queue = canvas.getContext('webgpu')!.getConfiguration()!.device.queue
+        const samples: { value: number; at: number; seen?: number; serial?: string }[] = []
         let up = 0
+        let visibleAtRelease = false
+        let normalAt: number | undefined
+        let visibleFinalAt: number | undefined
+        let finalSerial: string | undefined
+        const valid = (value: number, serial: string) => {
+          const d = canvas.dataset
+          return (
+            canvas.isConnected &&
+            !document.hidden &&
+            d.completedEditSerial === serial &&
+            d.targetGeneration === targetGeneration &&
+            d.presentedSourceIdentity === presentedSourceIdentity &&
+            JSON.parse(d.whiteBalance ?? '{}').kelvin === value &&
+            canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+          )
+        }
         const input = (e: Event) => {
           if (e.isTrusted)
             samples.push({ at: performance.now(), value: (el as HTMLInputElement).valueAsNumber })
         }
         const release = () => {
           up = performance.now()
+          const last = samples.at(-1)
+          if (last?.seen && last.serial && valid(last.value, last.serial)) {
+            visibleAtRelease = true
+            visibleFinalAt = last.seen
+            finalSerial = last.serial
+          }
+          schedule()
         }
         el.addEventListener('input', input, true)
         window.addEventListener('pointerup', release, true)
-        const changes = new MutationObserver(() => {
+        function schedule() {
           const d = canvas.dataset
           const value = JSON.parse(d.whiteBalance ?? '{}').kelvin
           const sample = samples
@@ -61,32 +85,58 @@ test(
             .reverse()
             .find((x) => x.value === value)
           const serial = d.completedEditSerial
-          if (!sample || !serial || sample.seen) return
-          requestAnimationFrame(() => {
-            if (
-              d.completedEditSerial === serial &&
-              d.targetGeneration === targetGeneration &&
-              d.presentedSourceIdentity === presentedSourceIdentity &&
-              canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
-            )
-              sample.seen ??= performance.now()
-          })
-        })
+          const revision = d.presentedSettingsRevision
+          if (!sample || !serial || normalAt || (sample.seen && !up)) return
+          void queue.onSubmittedWorkDone().then(() =>
+            requestAnimationFrame(() => {
+              if (!valid(value, serial) || revision !== d.presentedSettingsRevision) return
+              const at = performance.now()
+              sample.seen ??= at
+              sample.serial ??= serial
+              if (!up || sample !== samples.at(-1)) return
+              visibleFinalAt ??= at
+              finalSerial ??= serial
+              if (
+                d.quality === 'normal' &&
+                d.gesturing === 'false' &&
+                d.requestedSerial === serial &&
+                d.presentedPolicy === 'reference' &&
+                revision !== undefined &&
+                Number(revision) === Number(presentedSettingsRevision) + 1
+              )
+                normalAt ??= at
+            }),
+          )
+        }
+        const changes = new MutationObserver(schedule)
         changes.observe(canvas, {
           attributes: true,
-          attributeFilter: ['data-completed-edit-serial'],
+          attributeFilter: [
+            'data-completed-edit-serial',
+            'data-gesturing',
+            'data-presented-settings-revision',
+            'data-quality',
+          ],
         })
-        return () => {
-          changes.disconnect()
-          el.removeEventListener('input', input, true)
-          window.removeEventListener('pointerup', release, true)
-          return {
+        return {
+          read: () => ({
             samples,
             up,
+            visibleAtRelease,
+            visibleFinalAt,
+            normalAt,
+            finalSerial,
+            targetGeneration,
+            presentedSourceIdentity,
+            revision: canvas.dataset.presentedSettingsRevision,
             final: JSON.parse(canvas.dataset.whiteBalance!).kelvin,
-            at: performance.now(),
             serial: canvas.dataset.completedEditSerial,
-          }
+          }),
+          close() {
+            changes.disconnect()
+            el.removeEventListener('input', input, true)
+            window.removeEventListener('pointerup', release, true)
+          },
         }
       })
       const move = (percent: number) => page.mouse.move(b.x + percent * b.width, b.y + b.height / 2)
@@ -116,9 +166,17 @@ test(
           { timeout: 30000 },
         )
         .toBe(true)
-      const result = await observer.evaluate((stop) => stop())
-      await observer.dispose()
+      await expect.poll(() => observer.evaluate((o) => o.read().normalAt)).toBeDefined()
+      const observed = await observer.evaluate((o) => o.read())
+      await wait(250)
+      const result = await observer.evaluate((o) => o.read())
       info.annotations.push({ type: 'manual-wb', description: JSON.stringify({ zoom, ...result }) })
+      await observer.evaluate((o) => o.close())
+      await observer.dispose()
+      expect(result.normalAt).toBeGreaterThanOrEqual(result.up)
+      expect(result.visibleFinalAt).toBeLessThanOrEqual(result.normalAt!)
+      expect(result.visibleAtRelease).toBe(result.visibleFinalAt! <= result.up)
+      expect(result).toEqual(observed)
       expect(result.final).toBe(result.samples.at(-1)?.value)
       expect(result.samples.some((s) => s.seen && s.seen < result.up)).toBe(true)
     }
@@ -148,7 +206,43 @@ test(
     )
     const client = new Client({ name: 'irodori-frozen-raw', version: '1' })
     const id = randomUUID()
-    const times: { kind: string; ms: number; revision: number }[] = []
+    const times: { kind: string; ms: number; toolMs: number; readMs: number; revision: number }[] =
+      []
+    const visible = await page.evaluateHandle((photoId) => {
+      const starts = new Map<number, number>()
+      const paints = new Map<number, { ms: number; serial: string; target: string }>()
+      let tick = 0
+      const sample = () => {
+        const c = document.querySelector<HTMLElement>('[data-testid="main-preview"]')
+        const d = c?.dataset
+        const revision = Number(d?.presentedSettingsRevision)
+        const start = starts.get(revision)
+        if (
+          start !== undefined &&
+          !paints.has(revision) &&
+          d?.presentedSourceIdentity?.includes(`/${photoId}/`) &&
+          d.targetGeneration &&
+          d.completedEditSerial &&
+          d.quality === 'normal' &&
+          d.editing === 'ready' &&
+          c?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+        )
+          paints.set(revision, {
+            ms: performance.now() - start,
+            serial: d.completedEditSerial,
+            target: d.targetGeneration,
+          })
+        tick = requestAnimationFrame(sample)
+      }
+      sample()
+      return {
+        begin: (revision: number) => {
+          starts.set(revision, performance.now())
+        },
+        read: () => [...paints].map(([revision, paint]) => ({ revision, ...paint })),
+        close: () => cancelAnimationFrame(tick),
+      }
+    }, photoId)
     let revision = 0
     try {
       await client.connect(
@@ -159,14 +253,24 @@ test(
         }),
       )
       const edit = async (kind: string, params: Record<string, unknown> = {}) => {
+        await visible.evaluate((o, rev) => o.begin(rev), revision + 1)
         const start = performance.now()
         const result = await client.callTool({
           name: `irodori_${kind}`,
           arguments: { photoId, expectedRevision: revision, ...params },
         })
+        const returned = performance.now()
         expect(result.isError, JSON.stringify(result.content).slice(0, 200)).not.toBe(true)
+        const reading = performance.now()
         const saved = await page.evaluate((id) => window.irodori.getEdits(id), photoId)
-        times.push({ kind, ms: performance.now() - start, revision: saved.revision })
+        const end = performance.now()
+        times.push({
+          kind,
+          ms: end - start,
+          toolMs: returned - start,
+          readMs: end - reading,
+          revision: saved.revision,
+        })
         expect(saved.revision).toBe(++revision)
       }
       await edit('mutate_masks', {
@@ -244,6 +348,10 @@ test(
       await expect(canvas).toHaveAttribute('data-exposure', '0.5')
       await expect(canvas).toHaveAttribute('data-quality', 'normal')
       const nativeMs = performance.now() - start
+      await page.evaluate(() => new Promise(requestAnimationFrame))
+      const paints = await visible.evaluate((o) => o.read())
+      await visible.evaluate((o) => o.close())
+      await visible.dispose()
       const field = page.getByRole('spinbutton', { name: 'Exposure value' })
       await openInspectorTool(page, 'Light')
       await field.fill('0.75')
@@ -254,8 +362,9 @@ test(
       expect(next.settings.maskStack).toEqual(history.settings.maskStack)
       info.annotations.push({
         type: 'mcp-chain',
-        description: JSON.stringify({ times, elapsed, nativeMs }),
+        description: JSON.stringify({ times, elapsed, nativeMs, paints }),
       })
+      expect(paints.at(-1)?.revision).toBe(revision)
       // The exact same frozen settings must export identically on the
       // working-cache path and after the fixture's caches are removed.
       const publish = async ({ app, page }: Pick<typeof irodori, 'app' | 'page'>, arm: string) => {
