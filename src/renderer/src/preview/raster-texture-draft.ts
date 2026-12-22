@@ -149,7 +149,12 @@ export class RasterTextureDraft {
       gl.activeTexture(gl.TEXTURE0)
     }
   }
-  private last?: { globals: string; changed: number }
+  private last?: {
+    globals: string
+    changed: number
+    base: readonly ResolvedMask[]
+    geometry: AdjustmentParameters['maskGeometry']
+  }
   prepare(image: Size, parameters: AdjustmentParameters) {
     const { gl, program, band, plan } = this
     const { width, height, steps, level } = plan
@@ -165,7 +170,12 @@ export class RasterTextureDraft {
     // The presenter verifies the detached base and geometry. A numeric
     // change at j leaves the field entering j and all lower roots intact.
     // Moving to a different root must also undo the previous override.
-    const dirty = this.last?.globals === globals ? Math.max(this.last.changed, changed) : Infinity
+    const base = numeric?.base ?? masks
+    const geometry = parameters.maskGeometry
+    const dirty =
+      this.last?.globals === globals && this.last.base === base && this.last.geometry === geometry
+        ? Math.max(this.last.changed, changed)
+        : Infinity
     this.last = undefined
     const stop = gl.getUniformLocation(program, 'draftStop')
     gl.uniform1iv(gl.getUniformLocation(program, 'draftLayers[0]'), plan.layers)
@@ -197,7 +207,7 @@ export class RasterTextureDraft {
     gl.activeTexture(gl.TEXTURE0)
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
     if (gl.getError() !== gl.NO_ERROR) throw new Error('Texture draft composition failed.')
-    this.last = { globals, changed }
+    this.last = { globals, changed, base, geometry }
   }
   dispose() {
     const gl = this.gl

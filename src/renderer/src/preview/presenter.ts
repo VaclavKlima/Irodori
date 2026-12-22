@@ -1104,7 +1104,14 @@ export class PreviewPresenter {
       )
       this.canvas.dataset.localMasksLoading = String(!ready)
       if (!ready) {
-        this.canvas.style.visibility = 'hidden'
+        // A numeric gesture can activate an atlas for the first time.
+        // Keep the already painted Fit, never an unmasked interim draw.
+        const held =
+          this.completedGeometry?.view.fit &&
+          view.fit &&
+          this.comparison.mode === 'after' &&
+          (draft || previewValues(parameters.localMasks))
+        if (!held) this.canvas.style.visibility = 'hidden'
         return
       }
     }

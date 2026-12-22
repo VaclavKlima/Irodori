@@ -254,6 +254,63 @@ for (const [id, configuration] of [
 }
 
 test(
+  'an immediate release after reversing Exposure keeps the last fenced raster visible',
+  foregroundTest('Hold the first GL fence across trusted pointer-up and inspect the real handoff.'),
+  async ({ irodori }) => {
+    test.setTimeout(120000)
+    const { page, app } = irodori
+    const { photo, history } = await prepareFixture(irodori, 'bird-texture-25', fitSize)
+    const canvas = page.getByTestId('main-preview')
+    const slider = page.getByRole('slider', { name: 'Exposure', exact: true })
+    await focusPreviewWindow(app, page)
+    await slider.scrollIntoViewIfNeeded()
+    const initial = await displayedPixels(canvas)
+    const box = (await slider.boundingBox())!
+    const y = box.y + box.height / 2
+    const hold = await canvas.evaluateHandle((c) => {
+      const gl = (c as HTMLCanvasElement).getContext('webgl2')!
+      const wait = gl.clientWaitSync
+      gl.clientWaitSync = () => gl.TIMEOUT_EXPIRED
+      return () => {
+        gl.clientWaitSync = wait
+      }
+    })
+    try {
+      await page.mouse.move(box.x + box.width / 2, y)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width * 0.7, y)
+      await expect(canvas).toHaveAttribute('data-texture-draft', /.+/)
+      const positive = await displayedPixels(canvas)
+      await page.mouse.move(box.x + box.width * 0.3, y)
+      const ev = Number(await slider.inputValue())
+      expect(ev).toBeLessThan(0)
+      await page.mouse.up()
+      const handoff = page.getByTestId('bitmap-handoff')
+      await expect(handoff).toBeVisible()
+      expect(JSON.parse((await handoff.getAttribute('data-texture-draft'))!).exposure).toBe(ev)
+      const final = await displayedPixels(handoff)
+      expect(final).not.toBe(positive)
+      expect(final).not.toBe(initial)
+      await hold.evaluate((resume) => resume())
+      await page.evaluate(() => new Promise(requestAnimationFrame))
+      expect(await displayedPixels(handoff)).toBe(final)
+      const saved = await page.evaluate((id) => window.irodori.getEditHistory(id), photo.id)
+      expect(saved.cursor).toBe(history.cursor + 1)
+      expect(saved.settings).toEqual({ ...history.settings, exposureEv: ev })
+      await navigationReady(page, photo.id, saved.revision)
+      await expect(handoff).toHaveCount(0)
+      await expect(canvas).not.toHaveAttribute('data-texture-draft', /.+/)
+      await page.getByRole('button', { name: 'Undo', exact: true }).click()
+      await navigationReady(page, photo.id, saved.revision + 1)
+      expect(await displayedPixels(canvas)).toBe(initial)
+    } finally {
+      await hold.evaluate((resume) => resume())
+      await hold.dispose()
+    }
+  },
+)
+
+test(
   'Texture draft yields to cancellation, shared API edits and Undo during refinement',
   foregroundTest('Deliver real pointer input and interrupt a visible raster comparison.'),
   async ({ irodori }) => {

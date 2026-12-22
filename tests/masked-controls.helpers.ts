@@ -256,7 +256,10 @@ export async function measureLocalControl(
       })
       return {
         read: async () => {
-          while (!normal && performance.now() - up < 5000) await new Promise(requestAnimationFrame)
+          // A 24 MP proof can take longer than five seconds. navigationReady
+          // may return before its last independent fence + paint observation.
+          // Wait for that observation, never synthesize its timestamp.
+          while (!normal && performance.now() - up < 60000) await new Promise(requestAnimationFrame)
           return { result: timeline.finish(), active, refine: counts(), adapter }
         },
         close: () => {

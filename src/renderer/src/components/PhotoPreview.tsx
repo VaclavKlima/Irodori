@@ -1619,7 +1619,6 @@ function CurrentPhotoPreview({
       s.upscaling,
       s.noiseReduction,
       s.detailSharpening,
-      s.maskStack,
     ])
   }, [confirmedEdits, photo?.sourceSha256])
   const holdingRaster =
@@ -1629,23 +1628,23 @@ function CurrentPhotoPreview({
     !!rasterFrame.texture &&
     (!textureParametersReady || !rasterReady || !sourceReady) &&
     rasterFrame.fitAfter === fitAfter
+  const releasingTexture =
+    !!masks?.committingNumeric ||
+    (localGestureCommit?.phase === 'pending' &&
+      localGestureCommit.photoId === confirmedEdits?.photoId &&
+      localGestureCommit.baseRevision === confirmedEdits.revision &&
+      sameAdjustments(localGestureCommit.parameters, providedAdjustments))
   const liveTexture =
     holdingRaster &&
     rasterReady &&
     sourceReady &&
     !textureParametersReady &&
     maskEdgeCoverage?.ready !== false &&
-    gesturing &&
-    !masks?.gesturing &&
+    (gesturing || releasingTexture) &&
     !!rasterRecipe &&
     !authoredHdr &&
     !working?.hdr &&
     !suspended
-  useLayoutEffect(() => {
-    const active = presenter.current
-    if (!(active instanceof PreviewPresenter)) return
-    return () => active.endTextureDraft()
-  }, [canvasKey, fitAfter, editingEpoch, confirmedEdits?.revision, presenterGeneration])
   useLayoutEffect(() => {
     const active = presenter.current
     if (!(active instanceof PreviewPresenter)) return
@@ -1659,8 +1658,10 @@ function CurrentPhotoPreview({
       target: displayTarget.generation,
       epoch: editingEpoch,
     })
+    if (releasingTexture) active.commitTextureDraft()
   }, [
     liveTexture,
+    releasingTexture,
     providedAdjustments,
     confirmedEdits,
     displayTarget.generation,
@@ -1671,6 +1672,7 @@ function CurrentPhotoPreview({
     frame: NonNullable<typeof rasterFrame>
     recipe: string
     revision: number
+    expected: AdjustmentParameters
   }>()
   const recoveringRaster =
     !!rasterGesture &&
@@ -1680,15 +1682,27 @@ function CurrentPhotoPreview({
     rasterFrame.key !== canvasKey &&
     geometryRevision === rasterGesture.revision + 1 &&
     (!confirmedEdits ||
-      (confirmedEdits.revision === geometryRevision && rasterRecipe === rasterGesture.recipe))
-  if (holdingRaster && confirmedEdits && gesturing && !masks?.gesturing && rasterRecipe) {
+      (confirmedEdits.revision === geometryRevision &&
+        rasterRecipe === rasterGesture.recipe &&
+        sameAdjustments(rasterGesture.expected, providedAdjustments)))
+  if (holdingRaster && confirmedEdits && releasingTexture && rasterRecipe) {
     if (rasterGesture?.frame !== rasterFrame)
       setRasterGesture({
         frame: rasterFrame,
         recipe: rasterRecipe,
         revision: confirmedEdits.revision,
+        expected: providedAdjustments,
       })
-  } else if (rasterGesture && !recoveringRaster) setRasterGesture(undefined)
+  } else if (
+    rasterGesture &&
+    !recoveringRaster &&
+    !(
+      holdingRaster &&
+      geometryRevision === rasterGesture.revision + 1 &&
+      (!confirmedEdits || sameAdjustments(rasterGesture.expected, providedAdjustments))
+    )
+  )
+    setRasterGesture(undefined)
   const canvasVisible =
     canShowPhoto &&
     ((sourceReady && ready) ||
