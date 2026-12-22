@@ -204,6 +204,37 @@ async function fixture(source = workerSource, idleMs?: number) {
   }
 }
 
+test('Fit release waits for its own cleanup receipt or the actual worker exit', async () => {
+  const instance = await fixture(
+    workerSource.replace(
+      'requests++',
+      `if (message.type === 'release-fit') {
+         if (message.lease === 'exit') process.exit(0)
+         process.send({type:'released-fit', lease:'older'})
+         setTimeout(() => {
+           process.send({type:'released-fit', lease:message.lease})
+         }, 100)
+         return
+       }
+       requests++`,
+    ),
+  )
+  const worker = instance.process
+  const render = async (name: string) =>
+    worker.renderFull('plain', await instance.output(name), new AbortController().signal)
+  try {
+    const first = await render('first')
+    const start = performance.now()
+    await worker.releaseFit('latest')
+    expect(performance.now() - start).toBeGreaterThanOrEqual(90)
+    expect((await render('second')).renderId).toBe(first.renderId)
+    await worker.releaseFit('exit')
+    expect((await render('new')).renderId).not.toBe(first.renderId)
+  } finally {
+    await worker.close(true)
+  }
+})
+
 test('a real full request joins one warm-up and reuses its actual child', async () => {
   const instance = await fixture(warmingWorkerSource),
     preview = instance.process,
