@@ -10,6 +10,7 @@ import type { Photo } from '../../shared/contracts'
 import { initialSettings, SETTINGS_VERSION, type EditHistory } from '../../shared/edits'
 import { sameCropFraming } from '../../shared/crop'
 import { spatialControlsKey } from '../../shared/detail-controls'
+import { maskedTextureSettingsKey } from '../../shared/masked-texture'
 import { supportsEditingSettings } from './editing-migration'
 import {
   authoredGainMap,
@@ -272,7 +273,18 @@ export class CatalogMutations {
             .prepare('UPDATE edits SET data = ? WHERE id = ?')
             .run(JSON.stringify(history), history.photoId)
           if (application) this.editApplications.confirm(application, previous, history)
-          return { history, lensChanged, geometryChanged, sourceChanged }
+          // A local edit can leave entire overlay strips unchanged. Keep
+          // global edits on the ordinary full-plane replacement path.
+          const rasterOverlayOnly =
+            sourceChanged &&
+            !geometryChanged &&
+            !lensChanged &&
+            history.settings.processing === 'display-referred-v1' &&
+            maskedTextureSettingsKey(previous.settings) !== undefined &&
+            maskedTextureSettingsKey(history.settings) !== undefined &&
+            JSON.stringify({ ...previous.settings, maskStack: [] }) ===
+              JSON.stringify({ ...history.settings, maskStack: [] })
+          return { history, lensChanged, geometryChanged, sourceChanged, rasterOverlayOnly }
         })
       }
       case 'edit-application.accept':

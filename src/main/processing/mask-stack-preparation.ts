@@ -139,6 +139,7 @@ export async function prepareMaskStack(
     admission: DetailAdmission,
     session?: MaskFitSession,
   ) => Promise<void>,
+  borrow?: () => Promise<{ device: GPUDevice; adapter: string }>,
 ): Promise<MaskStackPreparationResult> {
   if (process.versions.electron)
     throw new Error('Texture preparation requires the isolated Node worker.')
@@ -339,7 +340,7 @@ export async function prepareMaskStack(
     admission,
     edgeCache: keepEdges && scratch ? (scratch.edges ??= new Map()) : undefined,
   }
-  const point = await createOrderedPointGpu()
+  const point = await createOrderedPointGpu(await borrow?.())
   let candidateFile: Awaited<ReturnType<typeof open>> | undefined,
     unionFile: Awaited<ReturnType<typeof open>> | undefined,
     ownedCandidate = false,

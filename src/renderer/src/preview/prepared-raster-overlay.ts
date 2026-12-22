@@ -141,7 +141,12 @@ export class PreparedRasterOverlay {
     readonly bytes: number,
     readonly levels: number,
   ) {}
-  static async create(gl: WebGL2RenderingContext, frame: WorkingFrame, signal: AbortSignal) {
+  static async create(
+    gl: WebGL2RenderingContext,
+    frame: WorkingFrame,
+    signal: AbortSignal,
+    prior?: PreparedRasterOverlay,
+  ) {
     const descriptor = validatePreparedMaskPresentation({
       width: frame.width,
       height: frame.height,
@@ -162,14 +167,36 @@ export class PreparedRasterOverlay {
       fbo: WebGLFramebuffer | undefined,
       mip: WebGLProgram | undefined
     try {
-      owner.pixels = gl.createTexture() ?? undefined
-      owner.union = gl.createTexture() ?? undefined
+      // The old overlay is detached before this call. Transfer its storage
+      // only at a fence, then compare verified strip hashes, not mask bounds.
+      // On cancellation the entire unpublished destination is discarded.
+      const reuse =
+        prior &&
+        !prior.disposed &&
+        prior.gl === gl &&
+        prior.width === frame.width &&
+        prior.height === frame.height &&
+        prior.descriptor.parentSha256 === descriptor.parentSha256
+      if (reuse) {
+        await rasterOverlayCompletion(gl)
+        signal.throwIfAborted()
+        owner.pixels = prior.pixels
+        owner.union = prior.union
+        owner.drawProgram = prior.drawProgram
+        prior.disposed = true
+        prior.pixels = prior.union = prior.drawProgram = undefined
+      } else {
+        await prior?.dispose()
+        owner.pixels = gl.createTexture() ?? undefined
+        owner.union = gl.createTexture() ?? undefined
+      }
       if (!owner.pixels || !owner.union)
         throw new Error('Prepared raster texture allocation failed.')
       for (const [unit, texture, format] of [
         [4, owner.pixels, gl.RGBA32F],
         [5, owner.union, gl.R32UI],
       ] as const) {
+        if (reuse) continue
         gl.activeTexture(gl.TEXTURE0 + unit)
         gl.bindTexture(gl.TEXTURE_2D, texture)
         gl.texStorage2D(gl.TEXTURE_2D, memory.levels, format, frame.width, frame.height)
@@ -182,10 +209,13 @@ export class PreparedRasterOverlay {
         )
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, unit === 4 ? gl.LINEAR : gl.NEAREST)
       }
+      let candidateChanged = false,
+        unionChanged = false
       for (const [file, channels, unit, texture] of [
         [descriptor.candidate, 4, 4, owner.pixels],
         [descriptor.union, 1, 5, owner.union],
       ] as const) {
+        const old = reuse && (channels === 4 ? prior.descriptor.candidate : prior.descriptor.union)
         for await (const { row, rows, bytes } of readPreparedMaskStrips(
           file,
           frame.width,
@@ -194,6 +224,9 @@ export class PreparedRasterOverlay {
           signal,
         )) {
           signal.throwIfAborted()
+          if (old && old.strips[row / 64].sha256 === file.strips[row / 64].sha256) continue
+          if (channels === 4) candidateChanged = true
+          else unionChanged = true
           gl.activeTexture(gl.TEXTURE0 + unit)
           gl.bindTexture(gl.TEXTURE_2D, texture)
           gl.texSubImage2D(
@@ -209,10 +242,12 @@ export class PreparedRasterOverlay {
           )
         }
       }
-      gl.activeTexture(gl.TEXTURE4)
-      gl.bindTexture(gl.TEXTURE_2D, owner.pixels)
-      gl.generateMipmap(gl.TEXTURE_2D)
-      if (memory.levels > 1) {
+      if (candidateChanged) {
+        gl.activeTexture(gl.TEXTURE4)
+        gl.bindTexture(gl.TEXTURE_2D, owner.pixels)
+        gl.generateMipmap(gl.TEXTURE_2D)
+      }
+      if (unionChanged && memory.levels > 1) {
         scratch = gl.createTexture() ?? undefined
         fbo = gl.createFramebuffer() ?? undefined
         mip = rasterProgram(gl, mipFragment)
@@ -265,7 +300,7 @@ export class PreparedRasterOverlay {
           gl.useProgram(currentProgram)
         }
       }
-      owner.drawProgram = rasterProgram(gl, fragment)
+      owner.drawProgram ??= rasterProgram(gl, fragment)
       if (gl.getError() !== gl.NO_ERROR) throw new Error('Prepared raster upload/mips failed.')
       await rasterOverlayCompletion(gl)
       signal.throwIfAborted()

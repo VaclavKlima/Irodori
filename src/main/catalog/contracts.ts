@@ -66,6 +66,7 @@ export interface CatalogOperations {
       lensChanged: boolean
       geometryChanged: boolean
       sourceChanged: boolean
+      rasterOverlayOnly: boolean
     }
   }
   'edit-application.accept': {

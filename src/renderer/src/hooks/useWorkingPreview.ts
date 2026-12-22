@@ -40,12 +40,14 @@ export function useWorkingPreview(
   preview: DisplayPreview | null,
   presented: boolean,
   frozen = false,
+  retainedRasterRevision?: React.RefObject<number | undefined>,
 ) {
   const { begin } = useForegroundActivity(preview?.photoId, undefined, presented)
   const [loaded, setLoaded] = useState<{ frame: WorkingFrame; geometryIdentity: string } | null>(
     null,
   )
   const working = loaded?.frame ?? null
+  const raster = useRef<WorkingFrame | null>(null)
   const pendingTransfers = useRef(new Set<() => void>())
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -57,6 +59,7 @@ export function useWorkingPreview(
   const preparedGeometry = useRef('')
   const geometryIdentity = JSON.stringify(preview?.crop ?? null)
   useLayoutEffect(() => {
+    raster.current = working?.hdr ? null : working
     const owner = working?.data.byteLength
       ? imageResourceOwners.register(() => ({
           ramBytes: working.data.byteLength,
@@ -83,11 +86,17 @@ export function useWorkingPreview(
         if (!frozen && replaced && replaced.photoId === preview?.photoId) {
           requiredRevision.current = replaced.revision
           prepared.current = false
+          if (
+            event.sourceChanged?.rasterOverlayOnly &&
+            retainedRasterRevision?.current === replaced.revision &&
+            raster.current?.preparedMasks
+          )
+            return
           setLoaded(null)
           setGeneration((value) => value + 1)
         }
       }),
-    [preview?.photoId, frozen],
+    [preview?.photoId, frozen, retainedRasterRevision],
   )
   useEffect(() => {
     if (preparedFrozen.current !== frozen) {
@@ -161,22 +170,7 @@ export function useWorkingPreview(
               }
               return
             }
-            releaseTransfer = imageResourceOwners.register(() => ({
-              ramBytes: asset.byteLength * 2,
-              vramBytes: 0,
-            })).release
-            const response = await fetch(asset.url, { signal: abort.signal, cache: 'no-store' })
-            if (!response.ok || Number(response.headers.get('content-length')) !== asset.byteLength)
-              throw new Error('Incomplete working preview.')
-            const bytes = await response.arrayBuffer()
-            if (bytes.byteLength !== asset.byteLength)
-              throw new Error('Incomplete working preview.')
-            const digest = await crypto.subtle.digest('SHA-256', bytes)
-            const hash = Array.from(new Uint8Array(digest), (value) =>
-              value.toString(16).padStart(2, '0'),
-            ).join('')
             if (
-              hash !== asset.sha256 ||
               !Number.isFinite(asset.transform.white) ||
               asset.transform.white <= 0 ||
               !Number.isFinite(asset.transform.threshold) ||
@@ -185,15 +179,51 @@ export function useWorkingPreview(
               throw new Error('Invalid working preview.')
             if (asset.transform.whiteBalance)
               validateWhiteBalanceProfile(asset.transform.whiteBalance)
-            const data = new Float32Array(bytes)
-            validateRasterPixels(data)
+            // A new Texture proof changes the overlay, not the immutable
+            // linear asset. Borrow only this hook's already authenticated
+            // pixels; still admit and verify every new candidate and union.
+            const parent = raster.current
+            let data: Float32Array<ArrayBuffer>
+            if (
+              parent &&
+              parent.sourceSha256 === asset.sha256 &&
+              parent.identity ===
+                previewWorkingIdentity({ ...asset, preparedMasks: parent.preparedMasks }) &&
+              parent.width === result.width &&
+              parent.height === result.height &&
+              parent.data.byteLength === asset.byteLength &&
+              asset.preparedMasks?.parentSha256 === asset.sha256
+            ) {
+              data = parent.data
+            } else {
+              releaseTransfer = imageResourceOwners.register(() => ({
+                ramBytes: asset.byteLength * 2,
+                vramBytes: 0,
+              })).release
+              const response = await fetch(asset.url, { signal: abort.signal, cache: 'no-store' })
+              if (
+                !response.ok ||
+                Number(response.headers.get('content-length')) !== asset.byteLength
+              )
+                throw new Error('Incomplete working preview.')
+              const bytes = await response.arrayBuffer()
+              if (bytes.byteLength !== asset.byteLength)
+                throw new Error('Incomplete working preview.')
+              const digest = await crypto.subtle.digest('SHA-256', bytes)
+              const hash = Array.from(new Uint8Array(digest), (value) =>
+                value.toString(16).padStart(2, '0'),
+              ).join('')
+              if (hash !== asset.sha256) throw new Error('Invalid working preview.')
+              data = new Float32Array(bytes)
+              validateRasterPixels(data)
+            }
             if (!cancelled) {
               preparedIdentity.current = previewWorkingIdentity(asset)
               preparedFormat.current = preview.format
               preparedGeometry.current = geometryIdentity
               prepared.current = true
               setError('')
-              pendingTransfers.current.add(releaseTransfer!)
+              if (releaseTransfer) pendingTransfers.current.add(releaseTransfer)
               releaseTransfer = undefined
               setLoaded({
                 geometryIdentity,

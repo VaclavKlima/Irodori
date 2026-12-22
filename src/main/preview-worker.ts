@@ -240,6 +240,7 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
             )
             await offerFit(data.output, result, controller.signal, data.jobId)
           },
+          () => gpu.mergeDevice(),
         ).finally(() => {
           if (!closing) send({ type: 'mask-scratch', ramBytes: retainedMaskBytes(scratch) })
         }),

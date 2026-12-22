@@ -699,7 +699,7 @@ export interface LibraryEvent {
   editsChanged?: { photoId: string; revision: number; followAgent?: boolean }
   lensChanged?: { photoId: string; revision: number }
   geometryChanged?: { photoId: string; revision: number }
-  sourceChanged?: { photoId: string; revision: number }
+  sourceChanged?: { photoId: string; revision: number; rasterOverlayOnly?: true }
   sessionId?: string
   libraryChanged?: boolean
   tasksChanged?: boolean

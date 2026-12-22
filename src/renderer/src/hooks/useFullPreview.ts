@@ -44,7 +44,9 @@ export function useFullPreview(
   originalSha256 = photoId,
   depthDraft?: DepthDraft,
   fit?: FitViewport,
+  retainRaster?: () => boolean,
 ) {
+  const retainedRasterRevision = useRef<number | undefined>(undefined)
   const depthKey = depthDraft && `${depthDraft.draftId}/${depthDraft.generation}`
   const latestDepth = useRef(depthDraft)
   latestDepth.current = depthDraft
@@ -105,10 +107,14 @@ export function useFullPreview(
         if (event.editsChanged && event.editsChanged.photoId === photoId) {
           latestRevision.current = event.editsChanged.revision
           setRevision(event.editsChanged.revision)
-          if (event.lensChanged || event.geometryChanged || event.sourceChanged) setState(empty)
+          if (event.lensChanged || event.geometryChanged || event.sourceChanged) {
+            const retain = event.sourceChanged?.rasterOverlayOnly && retainRaster?.()
+            retainedRasterRevision.current = retain ? event.editsChanged.revision : undefined
+            if (!retain) setState(empty)
+          }
         }
       }),
-    [photoId],
+    [photoId, retainRaster],
   )
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<State>(empty)
@@ -381,6 +387,7 @@ export function useFullPreview(
   return {
     ...(state.cropRevision === cropRevision && state.depthKey === depthKey ? state : empty),
     requestId: activeRequestIdentity.id,
+    retainedRasterRevision,
     requestStartedAt: activeRequestIdentity.startedAt,
     fitLookup,
     admissionTimings: admission?.cycle === sourceCycle ? admission.timings : undefined,

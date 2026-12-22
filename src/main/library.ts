@@ -2462,7 +2462,11 @@ export class PhotoLibrary {
           ? { photoId: confirmed.history.photoId, revision: confirmed.history.revision }
           : undefined,
         sourceChanged: confirmed.sourceChanged
-          ? { photoId: confirmed.history.photoId, revision: confirmed.history.revision }
+          ? {
+              photoId: confirmed.history.photoId,
+              revision: confirmed.history.revision,
+              ...(confirmed.rasterOverlayOnly && { rasterOverlayOnly: true as const }),
+            }
           : undefined,
       })
     return this.editState(confirmed.history)

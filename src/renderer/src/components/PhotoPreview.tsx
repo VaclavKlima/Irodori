@@ -624,6 +624,10 @@ function CurrentPhotoPreview({
     const timer = setTimeout(() => setProbeExpired(true), 250)
     return () => clearTimeout(timer)
   }, [waitingForDisplay])
+  const retainRaster = useCallback(() => {
+    const owner = presenter.current
+    return owner instanceof PreviewPresenter && owner.canRetainOverlay()
+  }, [])
   const full = useFullPreview(
     photo?.id,
     !suspended && !waitingForDisplay,
@@ -634,6 +638,7 @@ function CurrentPhotoPreview({
     photo?.sourceSha256,
     depthPhoto,
     fitViewport,
+    retainRaster,
   )
   const onSourceRequested = maskEdgeCoverage?.onSourceRequested
   useEffect(() => {
@@ -889,7 +894,12 @@ function CurrentPhotoPreview({
   const sourceReady = Boolean(
     full.preview && (displayedUrl === full.preview.url || full.preview.linear?.hdr),
   )
-  const live = useWorkingPreview(full.preview, sourceReady && !suspended, !!depthPhoto)
+  const live = useWorkingPreview(
+    full.preview,
+    sourceReady && !suspended,
+    !!depthPhoto,
+    full.retainedRasterRevision,
+  )
   const { generation } = live
   const working = live.working
   const { mode, hdrRanges, analyze, update } = tools

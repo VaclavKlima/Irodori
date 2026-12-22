@@ -5,7 +5,7 @@ import { generatedMask } from './helpers/generated-mask'
 // Use the real presenter, atlas decoder, GL fences and two synthetic prepared
 // planes. The left mask is outside the Texture union. A mixed clipping strip
 // there cannot be repaired by drawing the prepared overlay on the right.
-for (const scenario of ['atlas', 'clipping', 'retirement'] as const)
+for (const scenario of ['atlas', 'clipping', 'retirement', 'replacement'] as const)
   test(`ordered draft isolates ${scenario} across delayed GPU work`, async ({
     irodori: { page },
   }) => {
@@ -59,6 +59,29 @@ window.exercise=async (scenario,base)=>{
      draw()
      await until(()=>failure||canvas.dataset.histogramSamples,'initial draw')
      if(failure||!p.draft)throw Error(failure||canvas.dataset.textureDraftError||'not admitted')
+     if(scenario==='replacement'){
+       const next=data.slice()
+       next[4*128*70]=.27
+       const changed=await plane(next)
+       const writes=[]
+       const upload=gl.texSubImage2D.bind(gl)
+       gl.texSubImage2D=(...args)=>{
+         if(args[4]===128&&args[5]===64)writes.push(args[3])
+         return upload(...args)
+       }
+       const replace=async (key,file)=>{
+         p.setWorking({...size,data,transform:srgbTransform,sourceSha256:candidate.sha256,
+           preparedMasks:{...overlay,key,candidate:file}})
+         await until(()=>failure||canvas.dataset.preparedMaskKey===key,'replacement')
+       }
+       await replace('c'.repeat(64),changed)
+       if(failure)throw Error(failure)
+       // A same-size damaged strip cannot borrow a trusted texture even
+       // when the next descriptor claims the exact same strip digest.
+       next[0]=-.9
+       await replace('d'.repeat(64),changed)
+       return {writes,refused:failure.includes('Damaged prepared mask strip')}
+     }
      if(scenario==='clipping'){
        let gate=0,reads=0
        const read=gl.readPixels.bind(gl)
@@ -129,6 +152,7 @@ window.exercise=async (scenario,base)=>{
      return {same:normal.digest===interrupted.digest&&normal.pixels.length===n&&normal.pixels.every((x,i)=>x===interrupted.pixels[i])}
    }
    if(scenario==='retirement')return await run('budget')
+   if(scenario==='replacement')return await run('replace')
    const values=[]
    for(const mode of ['held','release','reverse','cancel','depart','error'])values.push(await run(mode))
    return values
@@ -149,6 +173,7 @@ window.exercise=async (scenario,base)=>{
     )
     if (scenario === 'atlas') expect(result).toEqual([1, 1, -1, null, null, null])
     else if (scenario === 'clipping') expect(result).toEqual({ same: true })
+    else if (scenario === 'replacement') expect(result).toEqual({ writes: [64], refused: true })
     else expect(result).toEqual({ retired: true, refused: true })
   })
 

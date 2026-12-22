@@ -142,6 +142,28 @@ export class PreviewPresenter {
   get comparisonReservation() {
     return this.imageBytes()
   }
+  /** A retained presenter competes with the next ordered proof. Leave
+   * room for native inputs, prefix, output, staging and browser copies;
+   * the worker still enforces the actual job-specific admission. */
+  canRetainOverlay() {
+    const policy = this.budget?.policy
+    const bytes = this.working?.data.byteLength
+    if (
+      !policy ||
+      !bytes ||
+      !this.preparedOverlay ||
+      this.preparedPending ||
+      this.disposed ||
+      this.comparison.mode !== 'after' ||
+      !this.view?.view.fit
+    )
+      return false
+    const used = liveRendererImageBytes()
+    return (
+      policy.ram.effectiveBytes - used.ramBytes >= bytes * 16 &&
+      policy.vram.effectiveBytes - used.vramBytes >= bytes * 6
+    )
+  }
   private readonly imageOwner?: ReturnType<typeof imageResourceOwners.register>
   private imageBytes() {
     const working =
@@ -252,6 +274,7 @@ export class PreviewPresenter {
   private uploadedCurves?: CompiledToneCurves
   // A queued smaller frame must keep the old uploaded source charged until replacement.
   private uploadedSourceGpuBytes = 0
+  private uploadedRaster?: WeakRef<Float32Array>
   private texture?: WebGLTexture
   private beforeTexture?: WebGLTexture
   private beforeSource?: WorkingFrame
@@ -596,6 +619,12 @@ export class PreviewPresenter {
     const gl = this.gl
     if (gl) {
       this.checkSize(frame.width, frame.height, RASTER_FLOAT_MIP_BYTES_PER_PIXEL)
+      if (
+        frame.preparedMasks &&
+        frame.sourceSha256 === frame.preparedMasks.parentSha256 &&
+        this.uploadedRaster?.deref() === frame.data
+      )
+        return
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, this.texture!)
       gl.texImage2D(
@@ -611,6 +640,7 @@ export class PreviewPresenter {
       )
       gl.generateMipmap(gl.TEXTURE_2D)
       if (gl.getError() !== gl.NO_ERROR) throw new Error('Preview texture upload failed.')
+      this.uploadedRaster = new WeakRef(frame.data)
       this.uploadedSourceGpuBytes = Math.ceil((frame.data.byteLength * 4) / 3)
     }
   }
@@ -627,9 +657,19 @@ export class PreviewPresenter {
     this.preparedController = controller
     const work = (async () => {
       await previous
-      await retiring?.dispose()
-      this.preparedGpuBytes = 0
-      this.preparedRamBytes = 0
+      const reuse =
+        frame.preparedMasks &&
+        retiring &&
+        retiring.width === frame.width &&
+        retiring.height === frame.height &&
+        retiring.descriptor.parentSha256 === frame.sourceSha256
+          ? retiring
+          : undefined
+      if (!reuse) {
+        await retiring?.dispose()
+        this.preparedGpuBytes = 0
+        this.preparedRamBytes = 0
+      }
       if (this.disposed || this.working !== frame || controller.signal.aborted) return
       upload()
       if (frame.preparedMasks) {
@@ -638,7 +678,12 @@ export class PreviewPresenter {
         this.preparedRamBytes = memory.ram
         this.checkSize(frame.width, frame.height, ((16 * 4) / 3) * (this.beforeSource ? 2 : 1))
         this.canvas.dataset.preparedMaskState = 'loading'
-        const overlay = await PreparedRasterOverlay.create(this.gl!, frame, controller.signal)
+        const overlay = await PreparedRasterOverlay.create(
+          this.gl!,
+          frame,
+          controller.signal,
+          reuse,
+        )
         if (this.disposed || this.working !== frame || controller.signal.aborted) {
           await overlay.dispose()
           return
@@ -655,15 +700,17 @@ export class PreviewPresenter {
       this.preparedPending = false
       this.canvas.dataset.editing = 'ready'
       this.redrawLatest()
-    })().catch((error: unknown) => {
-      if (this.disposed || this.working !== frame || controller.signal.aborted) return
-      this.preparedGpuBytes = 0
-      this.preparedRamBytes = 0
-      this.preparedPending = false
-      this.preparedFailedFrame = frame
-      this.canvas.dataset.preparedMaskState = 'failed'
-      this.lost(String(error))
-    })
+    })()
+      .finally(() => retiring?.dispose())
+      .catch((error: unknown) => {
+        if (this.disposed || this.working !== frame || controller.signal.aborted) return
+        this.preparedGpuBytes = 0
+        this.preparedRamBytes = 0
+        this.preparedPending = false
+        this.preparedFailedFrame = frame
+        this.canvas.dataset.preparedMaskState = 'failed'
+        this.lost(String(error))
+      })
     this.preparedWork = work
   }
 
@@ -874,6 +921,28 @@ export class PreviewPresenter {
     gl.uniform1i(location('clippingPass'), 0)
     return program
   }
+  private uploadMaskData(plan: PreviewMaskPlan) {
+    const gl = this.gl!
+    const packed = plan.packed
+    const height = Math.ceil(packed.length / 4 / MASK_GPU_TEXTURE_WIDTH)
+    if (height > gl.getParameter(gl.MAX_TEXTURE_SIZE))
+      throw new Error('Local mask geometry exceeds GPU texture limits.')
+    const data = new Float32Array(height * MASK_GPU_TEXTURE_WIDTH * 4)
+    data.set(packed)
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA32F,
+      MASK_GPU_TEXTURE_WIDTH,
+      height,
+      0,
+      gl.RGBA,
+      gl.FLOAT,
+      data,
+    )
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+  }
   /** Called after the real mask upload, canvas, histogram and clipping
    * reservations. Optional feedback cannot cause any of those to fail. */
   private prepareDraft(image: Size, parameters: AdjustmentParameters) {
@@ -924,6 +993,19 @@ export class PreviewPresenter {
       this.draft = new RasterTextureDraft(gl, this.draftProgramSource, plan)
       this.draftBytes = plan.bytes
       this.draftMaskBytes = packetBytes
+      // Prime the private packet outside the first input. Global controls
+      // reuse it unchanged; numeric edits patch only their changed vectors.
+      this.draftMaskTexture = gl.createTexture() ?? undefined
+      if (!this.draftMaskTexture) throw new Error('Texture draft packet allocation failed.')
+      gl.activeTexture(gl.TEXTURE2)
+      try {
+        gl.bindTexture(gl.TEXTURE_2D, this.draftMaskTexture)
+        this.uploadMaskData(packet)
+        if (gl.getError() !== gl.NO_ERROR) throw new Error('Texture draft packet upload failed.')
+        this.draftMaskUploaded = packet
+      } finally {
+        gl.bindTexture(gl.TEXTURE_2D, this.localMaskTexture ?? null)
+      }
       if (!shared)
         this.draftMaskReservation = {
           ramBytes: packet.atlas.decodeBytes + packet.atlas.uploadBytes,
@@ -1234,33 +1316,19 @@ export class PreviewPresenter {
                 )
               }
             } else {
-              const packed = maskPlan.packed,
-                height = Math.ceil(packed.length / 4 / MASK_GPU_TEXTURE_WIDTH),
-                data = new Float32Array(height * MASK_GPU_TEXTURE_WIDTH * 4)
-              if (height > gl.getParameter(gl.MAX_TEXTURE_SIZE))
-                throw new Error('Local mask geometry exceeds GPU texture limits.')
-              if (draft) this.draftMaskBytes = data.byteLength
-              else this.localMaskBytes = data.byteLength
+              const packetBytes =
+                Math.ceil(maskPlan.packed.byteLength / (16 * MASK_GPU_TEXTURE_WIDTH)) *
+                16 *
+                MASK_GPU_TEXTURE_WIDTH
+              if (draft) this.draftMaskBytes = packetBytes
+              else this.localMaskBytes = packetBytes
               this.checkSize(
                 image.width,
                 image.height,
                 ((16 * 4) / 3) * (this.beforeSource ? 2 : 1),
               )
               if (draft && draft !== this.draft) return
-              data.set(packed)
-              gl.texImage2D(
-                gl.TEXTURE_2D,
-                0,
-                gl.RGBA32F,
-                MASK_GPU_TEXTURE_WIDTH,
-                height,
-                0,
-                gl.RGBA,
-                gl.FLOAT,
-                data,
-              )
-              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+              this.uploadMaskData(maskPlan)
             }
             if (draft) this.draftMaskUploaded = maskPlan
             else this.localMaskUploaded = maskPlan
