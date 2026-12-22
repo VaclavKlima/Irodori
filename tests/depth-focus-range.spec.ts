@@ -1,4 +1,5 @@
 import type { ElectronApplication, Locator, Page } from '@playwright/test'
+import { build } from 'esbuild'
 import { testUiMode } from '../scripts/test-ui-mode.mjs'
 import { minimumAdjustmentWindow } from './adjustment-input.helpers'
 import { activateButton } from './button.helpers'
@@ -9,6 +10,130 @@ import { captureWindow } from './window-capture.helpers'
 
 const flamingos =
   'assets/tests/images/raster/wikimedia/object-selection/originals/Two_andeanflamingo_june2003_arp.jpg'
+
+test('a late Depth Photo projection cannot carry a normal surface into a different owner', async ({
+  irodori: { page },
+}) => {
+  // Isolate hook lifetime from Metal timing. The real two-wait gesture and
+  // pixel checks live in masked-preview-confirmation-ui.
+  await page.evaluate(() => document.body.append(document.createElement('iframe')))
+  const frame = page.frames().find((f) => f.parentFrame() === page.mainFrame())!
+  await frame.setContent('<div id="fixture"></div>')
+  const bundle = await build({
+    stdin: {
+      resolveDir: process.cwd(),
+      loader: 'tsx',
+      contents: `
+import {createRoot} from 'react-dom/client'
+import {flushSync} from 'react-dom'
+import {useDepthPhotoDraft} from './src/renderer/src/hooks/useDepthPhotoDraft'
+
+window.exercise=async change=>{
+  const pending=[], closed=[], draws=[]
+  const root=createRoot(document.getElementById('fixture'))
+  const identity='/library/one/linear'
+  const main={current:{dataset:{quality:'normal',targetGeneration:'1',presentedSettingsRevision:'2',
+    presentedSourceIdentity:identity,requestedSourceIdentity:identity}}}
+  const draft={owner:'editor',draftId:'a',gridIdentity:'grid',generation:3,
+    photoId:'one',expectedRevision:2,view:'photo',controls:{background:5}}
+  const state={photoId:'one',revision:2,settings:{processing:'hdr-v1'}}
+  const source={generation:3,edit:{base:'base',strokes:[]},geometry:{}}
+  const parameters={}, target={generation:1}
+  window.irodori={
+    requestDepthBlurFrame:async(d,token)=>({photoId:d.photoId,settingsRevision:d.expectedRevision,
+      requestId:token,linear:{hdr:{},url:'linear'}}),
+    releaseFullPreview:async()=>{}
+  }
+  window.prepare=()=>new Promise(resolve=>{
+    const index=pending.length
+    pending.push(()=>resolve({close:()=>closed.push(index),draw:c=>draws.push(c.background)}))
+  })
+  function Fixture({next}){
+    const d={...draft,...next.draft}
+    const depth={draft:d,view:d.view,feedback:next.live&&{generation:3,controls:{background:42}}}
+    const result=useDepthPhotoDraft(depth,next.source||source,next.parameters||parameters,
+      next.state||state,next.target||target,true,!next.live,main)
+    return <canvas ref={result.canvas} data-ready={result.ready} />
+  }
+  const render=next=>flushSync(()=>root.render(<Fixture next={next}/>))
+  const tick=()=>new Promise(resolve=>setTimeout(resolve,0))
+  render({})
+  await tick()
+  const next={
+    control:{},
+    map:{source:{...source,edit:{...source.edit,strokes:[{mode:'add'}]}}},
+    grid:{draft:{gridIdentity:'other'}},
+    target:{target:{generation:2}},
+    tool:{draft:{view:'map'}},
+    photo:{draft:{photoId:'two'},state:{...state,photoId:'two'}},
+    revision:{draft:{expectedRevision:3},state:{...state,revision:3}},
+    processing:{parameters:{exposureEv:1}},
+    draft:{draft:{draftId:'b'}}
+  }[change]
+  render({...next,live:true})
+  await tick()
+  for(const resolve of pending.slice().reverse()) resolve()
+  // Wait for React to consume the resolved promises, not a physical paint.
+  await tick()
+  render({...next,live:true})
+  await tick()
+  const canvas=document.querySelector('canvas')
+  const result={ready:canvas.dataset.ready,stamp:!!canvas.dataset.depthDraft,
+    draws,created:pending.length,closed:[...closed]}
+  flushSync(()=>root.unmount())
+  return result
+}`,
+    },
+    plugins: [
+      {
+        name: 'defer-depth-photo',
+        setup(b) {
+          b.onResolve({ filter: /\/preview\/(depth-photo-draft|hdr-preview-resources)$/ }, () => ({
+            path: 'projection',
+            namespace: 'fixture',
+          }))
+          b.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
+            contents: `
+export const prepareDepthPhoto=()=>window.prepare()
+export const liveRendererImageBytes=()=>({ramBytes:0,vramBytes:0})`,
+          }))
+        },
+      },
+    ],
+    bundle: true,
+    jsx: 'automatic',
+    write: false,
+    format: 'iife',
+  })
+  await frame.evaluate(bundle.outputFiles[0].text)
+  for (const change of [
+    'control',
+    'map',
+    'grid',
+    'target',
+    'tool',
+    'photo',
+    'revision',
+    'processing',
+    'draft',
+  ]) {
+    const result = await frame.evaluate(
+      (key) => (window as unknown as { exercise: (k: string) => Promise<unknown> }).exercise(key),
+      change,
+    )
+    expect(result, change).toEqual(
+      change === 'control'
+        ? { ready: 'true', stamp: true, draws: [42], created: 1, closed: [] }
+        : {
+            ready: 'false',
+            stamp: false,
+            draws: [],
+            created: change === 'tool' ? 1 : 2,
+            closed: [0],
+          },
+    )
+  }
+})
 
 async function openRange(app: ElectronApplication, page: Page) {
   await importPhotos(app, page, [flamingos], false, 'keyboard')
