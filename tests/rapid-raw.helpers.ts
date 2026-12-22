@@ -157,11 +157,31 @@ export async function rapidRaw(
     const order = [1, 2, 3, 4, 5, 4, 3, 2, 1, 0]
     for (const mode of ['cold', 'preseeded', 'warm', 'predicted'] as const) {
       if (mode === 'preseeded') {
-        for (const photo of photos) {
+        // The cold reversal stopped at index zero. Do not select that
+        // already-native photo again and wait for an obsolete quick canvas.
+        for (const photo of [...photos.slice(1), photos[0]]) {
           await select(photo).evaluate((b) => (b as HTMLButtonElement).click())
-          await expect(quick).toHaveAttribute('data-photo-id', photo.id, { timeout: 15000 })
-          await expect(quick).toBeVisible()
-          await expect(quick).toHaveAttribute('data-revision', '2')
+          await page.waitForFunction(
+            (id) => {
+              const quick = document.querySelector<HTMLElement>('[data-testid="edited-view"]')
+              const native = document.querySelector<HTMLElement>('[data-testid="main-preview"]')
+              const visible = (c: HTMLElement) =>
+                c.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+              return (
+                (quick &&
+                  visible(quick) &&
+                  quick.dataset.photoId === id &&
+                  quick.dataset.revision === '2') ||
+                (native &&
+                  visible(native) &&
+                  native.dataset.presentedSourceIdentity?.includes(`/${id}/`) &&
+                  native.dataset.presentedSettingsRevision === '2' &&
+                  native.dataset.quality === 'normal')
+              )
+            },
+            photo.id,
+            { timeout: 15000 },
+          )
         }
       }
       await counts.evaluate((o, on) => o.reset(on), mode === 'predicted')

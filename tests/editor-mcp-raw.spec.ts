@@ -42,6 +42,7 @@ test(
         const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]')!
         const { presentedSourceIdentity, targetGeneration, presentedSettingsRevision } =
           canvas.dataset
+        const original = JSON.parse(canvas.dataset.whiteBalance ?? '{}')
         const queue = canvas.getContext('webgpu')!.getConfiguration()!.device.queue
         const samples: { value: number; at: number; seen?: number; serial?: string }[] = []
         let up = 0
@@ -102,7 +103,11 @@ test(
                 d.requestedSerial === serial &&
                 d.presentedPolicy === 'reference' &&
                 revision !== undefined &&
-                Number(revision) === Number(presentedSettingsRevision) + 1
+                // Repeating the same sweep at 1:1 can end on the already
+                // committed value. A no-op is not a new history revision.
+                Number(revision) ===
+                  Number(presentedSettingsRevision) +
+                    Number(original.mode !== 'custom' || original.kelvin !== value)
               )
                 normalAt ??= at
             }),
@@ -166,6 +171,10 @@ test(
           { timeout: 30000 },
         )
         .toBe(true)
+      const saved = await page.evaluate(async () => {
+        const [raw] = (await window.irodori.listPhotos()).photos
+        return window.irodori.getEdits(raw.id)
+      })
       await expect.poll(() => observer.evaluate((o) => o.read().normalAt)).toBeDefined()
       const observed = await observer.evaluate((o) => o.read())
       await wait(250)
@@ -177,6 +186,8 @@ test(
       expect(result.visibleFinalAt).toBeLessThanOrEqual(result.normalAt!)
       expect(result.visibleAtRelease).toBe(result.visibleFinalAt! <= result.up)
       expect(result).toEqual(observed)
+      expect(result.revision).toBe(String(saved.revision))
+      expect(saved.settings.whiteBalance).toMatchObject({ mode: 'custom', kelvin: value })
       expect(result.final).toBe(result.samples.at(-1)?.value)
       expect(result.samples.some((s) => s.seen && s.seen < result.up)).toBe(true)
     }

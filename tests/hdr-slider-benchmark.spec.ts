@@ -129,8 +129,11 @@ test(
                 interactiveFrames = 0,
                 draftFrames = 0,
                 policyFailures = 0
+              const histogram = document.getElementById('histogram')!
+              const paced = observe(canvas, histogram, device.queue)
               for (let i = 0; i < 45; i++) {
                 await frame()
+                const oldSerial = canvas.dataset.completedEditSerial
                 const start = performance.now()
                 const value =
                   label === 'Temperature'
@@ -156,48 +159,45 @@ test(
                     : label === 'Tint'
                       ? JSON.parse(canvas.dataset.whiteBalance!).tint === value
                       : canvas.dataset[label.toLowerCase()] === String(value)
-                await changed(canvas, matches)
-                const displayedAnalysisKey = canvas.dataset.displayedAnalysisKey
-                const serial = canvas.dataset.completedEditSerial
-                await device.queue.onSubmittedWorkDone()
-                const painted = frame().then(() => {
-                  if (
-                    !matches() ||
-                    serial !== canvas.dataset.completedEditSerial ||
-                    !canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
-                  )
-                    throw Error('Paced image was replaced or hidden before paint')
-                  return performance.now() - start
+                // A navigation redraw can replace the first matching serial.
+                // Follow it, but never combine its curve with the earlier image.
+                const candidate = () => {
+                  if (matches() && canvas.dataset.completedEditSerial !== oldSerial)
+                    paced.complete(Number(canvas.dataset.completedEditSerial), start)
+                }
+                const watch = new MutationObserver(candidate)
+                watch.observe(canvas, {
+                  attributes: true,
+                  attributeFilter: ['data-completed-edit-serial'],
                 })
-                const histogram = document.getElementById('histogram')!
-                await changed(
-                  histogram,
-                  () =>
-                    canvas.dataset.analysisPending === 'false' &&
-                    canvas.dataset.analysisKey === displayedAnalysisKey &&
-                    histogram.dataset.editSerial === canvas.dataset.analysisSerial &&
-                    histogram.querySelector<SVGSVGElement>('svg[role="slider"]')?.dataset
-                      .curveEditSerial === canvas.dataset.analysisSerial,
+                candidate()
+                let serial: number
+                do {
+                  await frame()
+                  serial = Number(canvas.dataset.completedEditSerial)
+                } while (
+                  performance.now() - start < 2000 &&
+                  (!matches() ||
+                    !paced.curves.has(serial) ||
+                    canvas.dataset.analysisPending !== 'false')
                 )
-                await frame()
-                const plot = histogram.querySelector<SVGSVGElement>('svg[role="slider"]')!
+                watch.disconnect()
                 if (
-                  !plot.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ||
-                  !plot.querySelector('path[d]') ||
-                  plot.dataset.curveEditSerial !== serial ||
-                  canvas.dataset.completedEditSerial !== serial
+                  !matches() ||
+                  !paced.curves.has(serial) ||
+                  canvas.dataset.analysisPending !== 'false'
                 )
-                  throw Error('Paced histogram does not match the visible image')
-                const histogramMs = performance.now() - start
-                const frameMs = await painted
+                  policyFailures++
+                const histogramMs = paced.curves.get(serial)
+                const frameMs = paced.images.get(serial)
                 const policy = readPolicy()
                 canonicalFrames += Number(policy.quality === 'normal')
                 interactiveFrames += Number(policy.quality === 'interactive')
                 draftFrames += Number(policy.quality === 'draft')
                 policyFailures += Number(!validPolicy(policy))
                 if (i >= 5) {
-                  latencies.push(frameMs)
-                  histograms.push(histogramMs)
+                  if (frameMs !== undefined) latencies.push(frameMs)
+                  if (histogramMs !== undefined) histograms.push(histogramMs)
                 }
                 loaders += Number(document.body.textContent?.includes('Loading preview…'))
                 hidden += Number(getComputedStyle(canvas).visibility === 'hidden')
@@ -220,8 +220,10 @@ test(
               })
               await device.queue.onSubmittedWorkDone()
               await frame()
+              await paced.finish()
               const p95 = (v: number[]) =>
-                [...v].sort((a, b) => a - b)[Math.ceil(v.length * 0.95) - 1]
+                [...v].sort((a, b) => a - b)[Math.ceil(v.length * 0.95) - 1] ??
+                Number.MAX_SAFE_INTEGER
               measurements.push({
                 zoom,
                 label,
@@ -248,7 +250,6 @@ test(
                 continuousDraft = 0,
                 continuousPolicyFailures = 0
               const inputFrames: number[] = []
-              const histogram = document.getElementById('histogram')!
               const paints = observe(canvas, histogram, device.queue)
               const observer = new MutationObserver(() => {
                 const serial = Number(canvas.dataset.completedEditSerial)
@@ -488,6 +489,9 @@ test(
         expect.soft(m.historyDelta, name).toBe(1)
         expect.soft(m.latencies.length, name).toBeGreaterThanOrEqual(30)
         expect.soft(m.histograms.length, `${name} histograms`).toBeGreaterThanOrEqual(30)
+      } else {
+        expect.soft(m.latencies.length, name).toBe(40)
+        expect.soft(m.histograms.length, `${name} histograms`).toBe(40)
       }
       expect.soft(m.p95Ms, name).toBeLessThanOrEqual(33)
       expect.soft(m.histogramP95Ms, `${name} histogram`).toBeLessThanOrEqual(33)
