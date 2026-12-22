@@ -485,13 +485,6 @@ export async function createPointGpu(
       allocation.deferredBytes > 0
     )
     const working = hdrDeferred ? buffer(workingBytes, GPUBufferUsage.STORAGE) : undefined
-    const sdrParameters = prepareDisplayRendering(SDR_TARGET),
-      hdrParameters = prepareDisplayRendering(HDR_CONTENT_TARGET)
-    // Only the AP0 input stage is shared. Distinct forward limits still clamp independently.
-    if (JSON.stringify(sdrParameters.input_params) !== JSON.stringify(hdrParameters.input_params))
-      throw new Error('Export ACES input parameters cannot be shared.')
-    device.queue.writeBuffer(tables, 0, packAces(sdrParameters))
-    device.queue.writeBuffer(tables, ACES_DATA_BYTES, packAces(hdrParameters))
     const values = new Float32Array(48)
     values.set(
       [transform.white, transform.threshold, transform.offset, Number(transform.quantize)],
@@ -535,10 +528,28 @@ export async function createPointGpu(
     const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
     if (errors.length)
       throw new Error(errors.map((e) => `${e.lineNum}:${e.linePos} ${e.message}`).join('\n'))
-    const pipeline = await device.createComputePipelineAsync({
+    // Keep compilation inside this job and its admitted device. Construct
+    // the two independent display tables while the driver compiles.
+    const compiling = device.createComputePipelineAsync({
       layout: 'auto',
       compute: { module, entryPoint: 'render' },
     })
+    const [compiled, prepared] = await Promise.allSettled([
+      compiling,
+      Promise.resolve().then(() => {
+        const sdrParameters = prepareDisplayRendering(SDR_TARGET),
+          hdrParameters = prepareDisplayRendering(HDR_CONTENT_TARGET)
+        if (
+          JSON.stringify(sdrParameters.input_params) !== JSON.stringify(hdrParameters.input_params)
+        )
+          throw new Error('Export ACES input parameters cannot be shared.')
+        device.queue.writeBuffer(tables, 0, packAces(sdrParameters))
+        device.queue.writeBuffer(tables, ACES_DATA_BYTES, packAces(hdrParameters))
+      }),
+    ])
+    if (compiled.status === 'rejected') throw compiled.reason
+    if (prepared.status === 'rejected') throw prepared.reason
+    const pipeline = compiled.value
     const commonEntries = [
       { binding: 0, resource: { buffer: uniform } },
       { binding: 2, resource: { buffer: output } },
