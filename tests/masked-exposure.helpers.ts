@@ -12,6 +12,7 @@ import {
 } from './masked-navigation-native.helpers'
 import { focusPreviewWindow } from './preview-pan.helpers'
 import { writeReading } from './masked-controls.helpers'
+import { photoVisibility } from './photo-feedback.helpers'
 
 // Even pixels out, odd pixels back: each delivered EV identifies just one input,
 // even on reversal. Mirror the path after Undo. Never pace on preview completion.
@@ -36,7 +37,7 @@ async function observeDrag(
   revision: number,
 ) {
   return slider.evaluateHandle(
-    (element, { control, photoId, revision, target }) => {
+    (element, { control, photoId, revision, target, visibility }) => {
       const range = element as HTMLInputElement
       const viewport = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
       const canvas = () =>
@@ -46,6 +47,15 @@ async function observeDrag(
         initial.dataset
       const hdr = backend === 'webgpu-hdr'
       const inputs: Input[] = []
+      const queries: Record<string, unknown>[] = []
+      const timings =
+        initial.dataset.gpuTimings === 'available'
+          ? new MutationObserver(() => {
+              if (initial.dataset.gpuFrameTimings)
+                queries.push(JSON.parse(initial.dataset.gpuFrameTimings))
+            })
+          : undefined
+      timings?.observe(initial, { attributes: true, attributeFilter: ['data-gpu-frame-timings'] })
       let probe: ReturnType<typeof control.stopCounts> | undefined
       let down = 0,
         moves = 0,
@@ -54,6 +64,11 @@ async function observeDrag(
         normal = 0
       let error = ''
       let hiddenFrames = 0
+      let blankMs = 0
+      let blankStart = 0
+      let loaderFrames = 0
+      let staleFrames = 0
+      let placeholderFrames = 0
       let handoffFrames = 0
       let heldFrames = 0
       let staleTextureDraws = 0
@@ -64,18 +79,34 @@ async function observeDrag(
       let releaseDraft: string | undefined
       let releaseSerial: string | undefined
       let ticking = 0
-      const sampleTexture = () => {
+      const sampleVisibility = () => {
         const c = canvas()
-        const retained = viewport.querySelector<HTMLElement>('[data-testid="retained-preview"]')!
+        const state = visibility.sample(viewport, photoId)
+        const now = performance.now()
+        if (state === 'blank') {
+          hiddenFrames++
+          blankStart ||= now
+        } else if (blankStart) {
+          blankMs += now - blankStart
+          blankStart = 0
+        }
+        if (state === 'stale') staleFrames++
+        if (state === 'placeholder') placeholderFrames++
+        const loader = viewport.querySelector('[role="status"]')
+        if (loader && visibility.visible(loader) && loader.textContent?.includes('Loading preview'))
+          loaderFrames++
         const bitmap = viewport.querySelector<HTMLCanvasElement>('[data-testid="bitmap-handoff"]')
-        if (bitmap && getComputedStyle(bitmap).visibility === 'visible' && bitmap.width > 0) {
+        if (bitmap && visibility.visible(bitmap)) {
           handoffFrames++
           if (bitmap === initial && viewport.dataset.resolution === 'updating') heldFrames++
-        } else if ([c, retained].every((el) => getComputedStyle(el).visibility !== 'visible'))
-          hiddenFrames++
-        if (c.dataset.preparedMaskKey === maskedTextureKey && Number(c.dataset.exposure) !== 0)
+        }
+        if (
+          maskedTextureKey &&
+          c?.dataset.preparedMaskKey === maskedTextureKey &&
+          Number(c.dataset.exposure) !== 0
+        )
           staleTextureDraws++
-        if (!normal) ticking = requestAnimationFrame(sampleTexture)
+        if (!normal) ticking = requestAnimationFrame(sampleVisibility)
       }
       let finish!: () => void
       const complete = new Promise<void>((resolve) => {
@@ -89,7 +120,7 @@ async function observeDrag(
         if (!event.isTrusted || event.target !== range) return
         down = performance.now()
         control.startCounts()
-        if (maskedTextureKey) ticking = requestAnimationFrame(sampleTexture)
+        ticking = requestAnimationFrame(sampleVisibility)
       }
       const move = (event: PointerEvent) => {
         if (down && !up && event.isTrusted && event.buttons === 1) moves++
@@ -171,8 +202,8 @@ async function observeDrag(
           (draft || d.editing === 'ready') &&
           d.comparison === 'after' &&
           viewport.dataset.mode === 'fit' &&
-          !document.hidden &&
-          getComputedStyle(c).visibility === 'visible' &&
+          visibility.visible(c) &&
+          visibility.sample(viewport, photoId) !== 'stale' &&
           (!hdr ||
             (d.completedEditSerial &&
               d.presentedSourceIdentity === d.requestedSourceIdentity &&
@@ -241,6 +272,7 @@ async function observeDrag(
           if (error) throw new Error(error)
           return {
             inputs,
+            queries,
             down,
             moves,
             up,
@@ -249,6 +281,10 @@ async function observeDrag(
             firstFinal: inputs.at(-1)?.observed ?? firstFinal,
             probe,
             hiddenFrames,
+            blankMs: blankMs + (blankStart ? Math.max(0, normal - blankStart) : 0),
+            staleFrames,
+            placeholderFrames,
+            loaderFrames,
             staleTextureDraws,
             handoffFrames,
             heldFrames,
@@ -256,6 +292,7 @@ async function observeDrag(
         },
         close: () => {
           cancelAnimationFrame(ticking)
+          timings?.disconnect()
           observer.disconnect()
           unsubscribe()
           window.removeEventListener('pointerdown', press, true)
@@ -268,6 +305,7 @@ async function observeDrag(
     },
     {
       control,
+      visibility: await slider.page().evaluateHandle(photoVisibility),
       photoId,
       revision,
       target: await slider.evaluate(
@@ -407,6 +445,9 @@ export async function measureMaskedExposure(
       backing: [c.width, c.height],
       image: [v.dataset.imageWidth, v.dataset.imageHeight],
       policy: c.dataset.interactivePolicy,
+      timestamps: c.dataset.gpuTimings,
+      load: c.dataset.loadTimings && JSON.parse(c.dataset.loadTimings),
+      tileBatch: c.dataset.tileBatch,
     }
   })
   const key = await canvas.getAttribute('data-masked-texture-key')
@@ -478,6 +519,10 @@ export async function measureMaskedExposure(
       history,
       probe,
       hiddenFrames,
+      blankMs,
+      staleFrames,
+      placeholderFrames,
+      loaderFrames,
       staleTextureDraws,
       handoffFrames,
       heldFrames,
@@ -525,6 +570,7 @@ export async function measureMaskedExposure(
       longestSilenceMs: ms(Math.max(...gaps([down, ...updates, up]))),
       latencyMs: stats(inputs.flatMap((i) => (i.observed ? [i.observed - i.at] : []))),
       frames: inputs.flatMap((i) => (i.frame ? [i.frame] : [])),
+      queries: result.queries,
       reversalMs: reversed ? ms(reversed - inputs[16].at) : null,
       ev: last.ev,
       revision,
@@ -534,6 +580,10 @@ export async function measureMaskedExposure(
       settled,
       probe,
       hiddenFrames,
+      blankMs,
+      staleFrames,
+      placeholderFrames,
+      loaderFrames,
       staleTextureDraws,
       handoffFrames,
       heldFrames,

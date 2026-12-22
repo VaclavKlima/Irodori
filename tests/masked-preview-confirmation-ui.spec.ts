@@ -13,6 +13,7 @@ import { testUiMode } from '../scripts/test-ui-mode.mjs'
 import { createHash } from 'node:crypto'
 import { foregroundTest } from './foreground'
 import { measureDepthControl } from './masked-controls.helpers'
+import { photoVisibility, workingSet } from './photo-feedback.helpers'
 
 test(
   'live Depth Blur focus and radius on the saved eight-mask RAW',
@@ -502,6 +503,72 @@ async function checkNavigation(irodori: DesktopSession, info: TestInfo) {
       type: 'partial-parent',
       description: JSON.stringify({ candidate, control }),
     })
+    // Keep this out of the three fixed laps. A larger physical surface
+    // and six different recipes exceed the 96 MiB renderer allowance.
+    const pressure = await irodori.restart(true)
+    page = pressure.page
+    await reference()
+    const window = await pressure.app.browserWindow(page)
+    await window.evaluate((win) => win.maximize())
+    await settleDisplay()
+    const probes = []
+    for (const [i, index] of [1, 2, 3, 4, 5, 4, 3, 2, 1, 0].entries()) {
+      const photo = photos[index]
+      const observation = await select(photo.filename).evaluate(
+        async (button, { photo, interval }) => {
+          const start = performance.now()
+          ;(button as HTMLButtonElement).click()
+          let first: number | undefined,
+            blank = 0,
+            via: string | undefined
+          const main = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
+          const visible = (c: HTMLElement) =>
+            c.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+          do {
+            await new Promise(requestAnimationFrame)
+            const surfaces = Array.from(
+              main.querySelectorAll<HTMLElement>(
+                '[data-testid="main-preview"],[data-testid="edited-view"],[data-testid="retained-preview"],[data-testid="bitmap-handoff"],[data-testid="preview-placeholder"]',
+              ),
+            ).filter(visible)
+            if (!surfaces.length) blank++
+            const ready = surfaces.find(
+              (c) =>
+                (c.dataset.photoId === photo.id && c.dataset.revision === '2') ||
+                (c.dataset.src?.includes(`/${photo.id}/`) &&
+                  c.dataset.presentedSettingsRevision === '2' &&
+                  c.dataset.quality === 'normal'),
+            )
+            if (ready && !first) {
+              first = performance.now() - start
+              via = ready.dataset.cache ?? 'native'
+            }
+          } while (performance.now() - start < interval)
+          return {
+            interval,
+            first,
+            via,
+            blank,
+            elapsed: performance.now() - start,
+            viewport: [main.clientWidth, main.clientHeight, devicePixelRatio],
+          }
+        },
+        { photo, interval: 100 * (1 + (i % 3)) },
+      )
+      probes.push(observation)
+    }
+    const latest = page.getByTestId('main-preview')
+    await expect(latest).toHaveAttribute('aria-label', photos[0].filename)
+    await expect(latest).toHaveAttribute('data-presented-settings-revision', '2', {
+      timeout: 60000,
+    })
+    await expect(latest).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
+    const native = await latest.evaluate((c) => ({
+      nativeMs: c.dataset.nativeEditingReadyMs,
+      identity: c.dataset.presentedSourceIdentity,
+      target: c.dataset.targetGeneration,
+    }))
+    info.annotations.push({ type: 'six-pressure', description: JSON.stringify({ probes, native }) })
   }
 }
 
@@ -520,7 +587,7 @@ function omitFitHint(app: ElectronApplication, id: string) {
   }, id)
 }
 
-async function prepareEightMasks(irodori: DesktopSession, withDepth: boolean) {
+async function prepareEightMasks(irodori: DesktopSession, withDepth: boolean, singleStage = false) {
   const { page } = irodori
   await requireEditorPreviewFeature(page, 'presentation-cache')
   await page.evaluate(async () => {
@@ -542,7 +609,7 @@ async function prepareEightMasks(irodori: DesktopSession, withDepth: boolean) {
     timeout: 30000,
   })
   const saved = await page.evaluate(
-    async ({ id, crop, withDepth }) => {
+    async ({ id, crop, withDepth, singleStage }) => {
       if (withDepth) {
         let draft = await window.irodori.openDepthBlur(id, 0, crypto.randomUUID())
         draft = (
@@ -570,6 +637,23 @@ async function prepareEightMasks(irodori: DesktopSession, withDepth: boolean) {
         await window.irodori.editDepthBlur(draft, { kind: 'apply' })
       }
       const revision = withDepth ? 1 : 0
+      if (singleStage) {
+        if (!withDepth) {
+          const mask = crypto.randomUUID()
+          await window.irodori.mutateMasks(id, 0, {
+            operations: [
+              {
+                kind: 'create',
+                id: mask,
+                name: 'Sky',
+                gradient: { kind: 'linear', start: { x: 0.1, y: 0.15 }, end: { x: 0.8, y: 0.7 } },
+              },
+              { kind: 'update', id: mask, light: { exposureEv: 0.75 }, color: { saturation: 22 } },
+            ],
+          })
+        }
+        return window.irodori.getEditHistory(id)
+      }
       await window.irodori.updateEdits(
         id,
         {
@@ -616,16 +700,429 @@ async function prepareEightMasks(irodori: DesktopSession, withDepth: boolean) {
     {
       id: raw.id,
       withDepth,
+      singleStage,
       crop: withDepth
         ? { ...identityCrop, width: 0.72, height: 0.72, centerX: 0.423, centerY: 0.554 }
         : { ...identityCrop, width: 0.88 },
     },
   )
-  const revision = withDepth ? '3' : '2'
+  const revision = singleStage ? '1' : withDepth ? '3' : '2'
   expect(String(saved.revision)).toBe(revision)
   if (withDepth) expect(saved.settings.depthBlur?.strokes).toHaveLength(3)
   return { raw, saved, revision }
 }
+
+for (const withDepth of [false, true])
+  test(
+    `single-stage RAW ${withDepth ? 'saved blur' : 'point gradient'} compares first edited view with no Fit`,
+    foregroundTest(
+      'Observe the actual edited canvas, native detail and the no-hint control on the same display.',
+    ),
+    async ({ irodori }, info) => {
+      test.setTimeout(180000)
+      const { raw, revision, saved } = await prepareEightMasks(irodori, withDepth, true)
+      const samples = []
+      for (const offer of [true, false]) {
+        const { app, page } = await irodori.restart(true)
+        const main = page.getByTestId('main-preview')
+        await expect(main).toHaveAttribute('aria-label', 'alpine-lake.jpg')
+        await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
+        if (!offer) await omitFitHint(app, raw.id)
+        const sample = await page
+          .getByRole('button', { name: `Select ${raw.filename}`, exact: true })
+          .evaluate(
+            async (button, { id, revision }) => {
+              const start = performance.now()
+              let firstMs: number | undefined,
+                blank = 0,
+                provenance = 'native'
+              const shown = (el: HTMLElement | null) =>
+                el?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+              ;(button as HTMLButtonElement).click()
+              while (performance.now() - start < 60000) {
+                await new Promise(requestAnimationFrame)
+                const quick = document.querySelector<HTMLElement>('[data-testid="edited-view"]')
+                const c = document.querySelector<HTMLElement>('[data-testid="main-preview"]')
+                if (!shown(quick) && !shown(c)) blank++
+                if (
+                  shown(quick) &&
+                  quick?.dataset.photoId === id &&
+                  quick.dataset.revision === revision &&
+                  !firstMs
+                ) {
+                  provenance = quick.dataset.cache!
+                  firstMs = performance.now() - start
+                }
+                if (
+                  shown(c) &&
+                  c?.dataset.src?.includes(`/${id}/`) &&
+                  c.dataset.presentedSettingsRevision === revision &&
+                  c.dataset.editing === 'ready' &&
+                  c.dataset.quality === 'normal' &&
+                  c.dataset.completedEditSerial === c.dataset.requestedSerial
+                ) {
+                  const nativeMs = performance.now() - start
+                  return {
+                    firstMs: firstMs ?? nativeMs,
+                    nativeMs,
+                    blank,
+                    provenance,
+                    source: c.dataset.presentedSourceIdentity,
+                    target: c.dataset.targetGeneration,
+                    frame: c.dataset.frameTimings,
+                  }
+                }
+              }
+              throw Error('No matching native RAW after 60s.')
+            },
+            { id: raw.id, revision },
+          )
+        const diagnostics = await page.evaluate(() => window.irodori.getPreviewDiagnostics())
+        const viewport = await main.boundingBox()
+        const digest = await (
+          await app.browserWindow(page)
+        ).evaluate(async (win, b) => {
+          const bytes = (
+            await win.capturePage({
+              x: Math.round(b.x + b.width / 2) - 90,
+              y: Math.round(b.y + b.height / 2) - 60,
+              width: 180,
+              height: 120,
+            })
+          ).toBitmap()
+          return process
+            .getBuiltinModule('node:crypto')!
+            .createHash('sha256')
+            .update(bytes)
+            .digest('hex')
+        }, viewport!)
+        samples.push({ ...sample, digest, offer, diagnostics })
+        await expect(
+          page.getByRole('button', { name: 'Select alpine-lake.jpg', exact: true }),
+        ).toBeVisible()
+        expect(await page.evaluate((id) => window.irodori.getEditHistory(id), raw.id)).toEqual(
+          saved,
+        )
+        await activateButton(
+          page.getByRole('button', { name: 'Select alpine-lake.jpg', exact: true }),
+        )
+      }
+      info.annotations.push({
+        type: withDepth ? 'blur-only' : 'point-only',
+        description: JSON.stringify(samples),
+      })
+      expect(samples[1].provenance).toBe('native')
+      expect(samples[0].digest).toBe(samples[1].digest)
+    },
+  )
+
+for (const cold of [false, true])
+  test(
+    `consecutive Depth gestures with ${cold ? 'a superseded cold projection' : 'the first native reply held'}`,
+    foregroundTest(
+      'Real controls, an out-of-order reply and fenced Photo feedback before native readiness.',
+    ),
+    async ({ irodori }, info) => {
+      test.setTimeout(150000)
+      const { raw, saved } = await prepareEightMasks(irodori, true)
+      const { app, page } = irodori
+      await activateButton(
+        page.getByRole('button', { name: `Select ${raw.filename}`, exact: true }),
+      )
+      const main = page.getByTestId('main-preview')
+      await expect(main).toHaveAttribute(
+        'data-presented-settings-revision',
+        String(saved.revision),
+        { timeout: 60000 },
+      )
+      const panel = page.getByRole('region', { name: 'Depth Blur' })
+      await activateButton(page.getByRole('tab', { name: 'Blur', exact: true }))
+      await activateButton(panel.getByRole('button', { name: 'Edit depth map' }))
+      const surface = page.getByTestId('depth-surface')
+      await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 30000 })
+      const gate = await app.evaluateHandle(({ ipcMain }, cold) => {
+        type Handler = (...a: unknown[]) => Promise<unknown>
+        const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })
+          ._invokeHandlers
+        const original = handlers.get('depth:frame')!
+        let release!: () => void
+        const wait = new Promise<void>((r) => {
+          release = r
+        })
+        const record = { sources: 0, held: '', armed: false }
+        handlers.set('depth:frame', async (...args) => {
+          if (args[3] === 'draft-source') {
+            record.sources++
+            if (cold && record.sources === 1) await wait
+          } else if (!cold && record.armed && !record.held) {
+            record.held = String(args[2])
+            const result = await original(...args)
+            await wait
+            return result
+          }
+          return original(...args)
+        })
+        return {
+          arm: () => {
+            record.armed = true
+          },
+          read: () => record,
+          release,
+          close() {
+            release()
+            handlers.set('depth:frame', original)
+          },
+        }
+      }, cold)
+      const visibility = await page.evaluateHandle(photoVisibility)
+      const memory = await workingSet(irodori)
+      try {
+        await activateButton(panel.getByRole('button', { name: 'Photo', exact: true }))
+        await expect(surface).toHaveAttribute('data-depth-view', 'photo', { timeout: 60000 })
+        await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60000 })
+        if (!cold)
+          await expect(surface).toHaveAttribute('data-photo-draft-ready', 'true', {
+            timeout: 30000,
+          })
+        const focus = panel.getByRole('slider', { name: 'Far focus boundary', exact: true })
+        const radius = panel.getByRole('slider', { name: 'Background blur', exact: true })
+        await radius.scrollIntoViewIfNeeded()
+        const box = (await radius.boundingBox())!
+        const at = (p: number) => page.mouse.move(box.x + p * box.width, box.y + box.height / 2)
+        await gate.evaluate((g) => g.arm())
+        const initial = await main.getAttribute('data-preview-request-id')
+        await focus.press('ArrowRight')
+        await page.waitForFunction(
+          (old) =>
+            document.querySelector<HTMLElement>('[data-testid="main-preview"]')?.dataset
+              .previewRequestId !== old,
+          initial,
+          { polling: 'raf', timeout: 5000 },
+        )
+        const first = await main.getAttribute('data-preview-request-id')
+        const now = performance.now()
+        if (cold) {
+          await gate.evaluate((g) => g.release())
+          await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60000 })
+          await expect
+            .poll(
+              () => surface.evaluate((c) => c.dataset.photoDraftError || c.dataset.photoDraftReady),
+              { timeout: 30000 },
+            )
+            .toBe('true')
+        }
+        const observe = await page.evaluateHandle(
+          ({ visibility, photoId }) => {
+            let blank = 0,
+              tick = 0
+            const viewport = document.querySelector<HTMLElement>(
+              '[data-testid="preview-viewport"]',
+            )!
+            const sample = () => {
+              const draft = viewport.querySelector('canvas[data-depth-draft]')
+              if (
+                !(draft && visibility.visible(draft)) &&
+                visibility.sample(viewport, photoId) === 'blank'
+              )
+                blank++
+              tick = requestAnimationFrame(sample)
+            }
+            tick = requestAnimationFrame(sample)
+            return () => {
+              cancelAnimationFrame(tick)
+              return blank
+            }
+          },
+          { visibility, photoId: raw.id },
+        )
+        await at(0.42)
+        await page.mouse.down()
+        const startMs = performance.now() - now
+        const responses = []
+        for (const position of [0.75, 0.28]) {
+          await at(position)
+          const value = Number(await radius.inputValue())
+          responses.push(
+            await surface.evaluate(
+              async (el, { value, id }) => {
+                const start = performance.now()
+                while (performance.now() - start < 600) {
+                  await new Promise(requestAnimationFrame)
+                  const canvas = el.querySelector<HTMLCanvasElement>('canvas[data-depth-draft]')
+                  const stamp = canvas?.dataset.depthDraft
+                  if (!stamp || !canvas) continue
+                  const d = JSON.parse(stamp)
+                  if (d.photoId !== id || JSON.parse(d.recipe).background !== value) continue
+                  const config = canvas.getContext('webgpu')?.getConfiguration()
+                  if (!config) continue
+                  await config.device.queue.onSubmittedWorkDone()
+                  await new Promise(requestAnimationFrame)
+                  if (
+                    canvas.dataset.depthDraft === stamp &&
+                    canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+                  )
+                    return {
+                      serial: d.serial,
+                      generation: d.generation,
+                      value,
+                      ms: performance.now() - start,
+                    }
+                }
+                return null
+              },
+              { value, id: raw.id },
+            ),
+          )
+        }
+        await page.mouse.up()
+        const blank = await observe.evaluate((stop) => stop())
+        await observe.dispose()
+        await expect(main).not.toHaveAttribute('data-preview-request-id', first!, { timeout: 5000 })
+        const latest = await main.getAttribute('data-preview-request-id')
+        await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60000 })
+        await expect(main).toHaveAttribute('data-quality', 'normal', { timeout: 60000 })
+        const receipt = await gate.evaluate((g) => g.read())
+        await gate.evaluate((g) => g.release())
+        await page.evaluate(
+          () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+        )
+        info.annotations.push({
+          type: 'consecutive',
+          description: JSON.stringify({
+            cold,
+            ...receipt,
+            startMs,
+            blank,
+            responses,
+            peakKiB: await memory.evaluate((stop) => stop()),
+          }),
+        })
+        expect(await main.getAttribute('data-preview-request-id')).toBe(latest)
+        expect(receipt.sources).toBeLessThanOrEqual(2)
+        if (!cold) {
+          expect(receipt.held).toBe(first)
+          expect(startMs).toBeLessThan(100)
+        }
+        expect(responses.every(Boolean)).toBe(true)
+        expect(blank).toBe(0)
+        await at(0.45)
+        await page.mouse.down()
+        await at(0.65)
+        await page.keyboard.press('Escape')
+        await page.mouse.up()
+        await expect(surface.locator('canvas[data-depth-draft]')).toHaveCount(0)
+        await activateButton(panel.getByRole('button', { name: 'Cancel', exact: true }))
+        expect(await page.evaluate((id) => window.irodori.getEditHistory(id), raw.id)).toEqual(
+          saved,
+        )
+      } finally {
+        await page.mouse.up()
+        await gate.evaluate((g) => g.close())
+        await memory.evaluate((stop) => stop())
+        await Promise.all([visibility.dispose(), memory.dispose(), gate.dispose()])
+      }
+    },
+  )
+
+test('three new RAW blur saves match forced sensor preparations after a warm projection', async ({
+  irodori,
+}, info) => {
+  test.setTimeout(180000)
+  const { raw } = await prepareEightMasks(irodori, true, true)
+  const { page } = irodori
+  const memory = await workingSet(irodori)
+  const samples = []
+  try {
+    for (const [far, background] of [
+      [37, 19],
+      [37, 32],
+      [28, 21],
+    ]) {
+      const sample = await page.evaluate(
+        async ({ id, far, background }) => {
+          const api = window.irodori
+          const state = await api.getEdits(id)
+          const draft = await api.openDepthBlur(id, state.revision, crypto.randomUUID())
+          const photo = (await api.editDepthBlur(draft, { kind: 'show', view: 'photo' })).draft!
+          const token = crypto.randomUUID()
+          const reservation = { ramBytes: 0, vramBytes: 0 }
+          const parent = await api.requestDepthBlurFrame(photo, token, 'draft-source', reservation)
+          const before = performance.now()
+          const next = (
+            await api.editDepthBlur(photo, {
+              kind: 'controls',
+              controls: { ...photo.controls, far, background },
+            })
+          ).draft!
+          await api.editDepthBlur(next, { kind: 'apply' })
+          const saved = await api.getEdits(id)
+          const saveMs = performance.now() - before
+          const render = async (regenerate: boolean) => {
+            const request = crypto.randomUUID(),
+              start = performance.now()
+            try {
+              const frame = await api.requestHdrPreview(
+                id,
+                request,
+                regenerate,
+                'sdr',
+                undefined,
+                reservation,
+              )
+              if (
+                !frame ||
+                frame.settingsRevision !== saved.revision ||
+                frame.requestId !== request
+              )
+                throw Error('Stale depth result')
+              const elapsed = performance.now() - start
+              const diagnostics = await api.getPreviewDiagnostics()
+              return {
+                elapsed,
+                hash: frame.linear.sha256,
+                strips: frame.linear.hdr.strips.map((s) => s.sha256),
+                renderId: frame.renderId,
+                diagnostics,
+              }
+            } finally {
+              await api.releaseFullPreview(request)
+            }
+          }
+          try {
+            const warm = await render(false)
+            const fresh = await render(true)
+            return {
+              warm,
+              fresh,
+              parent: parent.linear!.sha256,
+              saveMs,
+              revision: saved.revision,
+              controls: saved.settings.depthBlur?.controls,
+            }
+          } finally {
+            await api.releaseFullPreview(token)
+          }
+        },
+        { id: raw.id, far, background },
+      )
+      samples.push(sample)
+      expect(sample.controls).toMatchObject({ far, background })
+      expect(sample.warm.hash).not.toBe(sample.parent)
+      expect(sample.warm.hash).toEqual(sample.fresh.hash)
+      expect(sample.warm.strips).toEqual(sample.fresh.strips)
+      expect(sample.warm.renderId).toBe(sample.fresh.renderId)
+    }
+    expect(new Set(samples.map((s) => s.warm.hash)).size).toBe(3)
+    expect(new Set(samples.map((s) => s.parent)).size).toBe(1)
+  } finally {
+    const peakKiB = await memory.evaluate((stop) => stop())
+    await memory.dispose()
+    info.annotations.push({
+      type: 'depth-saves',
+      description: JSON.stringify({ peakKiB, samples }),
+    })
+  }
+})
 
 async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
   test.setTimeout(withDepth ? 180000 : 110000)

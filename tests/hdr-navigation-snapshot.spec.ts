@@ -13,7 +13,7 @@ import { neutralAdjustments, type AdjustmentParameters } from '../src/shared/adj
 import { SDR_TARGET } from '../src/shared/hdr'
 import { identityMaskGeometry } from '../src/shared/mask-geometry'
 import { generatedMask } from './helpers/generated-mask'
-import { feedbackMetrics, feedbackTimeline } from './photo-feedback.helpers'
+import { feedbackMetrics, feedbackTimeline, matchesPaint } from './photo-feedback.helpers'
 import { validateRasterPixels } from '../src/shared/preview-frame'
 import {
   mergeMaskColor,
@@ -23,6 +23,36 @@ import {
 } from '../src/shared/masks'
 
 const image = { width: 8, height: 6 }
+
+test('a fresh Photo request carrying the penultimate local or Depth recipe is not a match', () => {
+  for (const control of ['Exposure', 'Saturation', 'Texture', 'focus', 'radius']) {
+    const expected = { photoId: 'photo', control, revision: 7, target: 3, value: 30 }
+    const paint = {
+      url: 'asset',
+      request: 'fresh',
+      source: 'frame',
+      stack: 'ordered',
+      revision: 7,
+      target: 3,
+      serial: 16,
+      at: 40,
+    }
+    const correct = { ...paint, ...expected }
+    expect(matchesPaint(paint, correct, expected)).toBe(true)
+    for (const change of [
+      { value: 29 },
+      { value: undefined },
+      { source: 'old' },
+      { request: 'old' },
+      { revision: 6 },
+      { control: 'other' },
+      { stack: 'other' },
+    ])
+      expect(matchesPaint(paint, { ...correct, ...change }, expected)).toBe(false)
+    expect(matchesPaint({ ...paint, target: 4 }, correct, expected)).toBe(false)
+    expect(matchesPaint({ ...paint, serial: 0 }, correct, expected)).toBe(false)
+  }
+})
 
 test('replacement uploads reject any nonfinite sample, including the end of a subview', () => {
   const backing = new Float32Array([NaN, -0, 1e-32, -3, 1, 1e22, 0, -0, 0, Infinity])

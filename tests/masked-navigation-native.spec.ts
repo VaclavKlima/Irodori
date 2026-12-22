@@ -11,6 +11,7 @@ import { importPhotos } from './import.helpers'
 import { activateButton } from './button.helpers'
 import { measureMaskedExposure } from './masked-exposure.helpers'
 import { measureLocalControl } from './masked-controls.helpers'
+import { photoVisibility } from './photo-feedback.helpers'
 import { maskDetailTab } from './mask-panel.helpers'
 import { navigateInspector } from './inspector.helpers'
 import {
@@ -242,16 +243,54 @@ for (const [id, configuration] of [
         type: 'masked-exposure',
         description: JSON.stringify({ id, configuration, sourceSha256, ...result }),
       })
+      for (const drag of result.drags) expect.soft(drag.staleFrames).toBe(0)
       if (id === 'C') {
-        for (const drag of result.drags)
+        for (const drag of result.drags) {
           expect(
             drag.observed,
             'Texture must produce visible, completed Exposure feedback',
           ).toBeGreaterThan(0)
+          expect.soft(drag.updatesPerSecond).toBeGreaterThanOrEqual(20)
+          expect.soft(drag.longestSilenceMs).toBeLessThanOrEqual(100)
+        }
       }
     },
   )
 }
+
+test('photo observer sees a hidden ancestor, replaced surface and stale source', async ({
+  irodori: { page },
+}) => {
+  const visibility = await page.evaluateHandle(photoVisibility)
+  const readings = await visibility.evaluate(async (v) => {
+    const parent = document.createElement('div')
+    const surface = document.createElement('canvas')
+    surface.dataset.testid = 'main-preview'
+    surface.dataset.src = 'irodori-photo://library/a/full/1'
+    parent.append(surface)
+    document.body.append(parent)
+    const next = async () => {
+      await new Promise(requestAnimationFrame)
+      return v.sample(parent, 'a')
+    }
+    try {
+      const start = await next()
+      parent.style.opacity = '0'
+      const hidden = [await next(), await next()]
+      parent.style.opacity = '1'
+      const swap = surface.cloneNode() as HTMLCanvasElement
+      surface.replaceWith(swap)
+      swap.dataset.testid = 'bitmap-handoff'
+      const held = await next()
+      swap.dataset.src = 'irodori-photo://library/b/full/2'
+      return [start, ...hidden, held, await next()]
+    } finally {
+      parent.remove()
+    }
+  })
+  await visibility.dispose()
+  expect(readings).toEqual(['main', 'blank', 'blank', 'held', 'stale'])
+})
 
 test(
   'an immediate release after reversing Exposure keeps the last fenced raster visible',

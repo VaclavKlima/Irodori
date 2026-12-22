@@ -6,7 +6,15 @@ import {
   navigationObserver,
   navigationReady,
 } from './masked-navigation-native.helpers'
-import { feedbackMetrics, feedbackTimeline, workingSet } from './photo-feedback.helpers'
+import {
+  feedbackMetrics,
+  feedbackTimeline,
+  matchesPaint,
+  observeRecipes,
+  photoVisibility,
+  workingSet,
+  type PhotoPaint,
+} from './photo-feedback.helpers'
 import { focusPreviewWindow } from './preview-pan.helpers'
 import { MASK_DESCRIPTOR_VEC4S, MASK_GPU_TEXTURE_WIDTH } from '../src/shared/masks-gpu'
 
@@ -14,6 +22,16 @@ export function writeReading(value: unknown) {
   return test
     .info()
     .attach('photo-feedback', { body: JSON.stringify(value), contentType: 'application/json' })
+}
+
+// Keep collecting the remaining cases after a miss. Never infer a live
+// response from an eventual full-quality image.
+function requireLive(metrics: ReturnType<typeof feedbackMetrics>) {
+  expect.soft(metrics.responses).toBeGreaterThan(0)
+  expect.soft(metrics.lastInputToPreviewMs).not.toBeNull()
+  expect.soft(metrics.lastInputToNormalMs).not.toBeNull()
+  if (metrics.lastInputToPreviewMs !== null && metrics.lastInputToNormalMs !== null)
+    expect.soft(metrics.lastInputToPreviewMs).toBeLessThan(metrics.lastInputToNormalMs)
 }
 
 /** Match the selected root's actual GL parameters, not the slider label. The
@@ -44,8 +62,10 @@ export async function measureLocalControl(
   const target = await page.evaluate(
     async () => (await window.irodori.getDisplayState()).generation,
   )
+  const recipes = await observeRecipes(session, name, id)
+  const visibility = await page.evaluateHandle(photoVisibility)
   const trace = await slider.evaluateHandle(
-    (el, { control, index, stride, name, revision, timeline, target, photoId, id }) => {
+    (el, { control, index, stride, name, revision, timeline, target, photoId, id, visibility }) => {
       const range = el as HTMLInputElement
       const main = () => document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]')!
       const initial = main()
@@ -57,8 +77,8 @@ export async function measureLocalControl(
         draftSerial = 0,
         gesture = '',
         tick = 0
-      const visible = (c: Element) =>
-        c.isConnected && getComputedStyle(c).visibility === 'visible' && !document.hidden
+      const { visible } = visibility
+      let replacement: PhotoPaint | undefined
       const sampleVisibility = () => {
         if (
           !Array.from(
@@ -210,12 +230,8 @@ export async function measureLocalControl(
             return
           }
         }
-        const final = timeline.finish().inputs.at(-1)?.value
-        const value = draft
-          ? Math.fround(local[name])
-          : normalDraw && (stack || c !== initial)
-            ? final
-            : packet
+        const replacing = !draft && normalDraw && (!!stack || c !== initial)
+        const value = draft ? Math.fround(local[name]) : packet
         // A point upload by itself cannot witness an ordered spatial result.
         if (
           value === undefined ||
@@ -223,7 +239,7 @@ export async function measureLocalControl(
         )
           return
         const input = timeline.submitted(value)
-        if (input < 0) return
+        if (!replacing && input < 0) return
         const draw = ++serial
         await control.fence(c)
         await new Promise(requestAnimationFrame)
@@ -234,6 +250,23 @@ export async function measureLocalControl(
         )
           return
         if (draft) draftSerial = draft.serial
+        if (replacing && confirmed()) {
+          const at = performance.now()
+          const display = await window.irodori.getDisplayState()
+          if (normal || d.presentationSerial !== stamp || !confirmed() || !visible(c)) return
+          replacement = {
+            at,
+            request: d.previewRequestId,
+            url: d.src,
+            source: d.src,
+            stack: d.preparedMaskKey,
+            revision: Number(d.frameGeometryRevision),
+            serial: Number(stamp),
+            target: display.generation,
+          }
+          normal = at
+          return
+        }
         timeline.paint(input, draw, performance.now(), normalDraw && confirmed())
         normal = timeline.finish().normal
       }
@@ -260,7 +293,7 @@ export async function measureLocalControl(
           // may return before its last independent fence + paint observation.
           // Wait for that observation, never synthesize its timestamp.
           while (!normal && performance.now() - up < 60000) await new Promise(requestAnimationFrame)
-          return { result: timeline.finish(), active, refine: counts(), adapter }
+          return { result: timeline.finish(), active, refine: counts(), adapter, replacement }
         },
         close: () => {
           observer.disconnect()
@@ -276,6 +309,7 @@ export async function measureLocalControl(
     },
     {
       control,
+      visibility,
       timeline,
       target,
       photoId,
@@ -289,12 +323,37 @@ export async function measureLocalControl(
   try {
     await sweep(session, x, y, reverse)
     await navigationReady(page, photoId, before.revision + 1)
-    const { result, ...counts } = await trace.evaluate((t) => t.read())
+    const { result, replacement, ...counts } = await trace.evaluate((t) => t.read())
+    const receipts = await recipes.evaluate((r) => r.read())
+    if (
+      replacement &&
+      receipts.some((r) =>
+        matchesPaint(replacement, r, {
+          photoId,
+          revision: before.revision + 1,
+          control: name,
+          value: result.inputs.at(-1)?.value,
+          target,
+        }),
+      )
+    ) {
+      result.normal = replacement.at
+      result.firstFinal ||= replacement.at
+    }
     const { inputs, up, normal } = result
     const peakKiB = await memory.evaluate((stop) => stop())
     const settled = await displayedPixels(page.getByTestId('main-preview'))
-    const metrics = { ...counts, name, ...feedbackMetrics(result), peakKiB, settled }
+    const metrics = {
+      ...counts,
+      name,
+      ...feedbackMetrics(result),
+      peakKiB,
+      settled,
+      replacement,
+      receipts,
+    }
     await writeReading(metrics)
+    if (before.settings.maskStack.some((m) => m.enabled && m.texture)) requireLive(metrics)
     expect(inputs.length).toBeGreaterThan(0)
     expect(normal).toBeGreaterThan(up)
     const after = await read()
@@ -311,6 +370,9 @@ export async function measureLocalControl(
     expect(result.stale).toBe(0)
     return metrics
   } finally {
+    await recipes.evaluate((r) => r.close())
+    await recipes.dispose()
+    await visibility.dispose()
     await memory.evaluate((stop) => stop())
     await memory.dispose()
     await trace.evaluate((t) => t.close())
@@ -353,10 +415,15 @@ export async function measureDepthControl(
   await page.mouse.move(x, y)
   const main = page.getByTestId('main-preview')
   const id = await main.getAttribute('data-preview-request-id')
+  const revision = Number(await main.getAttribute('data-presented-settings-revision'))
+  const generation = Number(await main.getAttribute('data-target-generation'))
+  const name = focus ? 'focus' : 'radius'
+  const recipes = await observeRecipes(session, name)
+  const visibility = await page.evaluateHandle(photoVisibility)
   const timeline = await page.evaluateHandle(feedbackTimeline)
   const memory = await workingSet(session)
   const trace = await slider.evaluateHandle(
-    (el, { id, timeline, focus, photoId }) => {
+    (el, { id, timeline, focus, photoId, visibility }) => {
       const main = () => document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]')!
       const viewport = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
       const initial = main().dataset
@@ -405,8 +472,8 @@ export async function measureDepthControl(
       window.addEventListener('pointerdown', press, true)
       window.addEventListener('pointermove', move, true)
       window.addEventListener('pointerup', release, true)
-      const visible = (c: Element) =>
-        c.isConnected && !document.hidden && getComputedStyle(c).visibility === 'visible'
+      const { visible } = visibility
+      let replacement: PhotoPaint | undefined
       const observe = async (c: HTMLCanvasElement) => {
         const d = c.dataset
         const stamp = d.depthDraft
@@ -443,14 +510,9 @@ export async function measureDepthControl(
           }
         }
         const recipe = draft && JSON.parse(draft.recipe)
-        const value = draft
-          ? focus
-            ? recipe.far
-            : recipe.background
-          : timeline.finish().inputs.at(-1)?.value
-        const index = timeline.submitted(value)
+        const index = draft ? timeline.submitted(focus ? recipe.far : recipe.background) : -1
         const serial = stamp ?? d.presentationSerial
-        if (index < 0 || !serial || serial === last) return
+        if ((draft && index < 0) || !serial || serial === last) return
         last = serial
         const order = ++draw
         const gpu = c.getContext('webgpu')?.getConfiguration()?.device
@@ -458,11 +520,24 @@ export async function measureDepthControl(
         await gpu.queue.onSubmittedWorkDone()
         await new Promise(requestAnimationFrame)
         if (!visible(c) || serial !== (d.depthDraft ?? d.presentationSerial)) return
-        if (draft) latest = draft.serial
-        timeline.paint(index, order, performance.now(), !!canonical())
+        if (draft) {
+          latest = draft.serial
+          timeline.paint(index, order, performance.now())
+        } else if (canonical() && !replacement) {
+          replacement = {
+            at: performance.now(),
+            request: d.previewRequestId,
+            url: d.src,
+            source: d.presentedSourceIdentity,
+            stack: d.maskedTextureKey,
+            revision: Number(d.presentedSettingsRevision),
+            serial: Number(d.completedEditSerial),
+            target: Number(d.targetGeneration),
+          }
+        }
       }
       const sample = () => {
-        if (down && !timeline.finish().normal) {
+        if (down && !replacement) {
           const draft = viewport.querySelector<HTMLCanvasElement>('canvas[data-depth-draft]')
           const c = draft && visible(draft) ? draft : main()
           if (c && visible(c)) void observe(c)
@@ -475,31 +550,51 @@ export async function measureDepthControl(
           )
             timeline.blank()
         }
-        if (!timeline.finish().normal && (!down || performance.now() - down < 60000))
+        if (!replacement && (!down || performance.now() - down < 60000))
           frame = requestAnimationFrame(sample)
       }
       frame = requestAnimationFrame(sample)
       return async () => {
-        while (!timeline.finish().normal && performance.now() - down < 60000)
+        while (!replacement && performance.now() - down < 60000)
           await new Promise(requestAnimationFrame)
         cancelAnimationFrame(frame)
         el.removeEventListener('input', input, true)
         window.removeEventListener('pointerdown', press, true)
         window.removeEventListener('pointermove', move, true)
         window.removeEventListener('pointerup', release, true)
-        return timeline.finish()
+        return { result: timeline.finish(), replacement }
       }
     },
-    { id, timeline, focus, photoId },
+    { id, timeline, focus, photoId, visibility },
   )
   await sweep(session, x, y, true)
-  const result = await trace.evaluate((read) => read())
+  const { result, replacement } = await trace.evaluate((read) => read())
+  const receipts = await recipes.evaluate((r) => r.read())
+  await recipes.evaluate((r) => r.close())
+  await recipes.dispose()
+  await visibility.dispose()
+  if (
+    replacement &&
+    receipts.some((r) =>
+      matchesPaint(replacement, r, {
+        photoId,
+        revision,
+        target: generation,
+        control: name,
+        value: result.inputs.at(-1)?.value,
+      }),
+    )
+  ) {
+    result.normal = replacement.at
+    result.firstFinal ||= replacement.at
+  }
   const peakKiB = await memory.evaluate((stop) => stop())
   await memory.dispose()
   await trace.dispose()
   await timeline.dispose()
-  const metrics = { control: focus ? 'focus' : 'radius', peakKiB, ...feedbackMetrics(result) }
+  const metrics = { control: name, peakKiB, ...feedbackMetrics(result), replacement, receipts }
   await writeReading(metrics)
+  requireLive(metrics)
   await expect(main).not.toHaveAttribute('data-preview-request-id', id!, { timeout: 30000 })
   expect(result.stale).toBe(0)
   expect(result.moves).toBeGreaterThan(0)
