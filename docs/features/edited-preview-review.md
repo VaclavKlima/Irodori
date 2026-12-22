@@ -6,6 +6,10 @@ This is not the native-maximized 120 Hz investigation. The commercial
 comparison is the [workflow](../performance-decisions.md), not a measured
 Lightroom timing.
 
+See [round 2](edited-preview-round-2.md) for the follow-up fixes and
+matched measurements starting from `0bb1fef`. The results below are
+the original comparison.
+
 ## What changed for a photographer
 
 The four-mask JPEG now visibly follows Exposure even with local Texture
