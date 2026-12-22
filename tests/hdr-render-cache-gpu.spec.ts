@@ -192,8 +192,8 @@ test('full-coverage exposure follows the pixel at every outer and internal tile 
       compute: {
         module: device.createShaderModule({
           code: kernel.shader.replace(
-            'if(!localMaskFinite(rgb))',
-            'rgb.x=bitcast<f32>(0x7f800000u);if(!localMaskFinite(rgb))',
+            'if(!localMaskFinite(rgb)){atomicOr',
+            'rgb.x=bitcast<f32>(0x7f800000u|job.x);if(!localMaskFinite(rgb)){atomicOr',
           ),
         }),
         entryPoint: 'renderTile',

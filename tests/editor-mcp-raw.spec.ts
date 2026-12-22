@@ -290,9 +290,12 @@ test(
         })
         return hash
       }
-      const hash = await publish(irodori, 'warm')
+      // Retire the RAW canvas before the export worker asks for its own
+      // full-resolution Texture planes. The disk preparation stays warm.
       await select('alpine-lake.jpg').click()
       await expect(canvas).toHaveAttribute('aria-label', 'alpine-lake.jpg')
+      await expect(canvas).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
+      const hash = await publish(irodori, 'warm')
       const restarted = await irodori.restart(true)
       expect(
         await restarted.page.evaluate((id) => window.irodori.getEditHistory(id), photoId),
