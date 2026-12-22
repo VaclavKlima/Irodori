@@ -8,6 +8,113 @@ import { foregroundTest } from './foreground'
 import { setTimeout as wait } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 
+// The historical adjustments benchmark requires a WebGL-only editor. Keep
+// its assertions intact; exercise the actual RAW pipeline independently.
+test(
+  'trusted RAW white balance at Fit and native zoom observes completed reference frames',
+  foregroundTest('Use the native input target and foreground Photo surface.'),
+  async ({ irodori: { app, page } }, info) => {
+    test.setTimeout(120000)
+    await (await app.browserWindow(page)).evaluate((w) => w.setContentSize(1440, 900))
+    await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
+    await importPhotos(app, page, ['tests/fixtures/sony-zv1.ARW'])
+    const c = page.getByTestId('main-preview')
+    await expect(c).toHaveAttribute('data-backend', 'webgpu-hdr', { timeout: 60000 })
+    await expect(c).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
+    await openInspectorTool(page, 'Color')
+    const range = page.getByRole('slider', { name: 'Temperature', exact: true })
+    for (const zoom of ['fit', '1']) {
+      if (zoom === '1') {
+        await page.getByLabel('Preview zoom', { exact: true }).selectOption('1')
+        await expect
+          .poll(() => c.evaluate((el) => JSON.parse(el.dataset.presentedView ?? '{}').scale))
+          .toBe(1)
+      }
+      await range.scrollIntoViewIfNeeded()
+      const b = (await range.boundingBox())!
+      const observer = await range.evaluateHandle((el) => {
+        const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]')!
+        const { presentedSourceIdentity, targetGeneration } = canvas.dataset
+        const samples: { value: number; at: number; seen?: number }[] = []
+        let up = 0
+        const input = (e: Event) => {
+          if (e.isTrusted)
+            samples.push({ at: performance.now(), value: (el as HTMLInputElement).valueAsNumber })
+        }
+        const release = () => {
+          up = performance.now()
+        }
+        el.addEventListener('input', input, true)
+        window.addEventListener('pointerup', release, true)
+        const changes = new MutationObserver(() => {
+          const d = canvas.dataset
+          const value = JSON.parse(d.whiteBalance ?? '{}').kelvin
+          const sample = samples.findLast((x) => x.value === value)
+          const serial = d.completedEditSerial
+          if (!sample || !serial || sample.seen) return
+          requestAnimationFrame(() => {
+            if (
+              d.completedEditSerial === serial &&
+              d.targetGeneration === targetGeneration &&
+              d.presentedSourceIdentity === presentedSourceIdentity &&
+              canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+            )
+              sample.seen ??= performance.now()
+          })
+        })
+        changes.observe(canvas, {
+          attributes: true,
+          attributeFilter: ['data-completed-edit-serial'],
+        })
+        return () => {
+          changes.disconnect()
+          el.removeEventListener('input', input, true)
+          window.removeEventListener('pointerup', release, true)
+          return {
+            samples,
+            up,
+            final: JSON.parse(canvas.dataset.whiteBalance!).kelvin,
+            at: performance.now(),
+            serial: canvas.dataset.completedEditSerial,
+          }
+        }
+      })
+      const move = (percent: number) => page.mouse.move(b.x + percent * b.width, b.y + b.height / 2)
+      await move(0.4)
+      await page.mouse.down()
+      try {
+        for (let i = 0; i < 32; i++) {
+          await move(i < 12 ? 0.4 + i * 0.011 : 0.525 - (i - 12) * 0.013)
+          await wait(16)
+        }
+      } finally {
+        await page.mouse.up()
+      }
+      const value = Number(await range.inputValue())
+      await expect
+        .poll(
+          () =>
+            c.evaluate((el, v) => {
+              const d = el.dataset
+              return (
+                d.quality === 'normal' &&
+                d.gesturing === 'false' &&
+                d.requestedSerial === d.completedEditSerial &&
+                JSON.parse(d.whiteBalance ?? '{}').kelvin === v
+              )
+            }, value),
+          { timeout: 30000 },
+        )
+        .toBe(true)
+      const result = await observer.evaluate((stop) => stop())
+      await observer.dispose()
+      info.annotations.push({ type: 'manual-wb', description: JSON.stringify({ zoom, ...result }) })
+      expect(result.final).toBe(result.samples.at(-1)?.value)
+      expect(result.samples.some((s) => s.seen && s.seen < result.up)).toBe(true)
+    }
+  },
+)
+
 test(
   'ten seconds of frozen RAW edits, Depth and MCP mask reversals supersede work without losing history',
   foregroundTest('Observe real editor selection and detail after queued agent and manual input.'),
