@@ -312,12 +312,14 @@ let retained:
     }
   | undefined
 
-export function releaseFit(id?: string) {
+export async function releaseFit(id?: string) {
   if (!retained || (id && id !== retained.id)) return
+  const { device } = retained
   clearTimeout(retained.expiry)
   retained.controller.abort()
   retained.texture.destroy()
   retained = undefined
+  await device.queue.onSubmittedWorkDone().catch(() => undefined)
 }
 
 // Only the long-lived preview worker accepts retarget messages. Direct
@@ -540,6 +542,7 @@ export async function renderMaskFit(
   admission: DetailAdmission,
   signal: AbortSignal,
   session?: MaskFitSession,
+  retainDisplay = false,
 ) {
   const { parent, interactiveFit: hint, adjustments } = job
   const { width, height, maskGeometry, hdr } = parent.asset
@@ -587,6 +590,7 @@ export async function renderMaskFit(
       whiteBalance: hdr.whiteBalance,
       session,
       primeOnly: hint.primeOnly,
+      retainDisplay,
     },
   )
 }
@@ -605,6 +609,7 @@ async function renderFit(
     spatial,
     session,
     primeOnly,
+    retainDisplay = true,
   }: {
     fit: FitViewport
     revision: number
@@ -613,6 +618,7 @@ async function renderFit(
     spatial?: ProcessingOptions['interactiveFit']
     session?: MaskFitSession
     primeOnly?: boolean
+    retainDisplay?: boolean
   },
 ) {
   signal.throwIfAborted()
@@ -830,13 +836,14 @@ async function renderFit(
       !error &&
       !signal.aborted &&
       allowRedisplay &&
+      retainDisplay &&
       result &&
       displayJob &&
       texture &&
       reservation.ramBytes + FIT_REDISPLAY_RESERVE.ramBytes <= policy.ram.effectiveBytes &&
       reservation.vramBytes + FIT_REDISPLAY_RESERVE.vramBytes <= policy.vram.effectiveBytes
     ) {
-      releaseFit()
+      await releaseFit()
       const id = randomUUID()
       retained = {
         id,

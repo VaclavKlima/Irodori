@@ -1845,14 +1845,8 @@ test('mandatory native Texture admission drains optional Fit before taking a fre
       Object.assign(cache, { redisplaying: pending })
     }
     try {
-      const start = cache['spatialAdmission'].bind(cache) as (
-        stage: 'detail',
-        flags: object,
-        signal: AbortSignal,
-        size: typeof image,
-      ) => Promise<{ reservation: typeof renderer }>
       let done = false
-      const work = start('detail', {}, abort.signal, image).finally(() => {
+      const work = cache['spatialAdmission']('detail', {}, abort.signal, image).finally(() => {
         done = true
       })
       if (mode !== 'none' && mode !== 'spare') {

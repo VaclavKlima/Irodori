@@ -125,7 +125,11 @@ import type {
   PreparedHdrSourceLease,
 } from './native-mask-controller'
 import type { HdrDiagnosticMask } from './native-mask-diagnostics'
-import { DepthParentIntegrityError, FIT_REDISPLAY_RESERVE } from './preview-types'
+import {
+  DepthParentIntegrityError,
+  FIT_REDISPLAY_RESERVE,
+  textureFitsWithDisplay,
+} from './preview-types'
 import type { ClippingCoverageResult } from './clipping-coverage/types'
 import {
   preparedWorkingIdentity,
@@ -336,6 +340,7 @@ export class FullPreviews {
   private cpu?: NativeMaskController
   private firstConfiguration?: FirstSurfaceConfiguration
   private redisplaying?: Promise<void>
+  private retiringFit?: Promise<void>
   private cropAdmission?: (
     signal: AbortSignal,
     scope?: 'all' | 'replace-editor-raster',
@@ -368,10 +373,19 @@ export class FullPreviews {
   }
   releaseDisplayFit(token: string) {
     const request = this.active
-    if (!request?.fit || request.token !== token) return
-    clearTimeout(request.fit.expiry)
-    this.processor.releaseFit?.(request.fit.lease)
+    if (!request?.fit || request.token !== token) return this.retiringFit
+    const { expiry, lease } = request.fit
+    clearTimeout(expiry)
     request.fit = undefined
+    const drained = Promise.all([
+      this.retiringFit,
+      this.redisplaying,
+      this.processor.releaseFit?.(lease),
+    ]).then(() => {
+      if (this.retiringFit === drained) this.retiringFit = undefined
+    })
+    this.retiringFit = drained
+    return drained
   }
   installCpuController(controller: NativeMaskController) {
     this.cpu = controller
@@ -393,7 +407,9 @@ export class FullPreviews {
     return this.processor.retainedMaskBytes ?? 0
   }
   get redisplayReservation() {
-    return this.active?.fit || this.redisplaying ? FIT_REDISPLAY_RESERVE : undefined
+    return this.active?.fit || this.redisplaying || this.retiringFit
+      ? FIT_REDISPLAY_RESERVE
+      : undefined
   }
   runCpuForeground<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
     return this.scheduler ? this.scheduler.detached(() => this.foreground(work, signal)) : work()
@@ -1657,6 +1673,7 @@ export class FullPreviews {
     const work = this.foreground(
       () =>
         this.enqueue(async () => {
+          await this.retiringFit
           this.running = request
           this.activity?.(true)
           try {
@@ -2197,6 +2214,7 @@ export class FullPreviews {
     stage: 'crop' | 'detail' | 'depth',
     flags: Pick<CropRequestOptions, 'rendererReservation'>,
     signal: AbortSignal,
+    texture?: CropSize,
   ): Promise<DetailAdmission> {
     signal.throwIfAborted()
     const provider = stage === 'crop' ? this.cropAdmission : this.detailAdmission,
@@ -2213,6 +2231,15 @@ export class FullPreviews {
       throw new Error(
         `${stage === 'crop' ? 'Crop' : stage === 'depth' ? 'Depth Blur' : 'Detail'} preview requires a current resource admission.`,
       )
+    if (texture && this.redisplayReservation && !textureFitsWithDisplay(texture, admission)) {
+      const request = this.active
+      if (request?.fit) await this.releaseDisplayFit(request.token)
+      else await this.retiringFit
+      signal.throwIfAborted()
+      // Re-query the live renderer and policy. Subtracting a constant
+      // here could silently uncharge allocations made while we waited.
+      return this.spatialAdmission(stage, flags, signal)
+    }
     return structuredClone(admission)
   }
 
@@ -2665,7 +2692,7 @@ export class FullPreviews {
           if (textureActive) {
             if (!this.processor.prepareMaskStack)
               throw new Error('The Texture processing worker is unavailable.')
-            const admission = await this.spatialAdmission('detail', flags, signal)
+            const admission = await this.spatialAdmission('detail', flags, signal, sourceEntry)
             const geometry = textureGeometry
             const point = texturePoint
             preparedOptions.adjustments = point
@@ -3691,6 +3718,7 @@ export class FullPreviews {
     const path = join(directory, 'interactive-fit.rgba16')
     const { id, token, abort } = request
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    let adopted = false
     try {
       const info = await file.stat()
       if (!info.isFile() || info.size !== fitBackingBytes(fit)) return
@@ -3718,6 +3746,7 @@ export class FullPreviews {
         return
       const { lease } = progress
       if (lease && tokenPattern.test(lease) && this.processor.redisplayFit) {
+        adopted = true
         const { revision, sourceSha256 } = options
         request.fit = {
           lease,
@@ -3780,8 +3809,12 @@ export class FullPreviews {
         histogram: progress.histogram,
       })
     } finally {
-      await file.close()
-      await rm(path, { force: true })
+      try {
+        if (!adopted && progress.lease) await this.processor.releaseFit?.(progress.lease)
+      } finally {
+        await file.close()
+        await rm(path, { force: true })
+      }
     }
   }
   private async acceptFirstProgress(
@@ -4327,6 +4360,7 @@ export class FullPreviews {
     await this.tail
     await this.processor.close()
     await this.redisplaying
+    await this.retiringFit
     await this.retireFirstSurfaces()
     await this.prune()
   }

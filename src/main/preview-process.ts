@@ -106,14 +106,37 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
       }
     })
   }
-  releaseFit(lease: string) {
-    if (this.child?.connected) {
-      try {
-        this.child.send({ type: 'release-fit', lease }, () => {})
-      } catch {
-        // A disconnected worker drops its texture in close().
-      }
+  async releaseFit(lease: string) {
+    const child = this.child
+    if (!child) {
+      await Promise.all(this.retirements)
+      return
     }
+    if (!child.connected) return this.retireChild(child, false)
+    await new Promise<void>((resolve, reject) => {
+      const finish = () => {
+        clearTimeout(timer)
+        child.off('message', receive)
+        child.off('exit', finish)
+        resolve()
+      }
+      const receive = (response: PreviewWorkerResponse) => {
+        if (response.type === 'released-fit' && response.lease === lease) finish()
+      }
+      // A send callback confirms delivery, not disposal. If the owner
+      // stops answering, keep its charge through actual process exit.
+      const retire = () => void this.retireChild(child, true).then(finish, reject)
+      const timer = setTimeout(retire, this.timeoutMs)
+      child.on('message', receive)
+      child.once('exit', finish)
+      try {
+        child.send({ type: 'release-fit', lease }, (error) => {
+          if (error) retire()
+        })
+      } catch {
+        retire()
+      }
+    })
   }
   private captureSession = false
   private idle?: ReturnType<typeof setTimeout>
@@ -717,6 +740,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
             terminal ||
             value?.type === 'mask-scratch' ||
             value?.type === 'retargeted-fit' ||
+            value?.type === 'released-fit' ||
             value?.jobId !== maskJob?.jobId
           )
             return

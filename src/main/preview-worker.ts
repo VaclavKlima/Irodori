@@ -87,7 +87,7 @@ let detailWork:
 async function close() {
   if (closing) return
   closing = true
-  releaseFit()
+  await releaseFit()
   const ownedDetail = detailWork
   if (ownedDetail) {
     ownedDetail.controller.abort()
@@ -106,7 +106,8 @@ process.on('SIGTERM', () => {
 })
 process.on('message', async (data: PreviewWorkerRequest, handle) => {
   if (data.type === 'release-fit') {
-    releaseFit(data.lease)
+    await releaseFit(data.lease)
+    if (!closing) send({ type: 'released-fit', lease: data.lease })
     return
   }
   if (data.type === 'retarget-fit') {
@@ -248,7 +249,7 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
           job,
           controller.signal,
           scratch,
-          async (readParent, admission, session) => {
+          async (readParent, admission, session, retainDisplay) => {
             const result = await renderMaskFit(
               gpu,
               job,
@@ -256,6 +257,7 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
               admission,
               controller.signal,
               session,
+              retainDisplay,
             )
             await offerFit(data.output, result, controller.signal, data.jobId)
           },

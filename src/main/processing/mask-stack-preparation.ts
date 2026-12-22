@@ -20,6 +20,7 @@ import {
   type TexturePointJob,
 } from '../gpu/masked-texture-point.mjs'
 import { validateWorkingAsset } from '../working-assets'
+import { FIT_REDISPLAY_RESERVE, textureFitsWithDisplay } from '../preview-types'
 import {
   PREPARED_MASK_STACK_CONSUMED,
   PREPARED_MASK_STACK_GRID_POLICY,
@@ -139,6 +140,7 @@ export async function prepareMaskStack(
     readParent: () => Promise<Float32Array<ArrayBuffer>>,
     admission: DetailAdmission,
     session?: MaskFitSession,
+    retainDisplay?: boolean,
   ) => Promise<void>,
   borrow?: () => Promise<{ device: GPUDevice; adapter: string }>,
 ): Promise<MaskStackPreparationResult> {
@@ -156,6 +158,23 @@ export async function prepareMaskStack(
     metadataBytes = Buffer.byteLength(JSON.stringify(job.adjustments)) * 4,
     candidatePath = resolve(join(outputDirectory, 'mask-stack.f32')),
     unionPath = resolve(join(outputDirectory, 'mask-union.f32'))
+  // On a warm parent the optional offer and native composition happen
+  // inside this one worker call, with no second main-process admission.
+  const overlap = {
+    policy: job.admission.policy,
+    reservation: {
+      ramBytes: job.admission.reservation.ramBytes + FIT_REDISPLAY_RESERVE.ramBytes,
+      vramBytes: job.admission.reservation.vramBytes + FIT_REDISPLAY_RESERVE.vramBytes,
+    },
+  }
+  const retainDisplay = !!(
+    preview &&
+    job.interactiveFit &&
+    !job.interactiveFit.primeOnly &&
+    job.domain === 'scene-linear' &&
+    textureFitsWithDisplay(asset, overlap)
+  )
+  const nativeAdmission = retainDisplay ? overlap : job.admission
   if ([candidatePath, unionPath].includes(resolve(asset.path)))
     throw new Error('Texture output must not overlap its immutable parent.')
   if (
@@ -200,7 +219,7 @@ export async function prepareMaskStack(
   const prefixBytes = count * 20
   const edgeBytes = 128 * 1024 ** 2
   const nativeBytes = asset.byteLength * 3 + count * 12 + metadataBytes
-  const remaining = job.admission.policy.ram.effectiveBytes - job.admission.reservation.ramBytes
+  const remaining = nativeAdmission.policy.ram.effectiveBytes - nativeAdmission.reservation.ramBytes
   // Edges run before point processing; neither stage may have to compete
   // with a speculative checkpoint. A small crop still owns a full-size
   // coverage decode, packet, upload and encoded coverage on the point path.
@@ -228,7 +247,7 @@ export async function prepareMaskStack(
     ? Math.min(
         remaining -
           nativeBytes -
-          Math.max(pointBytes, edgeWorkingSet(asset, job.adjustments, job.admission)),
+          Math.max(pointBytes, edgeWorkingSet(asset, job.adjustments, nativeAdmission)),
         job.domain === 'raster'
           ? rasterProofSpare(asset, job.adjustments, job.admission)
           : Infinity,
@@ -297,11 +316,11 @@ export async function prepareMaskStack(
     scratch.parent = asset.sha256
   }
   const saved = scratch?.prefix?.pixels
-  const reserve = (ramBytes: number): DetailAdmission => ({
+  const reserve = (ramBytes: number, base = job.admission): DetailAdmission => ({
     policy: job.admission.policy,
     reservation: {
-      ramBytes: job.admission.reservation.ramBytes + ramBytes,
-      vramBytes: job.admission.reservation.vramBytes,
+      ramBytes: base.reservation.ramBytes + ramBytes,
+      vramBytes: base.reservation.vramBytes,
     },
   })
   if (
@@ -320,6 +339,7 @@ export async function prepareMaskStack(
             (scratch?.field?.data.byteLength ?? 0),
         ),
         scratch?.fit,
+        retainDisplay,
       )
     } finally {
       // Level zero, unsupported coverage and tight resource policies all
@@ -331,7 +351,10 @@ export async function prepareMaskStack(
   const data = await readParent()
   if (scratch?.fit && retainedMaskBytes({ fit: scratch.fit }) > spare - nativeScratch)
     scratch.fit = undefined
-  const admission = reserve(nativeBytes + nativeScratch + retainedMaskBytes({ fit: scratch?.fit }))
+  const admission = reserve(
+    nativeBytes + nativeScratch + retainedMaskBytes({ fit: scratch?.fit }),
+    nativeAdmission,
+  )
   const pointJob: TexturePointJob = {
     width: asset.width,
     height: asset.height,

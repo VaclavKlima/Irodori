@@ -129,6 +129,22 @@ export type PreviewStage = 'unpack' | 'gpu' | 'cpu' | 'cache'
 /** Upper bound for an optional live display re-conversion, including
  * the original reduced texture, staging, window and bridge copies. */
 export const FIT_REDISPLAY_RESERVE = { ramBytes: 768 * 1024 ** 2, vramBytes: 512 * 1024 ** 2 }
+
+/** Leave space for the full-size parent, native point pass and coverage
+ * atlas before keeping an optional display lease. This only governs
+ * retention; the worker still checks each allocation against its policy. */
+export function textureFitsWithDisplay(
+  { width, height }: { width: number; height: number },
+  { policy, reservation }: import('../shared/detail-resources').DetailAdmission,
+) {
+  const count = width * height
+  // 3 parent planes + union/readback, then 8 point planes + union/readback.
+  // Allow for the bounded atlas, packet and codec work even on a small crop.
+  return (
+    reservation.ramBytes + count * (11 * 16 + 24) + 768 * 1024 ** 2 <= policy.ram.effectiveBytes &&
+    reservation.vramBytes + count * 128 + 512 * 1024 ** 2 <= policy.vram.effectiveBytes
+  )
+}
 export class DepthParentIntegrityError extends Error {
   constructor(
     readonly parentKey: string,
@@ -201,6 +217,7 @@ export type PreviewWorkerRequest =
 export type PreviewWorkerResponse =
   | NativeRawWorkerRequest
   | { type: 'retargeted-fit'; id: string; progress?: HdrFirstSurfaceProgress }
+  | { type: 'released-fit'; lease: string }
   | { type: 'mask-scratch'; ramBytes: number }
   | { type: 'stage'; stage: PreviewStage }
   | { type: 'first-surface'; jobId?: string; progress: HdrFirstSurfaceProgress }
@@ -368,7 +385,7 @@ export interface FullPreviewProcessor {
     target: DisplayTarget,
     output: string,
   ): Promise<HdrFirstSurfaceProgress | undefined>
-  releaseFit?(lease: string): void
+  releaseFit?(lease: string): Promise<void>
   prepareMaskStack?(
     output: string,
     job: import('./processing/mask-stack-preparation').MaskStackPreparationJob,
