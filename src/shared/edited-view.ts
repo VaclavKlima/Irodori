@@ -66,9 +66,40 @@ export function fitViewportBytes({ viewport, dpr }: Pick<FitViewport, 'viewport'
   return width * height * 8
 }
 
+/** Only display-only Fit may use fewer physical pixels. Keep the logical
+ * viewport and monitor DPR intact for sampling, view identity and handoff. */
+export function fitBacking({ viewport, dpr }: Pick<FitViewport, 'viewport' | 'dpr'>) {
+  const { width, height } = viewport
+  if (
+    ![width, height, dpr].every((v) => Number.isFinite(v) && v > 0) ||
+    dpr > 4 ||
+    Math.max(width, height) * dpr > 16384
+  )
+    return
+  const scaled = !fitViewportBytes({ viewport, dpr })
+  const density = scaled
+    ? Math.min(
+        dpr,
+        Math.sqrt(MAX_EDITED_VIEW_BYTES / (8 * width * height)) - 0.5 / Math.min(width, height),
+      )
+    : dpr
+  if (density <= 0 || !fitViewportBytes({ viewport, dpr: density })) return
+  return {
+    width: Math.round(width * density),
+    height: Math.round(height * density),
+    scaled,
+    density,
+  }
+}
+
+export function fitBackingBytes(fit: Pick<FitViewport, 'viewport' | 'dpr'>) {
+  const backing = fitBacking(fit)
+  return backing ? backing.width * backing.height * 8 : 0
+}
+
 export function validateFitViewport(fit: FitViewport) {
   validateTarget(fit.target)
-  if (!fitViewportBytes(fit)) throw new Error('Invalid interactive Fit extent.')
+  if (!fitBacking(fit)) throw new Error('Invalid interactive Fit extent.')
 }
 
 export function editedViewBytes(ref: EditedViewRef) {

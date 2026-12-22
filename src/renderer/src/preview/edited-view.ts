@@ -1,11 +1,7 @@
 import { ADJUSTMENT_VERSION } from '../../../shared/adjustments'
 import type { Photo } from '../../../shared/contracts'
 import type { EditState } from '../../../shared/edits'
-import {
-  editedHistogramCount,
-  MAX_EDITED_VIEW_BYTES,
-  type EditedViewRef,
-} from '../../../shared/edited-view'
+import { editedHistogramCount, fitBacking, type EditedViewRef } from '../../../shared/edited-view'
 import { contentRgbHistogram } from '../../../shared/rgb-histogram'
 import {
   HDR_ADJUSTMENT_VERSION,
@@ -67,6 +63,8 @@ export function editedRecipe(
 
 export interface EditedView extends EditedRecipe, Size {
   fit: boolean
+  scaled: boolean
+  density: number
   viewport: Size
   dpr: number
   diskKey: string
@@ -81,17 +79,19 @@ export function editedView(
   target: DisplayTarget,
   dpr: number,
 ): EditedView | undefined {
-  const width = Math.round(viewport.width * dpr),
-    height = Math.round(viewport.height * dpr)
+  const backing = fitBacking({ viewport, dpr })
   if (
-    ![width, height].every((n) => Number.isSafeInteger(n) && n > 0) ||
-    width * height * 8 > MAX_EDITED_VIEW_BYTES ||
+    !backing ||
+    (backing.scaled && !view.fit) ||
     ![view.x, view.y, view.scale, dpr, target.peak, target.headroom ?? 0].every(Number.isFinite)
   )
     return
   // Generation is a live publication fence, not a persistent monitor ID. A
   // restart renumbers generations even with identical display characteristics.
   const diskKey = JSON.stringify([
+    'edited-backing-v2',
+    backing.width,
+    backing.height,
     recipe.key,
     viewport.width,
     viewport.height,
@@ -110,8 +110,7 @@ export function editedView(
   ])
   return {
     photoId: recipe.photoId,
-    width,
-    height,
+    ...backing,
     viewport,
     dpr,
     fit: view.fit,
@@ -168,6 +167,7 @@ export function persistEditedView(
   ramLimit: number,
   pixels: () => Uint8Array | undefined,
 ) {
+  if (view.scaled) return () => {}
   let cancelled = false
   const timer = setTimeout(() => {
     if (saving) return

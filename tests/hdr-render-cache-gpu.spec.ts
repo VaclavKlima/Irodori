@@ -7,8 +7,170 @@ import { prepareDisplayRendering } from '../src/shared/display-rendering'
 import { acesRegressionInputs } from './aces-regression-inputs'
 import { renderDisplay } from '../src/shared/display-rendering'
 import { buildAcesReference, referenceAces } from './aces-reference'
+import { generatedMask } from './helpers/generated-mask'
+import { neutralMaskColor, neutralMaskEdge, neutralMaskLight } from '../src/shared/masks'
+import { packLocalMasks } from '../src/shared/masks-gpu'
+import { identityMaskGeometry } from '../src/shared/mask-geometry'
 
 let retainedGpu: GPU | undefined
+
+test('full-coverage exposure follows the pixel at every outer and internal tile halo', async () => {
+  const { create, globals } = await import('webgpu')
+  Object.assign(globalThis, globals)
+  retainedGpu = create([])
+  const adapter = await retainedGpu.requestAdapter()
+  expect(adapter?.info.isFallbackAdapter).toBe(false)
+  const device = await adapter!.requestDevice()
+  try {
+    const width = 67,
+      height = 17,
+      tile = 64,
+      extent = tile + 2
+    const kernel = hdrCacheKernel('reference', false, false, true, true)
+    const buffer = (
+      data: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>,
+      usage: GPUBufferUsageFlags = GPUBufferUsage.STORAGE,
+    ) => {
+      const b = device.createBuffer({
+        size: data.byteLength,
+        usage: usage | GPUBufferUsage.COPY_DST,
+      })
+      device.queue.writeBuffer(b, 0, data)
+      return { buffer: b }
+    }
+    const pixels = new Float32Array(width * height * 4)
+    for (let i = 0; i < width * height; i++)
+      pixels.set([0.125 + (i % 13) / 128, 0.2, 0.3, [0, 0.25, 1][i % 3]], i * 4)
+    const input = device.createTexture({
+      size: [width, height],
+      format: 'rgba32float',
+      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+    })
+    const atlas = device.createTexture({
+      size: [width, height],
+      format: 'r8unorm',
+      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+    })
+    device.queue.writeTexture({ texture: input }, pixels, { bytesPerRow: width * 16 }, [
+      width,
+      height,
+    ])
+    device.queue.writeTexture(
+      { texture: atlas },
+      new Uint8Array(width * height).fill(255),
+      { bytesPerRow: width },
+      [width, height],
+    )
+    const output = device.createTexture({
+      size: [extent, extent, 2],
+      format: 'rgba32float',
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+    })
+    const params = new Float32Array(48)
+    params.set([width, height, width, height])
+    params[14] = 1
+    // Keep scene-linear values observable, without display encoding.
+    params[31] = 1
+    const packet = packLocalMasks(
+      {
+        maskGeometry: identityMaskGeometry(width, height),
+        localMasks: [
+          {
+            id: '00000000-0000-4000-8000-000000000001',
+            name: 'Full',
+            enabled: true,
+            inverted: false,
+            strokes: [],
+            head: null,
+            base: generatedMask(width, height, () => 255),
+            edge: neutralMaskEdge,
+            color: neutralMaskColor,
+            light: { ...neutralMaskLight, exposureEv: 1 },
+          },
+        ],
+      },
+      { width, height },
+    )
+    const resources = new Map<number, GPUBindingResource>([
+      [0, buffer(params, GPUBufferUsage.UNIFORM)],
+      [1, input.createView()],
+      [3, output.createView({ dimension: '2d-array' })],
+      [4, buffer(new Float32Array(ACES_DATA_BYTES / 4))],
+      [5, buffer(new Uint32Array([0, 0, 0, 0, 1, 0, 1, 0]))],
+      [16, buffer(packet)],
+      [17, buffer(new Uint32Array(1))],
+      [18, atlas.createView({ dimension: '2d-array' })],
+    ])
+    const layout = device.createBindGroupLayout({
+      entries: [...resources.keys()].map((binding): GPUBindGroupLayoutEntry => ({
+        binding,
+        visibility: GPUShaderStage.COMPUTE,
+        ...(binding === 1
+          ? { texture: { sampleType: 'unfilterable-float' } }
+          : binding === 18
+            ? { texture: { viewDimension: '2d-array' } }
+            : binding === 3
+              ? { storageTexture: { format: 'rgba32float', viewDimension: '2d-array' } }
+              : {
+                  buffer: {
+                    type:
+                      binding === 0 ? 'uniform' : binding === 17 ? 'storage' : 'read-only-storage',
+                  },
+                }),
+      })),
+    })
+    const pipeline = await device.createComputePipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      compute: {
+        module: device.createShaderModule({ code: kernel.shader }),
+        entryPoint: 'renderTile',
+      },
+    })
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginComputePass()
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(
+      0,
+      device.createBindGroup({
+        layout,
+        entries: [...resources].map(([binding, resource]) => ({ binding, resource })),
+      }),
+    )
+    pass.dispatchWorkgroups(...kernel.dispatch(extent, 2))
+    pass.end()
+    const pitch = Math.ceil((extent * 16) / 256) * 256
+    const read = device.createBuffer({
+      size: 2 * pitch * extent,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    })
+    encoder.copyTextureToBuffer(
+      { texture: output },
+      { buffer: read, bytesPerRow: pitch, rowsPerImage: extent },
+      [extent, extent, 2],
+    )
+    device.queue.submit([encoder.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    const result = new Float32Array(read.getMappedRange())
+    let errors = 0
+    for (let row = 0; row < height + 2; row++)
+      for (let layer = 0; layer < 2; layer++)
+        for (let col = 0; col < extent; col++) {
+          const x = Math.min(width - 1, Math.max(0, layer * tile + col - 1)),
+            y = Math.min(height - 1, Math.max(0, row - 1))
+          const i = 4 * (y * width + x),
+            offset = ((layer * extent + row) * pitch) / 4 + col * 4
+          if (
+            result[offset + 3] !== pixels[i + 3] ||
+            Math.abs(result[offset] - 2 * pixels[i]) > 1e-6
+          )
+            errors++
+        }
+    read.unmap()
+    expect(errors).toBe(0)
+  } finally {
+    device.destroy()
+  }
+})
 const kind = 'linear64' as const
 for (const tile of [64, 128, 256]) {
   // eslint-disable-next-line no-empty-pattern -- Playwright requires a destructured fixture argument.

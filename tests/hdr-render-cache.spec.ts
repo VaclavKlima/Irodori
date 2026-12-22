@@ -6,10 +6,111 @@ import {
 } from '../src/renderer/src/preview/hdr-render-cache'
 import { hdrShader } from '../src/renderer/src/preview/hdr-shader'
 import { HdrGpuTimings, type HdrGpuFrameTimings } from '../src/renderer/src/preview/hdr-gpu-timings'
+import { prepareHdrRenderingTableData } from '../src/shared/hdr-rendering-tables'
 
 const frame = { width: 4096, height: 3072 },
   viewport = { width: 1100, height: 700 }
 const view = { fit: false, scale: 1, x: 0, y: 0 }
+
+test('ACES cusp hints require a bracket check even with identical packed hue columns', () => {
+  const tables = prepareHdrRenderingTableData()
+  let samples = 0,
+    blindErrors = 0,
+    guardedErrors = 0
+  for (const table of [tables.sdr.srgb, tables.sdr['display-p3'], tables.packed]) {
+    const gamma = (i: number) => table[(434 + i) * 4],
+      cusp = (i: number) => table[(796 + i) * 4 + 2]
+    const check = (h: number) => {
+      if (h >= 360 || h < 0) h = 0 // The float32 neighbors of the wrap knots round to zero.
+      const uniform = (n: number) => 1 + Math.trunc(Math.fround(Math.fround(h / 360) * n))
+      const interval = (at: (i: number) => number, mid: number, lo: number, hi: number) => {
+        while (lo + 1 < hi) {
+          if (h > at(mid)) lo = mid
+          else hi = mid
+          mid = (lo + hi) >> 1
+        }
+        return hi
+      }
+      const expected = interval(cusp, uniform(360), 0, 361),
+        i = uniform(362)
+      const hint = interval(gamma, i, Math.max(1, i + table[6080]), Math.min(361, i + table[6081]))
+      if (hint !== expected) blindErrors++
+      let actual = expected
+      for (let j = hint; j >= Math.max(1, hint - 2); j--) {
+        if (j <= 361 && cusp(j - 1) < h && h <= cusp(j)) {
+          actual = j
+          break
+        }
+      }
+      if (actual !== expected) guardedErrors++
+      samples++
+    }
+    for (let i = 0; i < 360000; i++) check(Math.fround(i / 1000))
+    const value = new Float32Array(1),
+      bits = new Uint32Array(value.buffer)
+    for (let i = 1; i <= 361; i++) {
+      value[0] = cusp(i)
+      check(value[0])
+      bits[0]++
+      check(value[0])
+      if (cusp(i) === 0) bits[0] = 0x80000001
+      else bits[0] -= 2
+      check(value[0])
+    }
+  }
+  expect({ samples, blindErrors, guardedErrors }).toEqual({
+    samples: 1083249,
+    blindErrors: 322445,
+    guardedErrors: 0,
+  })
+})
+
+test('superseded masked batches cannot leave unvalidated tiles in either output variant', async () => {
+  const plan = hdrCachePlan(frame, frame, viewport, view, 'after', 0.5)
+  const first = { ...plan, tiles: plan.tiles.slice(0, 1) }
+  const second = { ...plan, tiles: plan.tiles.slice(1, 4) }
+  for (const stop of [
+    'chunk',
+    'render',
+    'range',
+    'invalid RGB',
+    'invalid prepared alpha',
+    'loss',
+  ]) {
+    const cache = new HdrRenderCache(8)
+    const range = { ...second, variant: 'content-hdr' }
+    const paint = (input: typeof plan) =>
+      [...cache.batches(input, false, 1)].reduce((n, b) => n + b.renderedTiles, 0)
+    expect(paint(first)).toBe(1)
+    const work = cache.validateWrites(async () => {
+      const batches = cache.batches(second, false, 1)
+      batches.next() // Submitted; validation has not run.
+      if (stop === 'chunk') return false
+      for (const batch of batches) expect(batch.renderedTiles).toBe(1)
+      if (stop === 'render') return false
+      paint(range)
+      if (stop === 'range') return false
+      throw Error(stop)
+    })
+    if (['chunk', 'render', 'range'].includes(stop)) expect(await work).toBe(false)
+    else await expect(work).rejects.toThrow(stop)
+    expect(cache.has(first, false)).toBe(true)
+    expect(paint(second)).toBe(3)
+    expect(paint(range)).toBe(3)
+    expect(paint(second)).toBe(0)
+  }
+  const cache = new HdrRenderCache(2)
+  await cache.validateWrites(async () => {
+    for (const batch of cache.batches(plan, false, 1)) expect(batch.renderedTiles).toBe(1)
+    return false
+  })
+  expect(cache.size).toBe(0)
+  await cache.validateWrites(async () => {
+    Array.from(cache.batches(first, false))
+    return true
+  })
+  expect(cache.has(first, false)).toBe(true)
+})
 test('interactive arithmetic tiles cannot satisfy the full-quality settled cache identity', () => {
   const source = { width: 64, height: 64 }
   const cache = new HdrRenderCache(8)
@@ -331,7 +432,7 @@ test('GPU timing readback is single-flight, attributes its immutable request, an
       expect(timing.begin(1, 1, 'not-ready')).toBeUndefined()
       expect(await timing.ready).toBe(true)
       const frame = timing.begin(43, 7, 'source-one')!
-      timing.writes(frame, 'tile')
+      timing.writes(frame, 'tile', true)
       timing.writes(frame, 'blit')
       const mappingStarted = probe.nextMapping()
       expect(timing.finish(frame, true)).toBeUndefined()
@@ -346,6 +447,11 @@ test('GPU timing readback is single-flight, attributes its immutable request, an
         epoch: 7,
         sourceIdentity: 'source-one',
         tileGpuMs: 4,
+        finalTileGpuMs: 4,
+        overlayGpuMs: 0,
+        jobs: 0,
+        texels: 0,
+        skippedFrames: 2,
         offscreenGpuMs: 0,
         blitGpuMs: 1,
         measuredPasses: 2,

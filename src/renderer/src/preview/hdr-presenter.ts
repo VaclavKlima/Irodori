@@ -915,18 +915,19 @@ export class HdrPresenter {
     })
     if (!identity || !state.recipe || mode !== 'after' || (rendered?.ranges ?? this.hdrRanges))
       return identity
+    const edited = editedView(
+      state.recipe,
+      snapshot.viewport,
+      snapshot.view,
+      target,
+      window.devicePixelRatio || 1,
+    )
     return {
       ...identity,
       // Speculation and the actual editor can share a parent and revision,
       // but never use a speculative entry for the ordinary native handoff.
       key: this.comparisonReadOnly ? `lookahead:${state.recipe.key}:${identity.key}` : identity.key,
-      editedView: editedView(
-        state.recipe,
-        snapshot.viewport,
-        snapshot.view,
-        target,
-        window.devicePixelRatio || 1,
-      ),
+      editedView: edited?.scaled ? undefined : edited,
     }
   }
   private retainCompleted(completed: NonNullable<HdrPresenter['completedSurface']>) {
@@ -2173,7 +2174,7 @@ export class HdrPresenter {
           usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
         })
         this.preparedStatusReadback = device.createBuffer({
-          size: 4,
+          size: 8,
           usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
         })
         this.canvas.dataset.preparedMaskKey = preparedMasks.key
@@ -2476,6 +2477,7 @@ export class HdrPresenter {
         const present = this.queue.finish(request)
         if (present && rendered && !this.abort.signal.aborted) {
           imagePresented = await this.present(request, rendered, gpuFrame)
+          if (imagePresented && gpuFrame) gpuFrame.publishedAt = performance.now()
         }
       } finally {
         // Discarded frames retain rendering ownership until their deferred work drains.
@@ -2631,7 +2633,7 @@ export class HdrPresenter {
       this.cacheGroups.clear()
       this.localMaskBaseKey = basePlan.key
     }
-    if (creative && !this.creativePipelines) {
+    if (creative && !masks && !this.creativePipelines) {
       if (preparedMasks) this.canvas.dataset.textureDrawStage = 'creative-program-pending'
       const programs = await prepareHdrPipelines(device, {
         interactive: this.interactivePrecision,
@@ -2688,10 +2690,11 @@ export class HdrPresenter {
         size: 4,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
       })
-      this.localMaskStatusReadback ??= device.createBuffer({
-        size: 4,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-      })
+      if (!this.preparedStatusReadback)
+        this.localMaskStatusReadback ??= device.createBuffer({
+          size: 4,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        })
       device.queue.writeBuffer(this.localMaskStatus, 0, new Uint32Array([0]))
     }
     const colourPrograms = masks
@@ -2914,9 +2917,19 @@ export class HdrPresenter {
           const cacheGroup = sourceGroup(beforeSource)
           const submitting = performance.now()
           device.queue.writeBuffer(this.jobs!, 0, jobs)
+          if (gpuFrame) {
+            gpuFrame.sourceMip = selected.level
+            gpuFrame.targetGeneration = target.generation
+            gpuFrame.jobs += jobs.length / 4
+            gpuFrame.texels += ((memory.tileSize + 2) ** 2 * jobs.length) / 4
+          }
           const computation = device.createCommandEncoder()
           const compute = computation.beginComputePass({
-            timestampWrites: this.gpuTimings?.writes(gpuFrame, 'tile'),
+            timestampWrites: this.gpuTimings?.writes(
+              gpuFrame,
+              'tile',
+              start + jobs.length === batch.jobs.length,
+            ),
           })
           compute.setPipeline(
             policy === 'reference'
@@ -2965,7 +2978,9 @@ export class HdrPresenter {
                 { binding: 7, resource: { buffer: this.preparedStatus! } },
               ],
             })
-            const pass = computation.beginComputePass()
+            const pass = computation.beginComputePass({
+              timestampWrites: this.gpuTimings?.writes(gpuFrame, 'overlay'),
+            })
             pass.setPipeline(program)
             pass.setBindGroup(0, overlay)
             pass.dispatchWorkgroups(
@@ -3021,66 +3036,73 @@ export class HdrPresenter {
       }
       return true
     }
-    if (target.mode === 'sdr') p[15] = 0
-    if (preparedMasks) this.canvas.dataset.textureDrawStage = 'tiles-pending'
-    if (
-      !(await drawPlan(
-        plan,
-        p,
-        target.mode === 'hdr' ? this.rendering! : this.sdrRendering.get(target.colorSpace)!,
-        arithmeticPolicy,
-      ))
-    )
-      return undefined
-    if (ranges && target.mode === 'sdr') {
-      const rangeParams = p.slice()
-      rangeParams[14] = 10
-      rangeParams[41] = 1
-      const rangeVariant = interactivePrecision
-        ? `content-hdr:${rangeArithmeticPolicy}`
-        : 'content-hdr'
+    const renderVariants = async () => {
+      if (target.mode === 'sdr') p[15] = 0
+      if (preparedMasks) this.canvas.dataset.textureDrawStage = 'tiles-pending'
       if (
         !(await drawPlan(
-          { ...plan, variant: rangeVariant },
-          rangeParams,
-          this.rendering!,
-          rangeArithmeticPolicy!,
+          plan,
+          p,
+          target.mode === 'hdr' ? this.rendering! : this.sdrRendering.get(target.colorSpace)!,
+          arithmeticPolicy,
         ))
       )
-        return undefined
-    }
-    if (this.abort.signal.aborted) return undefined
-    if (preparedMasks) this.canvas.dataset.textureDrawStage = 'tiles-ready'
-    if (this.preparedStatus && this.preparedStatusReadback) {
-      const status = device.createCommandEncoder()
-      status.copyBufferToBuffer(this.preparedStatus, 0, this.preparedStatusReadback, 0, 4)
-      device.queue.submit([status.finish()])
-      await this.preparedStatusReadback.mapAsync(GPUMapMode.READ)
-      try {
-        if (new Uint32Array(this.preparedStatusReadback.getMappedRange())[0]) {
-          this.cache!.reset()
-          throw new Error('Prepared mask HDR presentation contains invalid pixels or alpha.')
-        }
-      } finally {
-        this.preparedStatusReadback.unmap()
+        return false
+      if (ranges && target.mode === 'sdr') {
+        const rangeParams = p.slice()
+        rangeParams[14] = 10
+        rangeParams[41] = 1
+        const rangeVariant = interactivePrecision
+          ? `content-hdr:${rangeArithmeticPolicy}`
+          : 'content-hdr'
+        if (
+          !(await drawPlan(
+            { ...plan, variant: rangeVariant },
+            rangeParams,
+            this.rendering!,
+            rangeArithmeticPolicy!,
+          ))
+        )
+          return false
       }
-    }
-    if (masks) {
-      const status = device.createCommandEncoder()
-      status.copyBufferToBuffer(this.localMaskStatus!, 0, this.localMaskStatusReadback!, 0, 4)
-      device.queue.submit([status.finish()])
-      await this.localMaskStatusReadback!.mapAsync(GPUMapMode.READ)
-      try {
-        if (new Uint32Array(this.localMaskStatusReadback!.getMappedRange())[0]) {
-          this.cache!.reset()
-          throw new Error(
-            'Local adjustment processing produced non-finite pixels. Reduce the local adjustments.',
+      if (this.abort.signal.aborted || this.requestSuperseded(request)) return false
+      if (preparedMasks) this.canvas.dataset.textureDrawStage = 'tiles-ready'
+      if (this.preparedStatus || masks) {
+        const readback = this.preparedStatusReadback ?? this.localMaskStatusReadback!
+        const status = device.createCommandEncoder()
+        if (this.preparedStatus) status.copyBufferToBuffer(this.preparedStatus, 0, readback, 0, 4)
+        if (masks)
+          status.copyBufferToBuffer(
+            this.localMaskStatus!,
+            0,
+            readback,
+            this.preparedStatus ? 4 : 0,
+            4,
           )
+        const start = gpuFrame && performance.now()
+        device.queue.submit([status.finish()])
+        await readback.mapAsync(GPUMapMode.READ)
+        try {
+          if (gpuFrame) gpuFrame.statusMapMs = performance.now() - start!
+          const flags = new Uint32Array(readback.getMappedRange())
+          if (this.preparedStatus && flags[0])
+            throw new Error('Prepared mask HDR presentation contains invalid pixels or alpha.')
+          if (masks && flags[this.preparedStatus ? 1 : 0]) {
+            throw new Error(
+              'Local adjustment processing produced non-finite pixels. Reduce the local adjustments.',
+            )
+          }
+        } finally {
+          readback.unmap()
         }
-      } finally {
-        this.localMaskStatusReadback!.unmap()
       }
+      return !this.abort.signal.aborted && !this.requestSuperseded(request)
     }
+    const valid =
+      masks || this.preparedStatus
+        ? await this.cache!.validateWrites(renderVariants)
+        : await renderVariants()
+    if (!valid) return undefined
     // Presentation has its own completion boundary; mapping an unrelated analysis
     // buffer must never delay an already sharp completed image.
     const offscreenCompletionDeferred = this.finalInteractiveFence && interactivePrecision
@@ -3634,9 +3656,18 @@ export class HdrPresenter {
       pass.dispatchWorkgroups(Math.ceil(parameters[36] / 64))
       pass.end()
       encoder.copyBufferToBuffer(histogramBuffer, 0, histogramReadback, 0, histogramWords * 4)
+      const submittedAt = this.gpuTimings && performance.now()
       device.queue.submit([encoder.finish()])
       await histogramReadback.mapAsync(GPUMapMode.READ)
       mapped = true
+      if (submittedAt !== undefined)
+        this.canvas.dataset.histogramTiming = JSON.stringify({
+          serial: presentation.inputSerial,
+          epoch: presentation.epoch,
+          target: presentation.target.generation,
+          submittedAt,
+          mappedAt: performance.now(),
+        })
       const data = new Uint32Array(histogramReadback.getMappedRange())
       if (masks && data[HDR_HISTOGRAM_WORDS])
         throw new Error(
