@@ -5,7 +5,7 @@ import { recordBenchmark } from './benchmark.helpers'
 import { benchmarkImport, finishBenchmarkImport } from './import-foreground.helpers'
 import { foregroundTest, requiresForeground } from './foreground'
 import { hdrTestPolicy, expectReferenceHdrPreview } from './hdr-test-policy.helpers'
-import { hdrPaintObserver } from './hdr-paint.helpers'
+import { hdrCadence, hdrPaintObserver } from './hdr-paint.helpers'
 
 const foregroundReason =
   'HDR slider frame and histogram latency requires visible presentation and the existing foreground baseline.'
@@ -49,9 +49,10 @@ test(
     await expectReferenceHdrPreview(page)
     const importTask = await benchmarkImport(app, page, info)
     const observe = await page.evaluateHandle(hdrPaintObserver)
+    const cadence = await page.evaluateHandle(hdrCadence)
     const result = await page
       .evaluate(
-        async ({ interactivePolicy, observe }) => {
+        async ({ interactivePolicy, observe, cadence }) => {
           const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]')!
           const device = canvas.getContext('webgpu')!.getConfiguration()!.device
           const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -241,7 +242,8 @@ test(
               })
               // New input continues every animation frame while the GPU is busy.
               const history = await window.irodori.getEditHistory(id)
-              const times = new Map<number, number>()
+              const times = new Map<number, { id: number; at: number }>()
+              const issued = new Map<number, { id: number; at: number }>()
               const inputs = new Map<number, number>()
               let previousSerial = 0,
                 regressed = false,
@@ -266,8 +268,11 @@ test(
                     : label === 'Tint'
                       ? JSON.parse(canvas.dataset.whiteBalance!).tint
                       : Number(canvas.dataset[label.toLowerCase()])
-                const at = times.get(value)
-                if (at !== undefined) paints.complete(serial, at)
+                const input = times.get(value)
+                if (input) {
+                  issued.set(serial, input)
+                  paints.complete(serial, input.at)
+                }
               })
               observer.observe(canvas, {
                 attributes: true,
@@ -284,7 +289,7 @@ test(
                         ? (i - 22) / 20
                         : (i - 22) * 2
                 inputs.set(i, value)
-                if (i >= 5) times.set(value, performance.now())
+                if (i >= 5) times.set(value, { id: i, at: performance.now() })
                 for (let burst = 0; burst < 4; burst++) {
                   const offset =
                     label === 'Temperature'
@@ -316,8 +321,14 @@ test(
               )
               await paints.finish()
               observer.disconnect()
-              const continuous = [...paints.images.values()]
-              const continuousHistogram = [...paints.curves.values()]
+              // Preserve the original count window (including its pre-release
+              // drain), but never let a redraw credit the same input twice.
+              const continuous = cadence
+                .score(paints.images, issued, Infinity)
+                .live.map((x) => x[1])
+              const continuousHistogram = cadence
+                .score(paints.curves, issued, Infinity)
+                .live.map((x) => x[1])
               const release = performance.now()
               slider.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
               await changed(canvas, canonicalSettled)
@@ -356,12 +367,17 @@ test(
             for (const hz of [60, 120]) {
               const histogram = document.getElementById('histogram')!
               const paints = observe(canvas, histogram, device.queue)
-              const times = new Map<number, number>()
+              const times = new Map<number, { id: number; at: number }>()
+              const issued = new Map<number, { id: number; at: number }>()
               const frames: number[] = []
               const observer = new MutationObserver(() => {
                 const d = canvas.dataset
-                const at = times.get(Number(d.exposure))
-                if (at !== undefined) paints.complete(Number(d.completedEditSerial), at)
+                const input = times.get(Number(d.exposure))
+                if (input) {
+                  const serial = Number(d.completedEditSerial)
+                  issued.set(serial, input)
+                  paints.complete(serial, input.at)
+                }
               })
               observer.observe(canvas, {
                 attributes: true,
@@ -374,8 +390,8 @@ test(
                 const slot = Math.floor(((at - start + 0.25) * hz) / 1000)
                 if (slot <= last || slot >= hz) continue
                 last = slot
-                const ev = (slot - hz / 2) / 20
-                times.set(ev, performance.now())
+                const ev = cadence.exposure(slot, hz)
+                times.set(ev, { id: slot + 1, at: performance.now() })
                 setter.call(slider, String(ev))
                 slider.dispatchEvent(new Event('input', { bubbles: true }))
               }
@@ -384,7 +400,8 @@ test(
               await changed(
                 canvas,
                 () =>
-                  canonicalSettled() && Number(canvas.dataset.exposure) === (last - hz / 2) / 20,
+                  canonicalSettled() &&
+                  Number(canvas.dataset.exposure) === cadence.exposure(last, hz),
               )
               await device.queue.onSubmittedWorkDone()
               await frame()
@@ -398,14 +415,22 @@ test(
               )
               observer.disconnect()
               await paints.finish()
+              const end = Math.min(start + 1000, release)
+              const images = cadence.score(paints.images, issued, end)
+              const curves = cadence.score(paints.curves, issued, end)
               traces.push({
                 zoom,
                 hz,
                 frames,
                 inputs: times.size,
+                firstEv: times.keys().next().value,
+                lastEv: cadence.exposure(last, hz),
+                releaseMs: release - start,
                 drainMs,
-                images: [...paints.images],
-                curves: [...paints.curves],
+                images: images.live,
+                curves: curves.live,
+                drainedImages: images.drain,
+                drainedCurves: curves.drain,
               })
             }
           }
@@ -420,7 +445,7 @@ test(
             viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio },
           }
         },
-        { ...hdrTestPolicy, observe },
+        { ...hdrTestPolicy, observe, cadence },
       )
       .catch(async (error) => {
         await writeFile(
@@ -438,6 +463,7 @@ test(
       })
     await writeFile(info.outputPath('hdr-sliders.json'), JSON.stringify(result, null, 2))
     await observe.dispose()
+    await cadence.dispose()
     await recordBenchmark(info, {
       family: 'hdr',
       measurements: {

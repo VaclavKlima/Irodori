@@ -44,7 +44,9 @@ test(
           canvas.dataset
         const original = JSON.parse(canvas.dataset.whiteBalance ?? '{}')
         const queue = canvas.getContext('webgpu')!.getConfiguration()!.device.queue
-        const samples: { value: number; at: number; seen?: number; serial?: string }[] = []
+        const samples: { id: number; value: number; at: number; seen?: number; serial?: string }[] =
+          []
+        const issued = new Map<string, (typeof samples)[number]>()
         let up = 0
         let visibleAtRelease = false
         let normalAt: number | undefined
@@ -64,7 +66,11 @@ test(
         }
         const input = (e: Event) => {
           if (e.isTrusted)
-            samples.push({ at: performance.now(), value: (el as HTMLInputElement).valueAsNumber })
+            samples.push({
+              id: samples.length + 1,
+              at: performance.now(),
+              value: (el as HTMLInputElement).valueAsNumber,
+            })
         }
         const release = () => {
           up = performance.now()
@@ -81,13 +87,11 @@ test(
         function schedule() {
           const d = canvas.dataset
           const value = JSON.parse(d.whiteBalance ?? '{}').kelvin
-          const sample = samples
-            .slice()
-            .reverse()
-            .find((x) => x.value === value)
           const serial = d.completedEditSerial
           const revision = d.presentedSettingsRevision
-          if (!sample || !serial || normalAt || (sample.seen && !up)) return
+          const sample = serial && issued.get(serial)
+          if (!sample || !serial || sample.value !== value || normalAt || (sample.seen && !up))
+            return
           void queue.onSubmittedWorkDone().then(() =>
             requestAnimationFrame(() => {
               if (!valid(value, serial) || revision !== d.presentedSettingsRevision) return
@@ -113,10 +117,17 @@ test(
             }),
           )
         }
-        const changes = new MutationObserver(schedule)
+        const changes = new MutationObserver((records) => {
+          const serial = canvas.dataset.requestedSerial
+          const current = samples.at(-1)
+          if (current && serial && records.some((r) => r.attributeName === 'data-requested-serial'))
+            issued.set(serial, current)
+          schedule()
+        })
         changes.observe(canvas, {
           attributes: true,
           attributeFilter: [
+            'data-requested-serial',
             'data-completed-edit-serial',
             'data-gesturing',
             'data-presented-settings-revision',

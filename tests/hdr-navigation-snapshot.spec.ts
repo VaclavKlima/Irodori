@@ -14,6 +14,8 @@ import { SDR_TARGET } from '../src/shared/hdr'
 import { identityMaskGeometry } from '../src/shared/mask-geometry'
 import { generatedMask } from './helpers/generated-mask'
 import { feedbackMetrics, feedbackTimeline, matchesPaint } from './photo-feedback.helpers'
+import { hdrCadence } from './hdr-paint.helpers'
+import { fitPaint } from './fit-paint.helpers'
 import { validateRasterPixels } from '../src/shared/preview-frame'
 import {
   mergeMaskColor,
@@ -23,6 +25,77 @@ import {
 } from '../src/shared/masks'
 
 const image = { width: 8, height: 6 }
+
+test('only the unchanged presentation from before selection is held, not either new C', () => {
+  const { classify, same } = fitPaint()
+  const a = {
+    element: {},
+    source: 'A',
+    revision: '2',
+    generation: '7',
+    serial: '1',
+    geometry: '100x75',
+  }
+  const b = { ...a, source: 'B', serial: '4' }
+  const c = { ...a, source: 'C', serial: '2' }
+  const score = (frame: typeof a) => classify([a], frame, 'B', '2', '7')
+  expect([a, c, { ...c, serial: '3' }, b].map(score)).toEqual(['held', 'stale', 'stale', 'correct'])
+  expect([a, b].map(score)).toEqual(['held', 'correct'])
+  for (const change of [
+    { element: {} },
+    { serial: '3' },
+    { generation: '8' },
+    { geometry: '112x75' },
+    { revision: '1' },
+  ]) {
+    expect(score({ ...a, ...change })).toBe('stale')
+    expect(same(b, { ...b, ...change })).toBe(false)
+  }
+  expect(score({ ...b, revision: '1' })).toBe('stale')
+})
+
+test('fixed-duration HDR scores one live change per input, independent of late curves', () => {
+  const { exposure, score } = hdrCadence()
+  for (const hz of [60, 120]) {
+    const values = Array.from({ length: hz }, (_, i) => exposure(i, hz))
+    expect([values[0], values.at(-1), new Set(values).size]).toEqual([-3, 3, hz])
+  }
+  const issued = new Map([
+    [6, { id: 1, at: 900 }],
+    [7, { id: 1, at: 900 }],
+    [8, { id: 2, at: 990 }],
+  ])
+  expect(
+    score(
+      new Map([
+        [6, 20],
+        [7, 42],
+        [8, 15],
+      ]),
+      issued,
+      1000,
+    ),
+  ).toEqual({
+    live: [[1, 20]],
+    drain: [[2, 15]],
+  })
+  expect(
+    score(
+      new Map([
+        [7, 114],
+        [8, 17],
+      ]),
+      issued,
+      1000,
+    ),
+  ).toEqual({
+    live: [],
+    drain: [
+      [1, 114],
+      [2, 17],
+    ],
+  })
+})
 
 test('a fresh Photo request carrying the penultimate local or Depth recipe is not a match', () => {
   for (const control of ['Exposure', 'Saturation', 'Texture', 'focus', 'radius']) {
@@ -80,8 +153,8 @@ test('trusted photo timeline measures silence, new paints and the post-release f
     latencyMs: null,
     longestSilenceMs: 30,
   })
-  t.paint(t.submitted(-1), 2, 50)
-  t.paint(t.submitted(-1), 3, 200, true)
+  t.paint(t.submitted('draft', -1), 2, 50)
+  t.paint(t.submitted('normal', -1), 3, 200, true)
   expect(feedbackMetrics(t.finish())).toMatchObject({
     responses: 0,
     lastInputToPreviewMs: 25,
@@ -90,18 +163,43 @@ test('trusted photo timeline measures silence, new paints and the post-release f
   const live = feedbackTimeline()
   live.press(5)
   live.input(10, 25)
-  live.paint(live.submitted(24), 1, 15)
-  live.paint(live.submitted(25), 2, 20)
-  live.paint(live.submitted(25), 2, 21)
-  live.paint(live.submitted(25), 3, 22)
+  live.paint(live.submitted('wrong', 24), 1, 15)
+  live.paint(live.submitted('first', 25), 2, 20)
+  live.paint(live.submitted('first', 25), 2, 21)
+  live.paint(live.submitted('again', 25), 3, 22)
   live.input(25, 26)
-  live.paint(live.submitted(26), 4, 30)
+  live.paint(live.submitted('last', 26), 4, 30)
   live.release(45)
   expect(feedbackMetrics(live.finish())).toMatchObject({
     responses: 2,
     updatesPerSecond: 50,
     longestSilenceMs: 15,
     lastInputToPreviewMs: 5,
+  })
+})
+
+test('a late 26 cannot acknowledge the returning 26 after a coalesced reversal', () => {
+  const trace = feedbackTimeline()
+  trace.press(1)
+  const first = trace.input(10, 26)
+  trace.submitted('A', 26, first)
+  trace.input(25, 27)
+  const final = trace.input(44, 26)
+  trace.paint(trace.submitted('A', 26), 1, 50)
+  expect(trace.finish().inputs.map((sample) => sample.seen)).toEqual([50, undefined, undefined])
+  trace.release(51)
+  trace.paint(trace.submitted('A-redraw', 26, first), 2, 52)
+  expect(trace.finish().firstFinal).toBe(0)
+  trace.paint(trace.submitted('C', 26, final), 3, 70)
+  trace.paint(trace.submitted('C-final', 26, final), 4, 80, true)
+  expect(feedbackMetrics(trace.finish())).toMatchObject({
+    inputs: 3,
+    unmatched: 2,
+    matchedIds: [1],
+    responses: 1,
+    latencyMs: { p50: 40 },
+    lastInputToPreviewMs: 26,
+    lastInputToNormalMs: 36,
   })
 })
 

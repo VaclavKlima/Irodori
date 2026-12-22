@@ -152,7 +152,10 @@ export async function measureLocalControl(
         )
           return
         const start = partial ? 4 * (Number(args[2]) + Number(args[3]) * stride) : 0
-        if (index >= start && index < start + length) packet = data[offset + index - start]
+        if (index >= start && index < start + length) {
+          packet = data[offset + index - start]
+          packetInput = timeline.finish().inputs.at(-1)?.id
+        }
       }
       proto.texImage2D = function (...args: unknown[]) {
         record(this, args, false)
@@ -162,6 +165,7 @@ export async function measureLocalControl(
         record(this, args, true)
         return Reflect.apply(sub, this, args)
       }
+      let packetInput: number | undefined
       const press = (e: Event) => {
         if (!e.isTrusted) return
         down = performance.now()
@@ -238,7 +242,7 @@ export async function measureLocalControl(
           (!draft && !normalDraw && (stack || c !== initial || src !== d.src))
         )
           return
-        const input = timeline.submitted(value)
+        const input = timeline.submitted(stamp, value, draft ? undefined : packetInput)
         if (!replacing && input < 0) return
         const draw = ++serial
         await control.fence(c)
@@ -475,6 +479,22 @@ export async function measureDepthControl(
       window.addEventListener('pointerup', release, true)
       const { visible } = visibility
       let replacement: PhotoPaint | undefined
+      // The hook publishes this receipt synchronously with queue.submit.
+      // Bind the input before sampling the completed draw on a later RAF.
+      const submissions = new MutationObserver((records) => {
+        for (const { target } of records) {
+          if (!(target instanceof HTMLCanvasElement)) continue
+          const stamp = target.dataset.depthDraft
+          if (!stamp) continue
+          const recipe = JSON.parse(JSON.parse(stamp).recipe)
+          timeline.submitted(stamp, focus ? recipe.far : recipe.background)
+        }
+      })
+      submissions.observe(viewport, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-depth-draft'],
+      })
       const observe = async (c: HTMLCanvasElement) => {
         const d = c.dataset
         const stamp = d.depthDraft
@@ -511,7 +531,7 @@ export async function measureDepthControl(
           }
         }
         const recipe = draft && JSON.parse(draft.recipe)
-        const index = draft ? timeline.submitted(focus ? recipe.far : recipe.background) : -1
+        const index = stamp ? timeline.submitted(stamp, focus ? recipe.far : recipe.background) : -1
         const serial = stamp ?? d.presentationSerial
         if ((draft && index < 0) || !serial || serial === last) return
         last = serial
@@ -559,6 +579,7 @@ export async function measureDepthControl(
         while (!replacement && performance.now() - down < 60000)
           await new Promise(requestAnimationFrame)
         cancelAnimationFrame(frame)
+        submissions.disconnect()
         el.removeEventListener('input', input, true)
         window.removeEventListener('pointerdown', press, true)
         window.removeEventListener('pointermove', move, true)

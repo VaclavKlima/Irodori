@@ -162,6 +162,7 @@ export function photoVisibility() {
 }
 
 export interface PhotoInput {
+  id: number
   at: number
   value: number
   seen?: number
@@ -172,9 +173,9 @@ export interface PhotoInput {
  * not acquire a new timestamp because it completed after a reversal. */
 export function feedbackTimeline() {
   const inputs: PhotoInput[] = []
+  const submissions = new Map<string, number>()
   let latest = -1,
-    serial = 0,
-    lastValue: number | undefined
+    serial = 0
   let up = 0,
     down = 0,
     firstFinal = 0,
@@ -191,30 +192,33 @@ export function feedbackTimeline() {
     },
     input(at: number, value: number) {
       if (down && !up && Number.isFinite(value) && inputs.at(-1)?.value !== value)
-        inputs.push({ at, value })
+        inputs.push({ id: inputs.length + 1, at, value })
+      return inputs.at(-1)?.id
     },
     release(at: number) {
       up = at
     },
-    submitted(value: number) {
-      for (let i = inputs.length - 1; i >= 0; i--) if (inputs[i].value === value) return i
-      return -1
+    // Bind once at submission, not when a fence resolves or the next RAF
+    // samples the canvas. A returning value cannot adopt an older draw.
+    submitted(stamp: string, value: number, origin = inputs.at(-1)?.id) {
+      if (!submissions.has(stamp))
+        submissions.set(stamp, origin && inputs[origin - 1]?.value === value ? origin : -1)
+      return submissions.get(stamp)!
     },
-    paint(index: number, draw: number, at: number, settled = false) {
-      const sample = inputs[index]
+    paint(id: number, draw: number, at: number, settled = false) {
+      const sample = inputs[id - 1]
       if (!sample || draw <= serial || normal) return
       serial = draw
-      if (index < latest) {
+      if (id < latest) {
         stale++
         return
       }
-      if (index === inputs.length - 1 && up) {
+      if (id === inputs.length && up) {
         firstFinal ||= at
         if (settled) normal = at
       }
-      if (index === latest || sample.value === lastValue) return
-      latest = index
-      lastValue = sample.value
+      if (id === latest) return
+      latest = id
       if (!up) sample.seen = at
     },
     reject() {
@@ -252,6 +256,8 @@ export function feedbackMetrics(trace: ReturnType<ReturnType<typeof feedbackTime
     moves,
     inputs: inputs.length,
     responses: replies.length,
+    unmatched: inputs.length - replies.length,
+    matchedIds: replies.map((i) => i.id),
     durationMs: up - down,
     updatesPerSecond: (replies.length * 1000) / (up - down),
     latencyMs: replies.length ? distribution(replies.map((i) => i.seen! - i.at)) : null,
