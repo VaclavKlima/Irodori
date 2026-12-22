@@ -16,12 +16,7 @@ import {
 } from '../../shared/crop'
 import { detailFrameMemoryPlan, type DetailAdmission } from '../../shared/detail-resources'
 import { fitBacking, type FitViewport } from '../../shared/edited-view'
-import {
-  hdrAdjustmentMatrix,
-  hdrWhiteBalance,
-  type DisplayTarget,
-  type HdrWorkingAsset,
-} from '../../shared/hdr'
+import { hdrAdjustmentMatrix, hdrWhiteBalance, type HdrWorkingAsset } from '../../shared/hdr'
 import {
   HDR_FIRST_SURFACE_VERSION,
   hdrFirstSurfaceImage,
@@ -287,6 +282,10 @@ export function interactiveFitLevel(
 ) {
   let level = hdrFirstSurfaceMipLevel(image, viewport)
   if (!level) return
+  // A live lease can outlast the initial viewport. Start at the finest
+  // reduced grid the same plane budget admits, not a thumbnail-sized mip
+  // that cannot cover a later enlarged Fit.
+  if (allowRedisplay) level = 1
   for (; level <= 4; level++) {
     const width = image.width >> level,
       height = image.height >> level
@@ -329,9 +328,10 @@ export function enableFitRedisplay() {
   allowRedisplay = true
 }
 
-export async function redisplayFit(id: string, target: DisplayTarget, output: string) {
+export async function redisplayFit(id: string, fit: FitViewport, output: string) {
   const owner = retained
-  if (!owner || owner.id !== id) return
+  const backing = fitBacking(fit)
+  if (!owner || owner.id !== id || !backing) return
   const {
     job,
     texture,
@@ -384,7 +384,14 @@ export async function redisplayFit(id: string, target: DisplayTarget, output: st
         baseEstimatedRamBytes: size * 2,
         baseEstimatedGpuBytes: size * 3,
       },
-      { ...job, target, policy, rendererReservation: { ramBytes: 0, vramBytes: 0 } },
+      {
+        ...job,
+        target: fit.target,
+        viewport: fit.viewport,
+        dpr: backing.density,
+        policy,
+        rendererReservation: { ramBytes: 0, vramBytes: 0 },
+      },
       signal,
     )
     if (!result || renderer.failure || owner !== retained) return

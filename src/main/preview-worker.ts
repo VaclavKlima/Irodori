@@ -111,7 +111,7 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
     return
   }
   if (data.type === 'retarget-fit') {
-    const progress = await redisplayFit(data.lease, data.target, data.output).catch(() => undefined)
+    const progress = await redisplayFit(data.lease, data.fit, data.output).catch(() => undefined)
     if (!closing) send({ type: 'retargeted-fit', id: data.id, progress })
     return
   }

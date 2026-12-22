@@ -173,7 +173,13 @@ export function isMaskCancellation(signal: AbortSignal, error: unknown): boolean
 
 export type PreviewWorkerRequest =
   | { type: 'close' }
-  | { type: 'retarget-fit'; lease: string; target: DisplayTarget; output: string; id: string }
+  | {
+      type: 'retarget-fit'
+      lease: string
+      fit: import('../shared/edited-view').FitViewport
+      output: string
+      id: string
+    }
   | { type: 'release-fit'; lease: string }
   | { type: 'release' }
   | { type: 'cancel-mask-stack'; jobId: string }
@@ -389,7 +395,7 @@ export interface FullPreviewProcessor {
   readonly retainedMaskBytes?: number
   redisplayFit?(
     lease: string,
-    target: DisplayTarget,
+    fit: import('../shared/edited-view').FitViewport,
     output: string,
   ): Promise<HdrFirstSurfaceProgress | undefined>
   releaseFit?(lease: string): Promise<void>

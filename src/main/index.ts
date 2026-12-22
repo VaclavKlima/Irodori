@@ -1669,6 +1669,10 @@ app
           )
       },
     )
+    handleLibraryRequest('preview:fit-viewport', (event, token, extent) => {
+      trusted(event)
+      library!.fullPreviews.updateFitViewport(token, extent)
+    })
     handleLibraryRequest('preview:first-surface-release', (event, requestId, surfaceId) => {
       trusted(event)
       return library!.fullPreviews.releaseFirstSurface(requestId, surfaceId)

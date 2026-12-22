@@ -68,6 +68,8 @@ export interface EditedView extends EditedRecipe, Size {
   viewport: Size
   dpr: number
   diskKey: string
+  /** Only for an already fenced, visible SDR Fit; never a cache key. */
+  sdrPaintKey?: string
   /** Filled only by a matching, completed native histogram. Not part of pixel identity. */
   histogram?: import('../../../shared/rgb-histogram').RgbHistogram
 }
@@ -88,7 +90,7 @@ export function editedView(
     return
   // Generation is a live publication fence, not a persistent monitor ID. A
   // restart renumbers generations even with identical display characteristics.
-  const diskKey = JSON.stringify([
+  const identity = [
     'edited-backing-v2',
     backing.width,
     backing.height,
@@ -105,9 +107,9 @@ export function editedView(
     target.mode,
     target.colorSpace,
     target.peak,
-    target.headroom,
-    target.sdrCompatibility ?? false,
-  ])
+  ]
+  const compatibility = target.sdrCompatibility ?? false
+  const diskKey = JSON.stringify([...identity, target.headroom, compatibility])
   return {
     photoId: recipe.photoId,
     ...backing,
@@ -116,6 +118,10 @@ export function editedView(
     fit: view.fit,
     key: `${target.generation}:${diskKey}`,
     diskKey,
+    sdrPaintKey:
+      view.fit && target.mode === 'sdr' && target.capabilities?.hardware
+        ? JSON.stringify([...identity, compatibility])
+        : undefined,
   }
 }
 

@@ -100,7 +100,8 @@ function useEditedCanvas(
   const canvas = useRef<HTMLCanvasElement>(null)
   const { view, target, revision, confirmed, requestId, sourceSha256 } = input ?? {}
   const key = view?.key
-  const request = useMemo(() => ({ key, revision }), [key, revision])
+  const sdr = view?.sdrPaintKey
+  const candidate = useMemo(() => ({ key, revision, sdr }), [key, revision, sdr])
   // An anticipated eye change may probe a known cache key, but it may not
   // publish or persist a worker offer until the actual edit is confirmed.
   const activeToken = useRef(confirmed ? requestId : undefined)
@@ -110,11 +111,35 @@ function useEditedCanvas(
     inbox.current?.revalidate()
   }, [confirmed, requestId])
   const [shown, setShown] = useState<{
-    request: typeof request
+    request: typeof candidate
     source: 'gpu' | 'disk' | 'interactive-fit' | 'fit-cache'
     token?: string
     histogram?: InteractiveFit['histogram']
   }>()
+  // macOS may lower EDR headroom well after the app has switched to
+  // SDR. That cannot change the fenced SDR output or Rec.2020 bins.
+  // Renew only this live presentation, never a pending offer or cache key.
+  const request =
+    confirmed &&
+    sdr &&
+    shown?.request.sdr === sdr &&
+    shown.request.revision === revision &&
+    shown.token === requestId &&
+    shown.source === 'interactive-fit' &&
+    shown.histogram
+      ? shown.request
+      : candidate
+  useLayoutEffect(() => {
+    const surface = canvas.current
+    if (
+      surface &&
+      request !== candidate &&
+      target &&
+      surface.dataset.targetGeneration !== String(target.generation)
+    ) {
+      surface.dataset.targetGeneration = String(target.generation)
+    }
+  }, [request, candidate, target])
   useLayoutEffect(() => {
     const surface = canvas.current
     if (!surface || !view || !target || revision === undefined) return

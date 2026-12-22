@@ -1,6 +1,5 @@
 import type { ImageStatistics } from '../shared/statistics'
 import type { HdrStatistics } from '../shared/hdr-statistics'
-import type { DisplayTarget } from '../shared/hdr'
 import { DepthParentIntegrityError, isMaskCancellation } from './preview-types'
 import type {
   HdrStatisticsJob,
@@ -81,7 +80,11 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
 
   /** Side-band display conversion never waits for the full-source queue.
    * Only the worker that owns the reduced texture may answer. */
-  async redisplayFit(lease: string, target: DisplayTarget, output: string) {
+  async redisplayFit(
+    lease: string,
+    fit: import('../shared/edited-view').FitViewport,
+    output: string,
+  ) {
     const child = this.child
     if (!child?.connected) return
     const id = randomBytes(16).toString('hex')
@@ -98,7 +101,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
       child.on('message', receive)
       child.once('exit', exited)
       try {
-        child.send({ type: 'retarget-fit', lease, target, output, id }, (error) => {
+        child.send({ type: 'retarget-fit', lease, fit, output, id }, (error) => {
           if (error) finish()
         })
       } catch {

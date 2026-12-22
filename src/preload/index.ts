@@ -580,6 +580,7 @@ const api: IrodoriApi = {
     return result.preview
   },
   releaseFullPreview: (token) => ipcRenderer.invoke('preview:release', token),
+  updateFitViewport: (token, extent) => ipcRenderer.invoke('preview:fit-viewport', token, extent),
   onInteractiveFit: (listener) => {
     const receive = (
       _event: Electron.IpcRendererEvent,

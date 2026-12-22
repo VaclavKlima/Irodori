@@ -45,6 +45,7 @@ export function useFullPreview(
   depthDraft?: DepthDraft,
   fit?: FitViewport,
   retainRaster?: () => boolean,
+  rawSource = false,
 ) {
   const retainedRasterRevision = useRef<number | undefined>(undefined)
   const depthKey = depthDraft && `${depthDraft.draftId}/${depthDraft.generation}`
@@ -123,9 +124,10 @@ export function useFullPreview(
     startedAt?: number
   }>({ id: '' })
   // Optional display authorization can change without restarting an admitted source job.
+  const rendition = rawSource && !depthKey ? 'raw' : mode
   const sourceCycle = useMemo(
-    () => ({ photoId, enabled, attempt, revision, mode, cropRevision, depthKey }),
-    [photoId, enabled, attempt, revision, mode, cropRevision, depthKey],
+    () => ({ photoId, enabled, attempt, revision, rendition, cropRevision, depthKey }),
+    [photoId, enabled, attempt, revision, rendition, cropRevision, depthKey],
   )
   const [admission, setAdmission] = useState<{
     cycle: typeof sourceCycle
@@ -211,6 +213,10 @@ export function useFullPreview(
         // Freeze once: a later confirmation cannot upgrade or restart this job.
         const snapshot = latestFirstSurface.current,
           fitView = cacheHit && lookup === fitLookup.current ? undefined : latestFit.current,
+          mode =
+            rendition === 'raw'
+              ? (fitView?.target.mode ?? admission.target?.mode ?? 'hdr')
+              : rendition,
           completedSource = hdrHasCompletedPhoto(photoId),
           rendererReservation = hdrFirstSurfaceExistingOwners(
             admission.ordinaryRaster ? undefined : photoId,
@@ -251,7 +257,9 @@ export function useFullPreview(
                 surfaceRequest,
                 rendererReservation,
                 !admission.ordinaryRaster &&
-                  fitView?.target.generation === admission.target?.generation &&
+                  fitView &&
+                  (rendition === 'raw' ||
+                    fitView.target.generation === admission.target?.generation) &&
                   fitView?.target.mode === mode
                   ? fitView
                   : undefined,
@@ -360,13 +368,27 @@ export function useFullPreview(
     revision,
     enabled,
     begin,
-    mode,
+    rendition,
     admission,
     sourceCycle,
     isFirstSurfaceCurrent,
     cropRevision,
     depthKey,
   ])
+  const width = fit?.viewport.width,
+    height = fit?.viewport.height,
+    density = fit?.dpr
+  useEffect(() => {
+    const token = activeRequestIdentity.id
+    if (!token || !width || !height || !density || activeRequest.current?.requestId !== token)
+      return
+    void window.irodori
+      .updateFitViewport(token, {
+        viewport: { width, height },
+        dpr: density,
+      })
+      .catch(() => undefined)
+  }, [activeRequestIdentity.id, width, height, density])
 
   const retry = useCallback(() => {
     regenerateRevision.current = latestRevision.current

@@ -591,6 +591,19 @@ function CurrentPhotoPreview({
         ? displayedDepth
         : undefined
   const dpr = window.devicePixelRatio || 1
+  // A scale-only move need not resize the CSS viewport or change output
+  // primaries. Re-arm the resolution query at the new density.
+  const [, setDensity] = useState(dpr)
+  useLayoutEffect(() => {
+    const density = matchMedia(`(resolution: ${dpr}dppx)`)
+    const changed = () => setDensity(window.devicePixelRatio || 1)
+    window.addEventListener('resize', changed)
+    density.addEventListener('change', changed)
+    return () => {
+      window.removeEventListener('resize', changed)
+      density.removeEventListener('change', changed)
+    }
+  }, [dpr])
   const fitViewport =
     previewPolicy.presentationCache &&
     !suspended &&
@@ -639,6 +652,7 @@ function CurrentPhotoPreview({
     depthPhoto,
     fitViewport,
     retainRaster,
+    !!photo && photo.previewSource !== 'image' && !authoredHdr,
   )
   const onSourceRequested = maskEdgeCoverage?.onSourceRequested
   useEffect(() => {

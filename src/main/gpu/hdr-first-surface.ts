@@ -283,6 +283,7 @@ async function renderViewport(
     0.5,
     tileSize,
     editedLevel,
+    editedLevel,
   )
   if (borrow.flip !== 0 && plan.level === 0)
     return {

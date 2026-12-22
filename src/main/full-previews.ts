@@ -195,6 +195,9 @@ interface Entry extends FullPreviewResult, PreparedPreviewLineage {
   pins: number
   invalid: boolean
 }
+const fitKey = ({ viewport, dpr, target }: FitViewport) =>
+  `${target.generation}:${viewport.width}:${viewport.height}:${dpr}`
+
 interface Request {
   frozenSnapshot?: boolean
   textureDisk?: PreviewDiskReservation
@@ -209,10 +212,11 @@ interface Request {
   work?: Promise<DisplayPreview | null>
   first?: HdrFirstSurfacePreparation
   firstDecline?: string
+  fitExtent?: Pick<FitViewport, 'viewport' | 'dpr'>
   fit?: {
     lease: string
-    generation: number
-    refresh: () => Promise<void>
+    key: string
+    refresh: (fit: FitViewport) => Promise<void>
     expiry: ReturnType<typeof setTimeout>
   }
 }
@@ -353,16 +357,27 @@ export class FullPreviews {
   installFirstSurface(configuration: FirstSurfaceConfiguration) {
     this.firstConfiguration = configuration
   }
+  updateFitViewport(token: string, { viewport, dpr }: Pick<FitViewport, 'viewport' | 'dpr'>) {
+    const request = this.active
+    if (!request?.fitExtent || request.token !== token || this.closed) return
+    const extent = { viewport: { width: viewport.width, height: viewport.height }, dpr }
+    if (!fitBackingBytes(extent)) return
+    request.fitExtent = extent
+    this.displayChanged()
+  }
   /** One conversion in flight and only the newest target pending. In
    * particular, changing monitor primaries doesn't enqueue a second RAW. */
   displayChanged() {
-    const fit = this.active?.fit
+    const fit = this.active?.fit,
+      extent = this.active?.fitExtent
     const target = this.firstConfiguration?.target?.()
-    if (!fit || !target || this.closed || this.redisplaying || fit.generation === target.generation)
-      return
-    fit.generation = target.generation
+    if (!fit || !extent || !target || this.closed || this.redisplaying) return
+    const next = { ...extent, target }
+    const key = fitKey(next)
+    if (fit.key === key) return
+    fit.key = key
     this.redisplaying = fit
-      .refresh()
+      .refresh(next)
       .catch(() => {
         // Optional display-only work never retires the native job.
       })
@@ -1663,6 +1678,7 @@ export class FullPreviews {
       unfiltered,
       geometryRead,
       frozenSnapshot: Boolean(frozen),
+      fitExtent: display?.fit && { viewport: display.fit.viewport, dpr: display.fit.dpr },
     }
     const abortRead = () => request.abort.abort(readSignal?.reason)
     if (readSignal?.aborted) abortRead()
@@ -3754,18 +3770,11 @@ export class FullPreviews {
         request.fit = {
           lease,
           expiry: setTimeout(() => this.releaseDisplayFit(token), 20_000).unref(),
-          generation: fit.target.generation,
-          refresh: async () => {
-            const target = this.firstConfiguration?.target?.()
-            if (
-              !target ||
-              abort.signal.aborted ||
-              this.active !== request ||
-              target.mode !== fit.target.mode
-            )
-              return
+          key: fitKey(fit),
+          refresh: async (current) => {
+            if (abort.signal.aborted || this.active !== request) return
             const release = await this.reservePreviewDiskBytes(
-              fitBackingBytes(fit),
+              fitBackingBytes(current),
               'Fit display',
               request,
             )
@@ -3773,7 +3782,8 @@ export class FullPreviews {
             try {
               temporary = await mkdtemp(join(this.directory, '.fit-'))
               abort.signal.throwIfAborted()
-              const next = await this.processor.redisplayFit!(lease, target, temporary)
+              if (request.fit?.lease !== lease) return
+              const next = await this.processor.redisplayFit!(lease, current, temporary)
               if (
                 next?.status === 'interactive-fit' &&
                 this.active === request &&
@@ -3784,7 +3794,7 @@ export class FullPreviews {
                   request,
                   temporary,
                   { revision, sourceSha256 },
-                  { ...fit, target },
+                  current,
                   next,
                   publish,
                 )
@@ -3801,6 +3811,8 @@ export class FullPreviews {
       }
       const latest = this.firstConfiguration?.target?.()
       if (latest && latest.generation !== fit.target.generation) return
+      if (request.fitExtent && fitKey({ ...request.fitExtent, target: fit.target }) !== fitKey(fit))
+        return
       publish({
         ...fit,
         ...(!lease && request.fit ? { redisplay: true as const } : {}),

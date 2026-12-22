@@ -32,10 +32,12 @@ export function hdrCachePlan(
   split: number,
   tileSize = HDR_CACHE_TILE_SIZE,
   minimumLevel = 0,
+  maximumLevel = Infinity,
 ): HdrCachePlan {
   const level = Math.max(
     0,
     Math.min(
+      maximumLevel,
       Math.floor(Math.log2(Math.max(frame.width, frame.height))),
       Math.max(minimumLevel, Math.floor(Math.log2(1 / view.scale))),
     ),
