@@ -48,6 +48,7 @@ async function observeDrag(
       const hdr = backend === 'webgpu-hdr'
       const inputs: Input[] = []
       const queries: Record<string, unknown>[] = []
+      const pending: { at: number; input: number; requested: number; completed: number }[] = []
       const timings =
         initial.dataset.gpuTimings === 'available'
           ? new MutationObserver(() => {
@@ -249,7 +250,23 @@ async function observeDrag(
       }
       const observer = new MutationObserver((changes) => {
         if (normal) return
-        for (const target of new Set(changes.map((change) => change.target)))
+        if (hdr && down) {
+          const d = initial.dataset
+          const requested = Number(d.requestedSerial)
+          const completed = Number(d.completedEditSerial)
+          if (requested !== pending.at(-1)?.requested || completed !== pending.at(-1)?.completed)
+            pending.push({
+              at: performance.now() - down,
+              input: inputs.length,
+              requested,
+              completed,
+            })
+        }
+        for (const target of new Set(
+          changes
+            .filter((c) => c.attributeName !== 'data-requested-serial')
+            .map((change) => change.target),
+        ))
           if (target instanceof HTMLCanvasElement && (target === initial || target === canvas()))
             void presented(target).catch(fail)
       })
@@ -257,7 +274,11 @@ async function observeDrag(
       observer.observe(viewport, {
         subtree: true,
         attributes: true,
-        attributeFilter: ['data-presentation-serial', 'data-texture-draft'],
+        attributeFilter: [
+          'data-presentation-serial',
+          'data-texture-draft',
+          'data-requested-serial',
+        ],
       })
       return {
         // Wait inside the renderer. Don't poll history, capture pixels or
@@ -272,6 +293,7 @@ async function observeDrag(
           if (error) throw new Error(error)
           return {
             inputs,
+            pending,
             queries,
             down,
             moves,
@@ -570,6 +592,9 @@ export async function measureMaskedExposure(
       longestSilenceMs: ms(Math.max(...gaps([down, ...updates, up]))),
       latencyMs: stats(inputs.flatMap((i) => (i.observed ? [i.observed - i.at] : []))),
       frames: inputs.flatMap((i) => (i.frame ? [i.frame] : [])),
+      pending: result.pending,
+      matchedIds: inputs.flatMap((i, n) => (i.observed ? [n + 1] : [])),
+      unmatched: inputs.length - updates.length,
       queries: result.queries,
       reversalMs: reversed ? ms(reversed - inputs[16].at) : null,
       ev: last.ev,

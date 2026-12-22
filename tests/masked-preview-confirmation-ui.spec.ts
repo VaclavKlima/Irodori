@@ -609,8 +609,12 @@ async function checkNavigation(
     for (const photo of photos) {
       const sample = await select(photo.filename).evaluate(async (button, id) => {
         const early = () => document.querySelector<HTMLElement>('[data-testid="edited-view"]')
-        const visible = (el: Element) => getComputedStyle(el).visibility === 'visible'
-        const prior = early()?.dataset.fencedAt
+        const visible = (el: Element) =>
+          !document.hidden &&
+          el.isConnected &&
+          el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+        const previous = early()
+        const prior = previous && visible(previous) ? { ...previous.dataset } : undefined
         let hiddenFrames = 0,
           priorFrames = 0,
           staleFrames = 0
@@ -626,14 +630,36 @@ async function checkNavigation(
             )
             if (!Array.from(others).some(visible)) hiddenFrames++
           } else if (quick.dataset.photoId !== id || quick.dataset.revision !== '2') {
-            if (prior && quick.dataset.fencedAt === prior) priorFrames++
+            if (
+              prior?.fencedAt &&
+              previous === quick &&
+              quick.dataset.fencedAt === prior.fencedAt &&
+              quick.dataset.photoId === prior.photoId &&
+              quick.dataset.revision === prior.revision &&
+              quick.dataset.targetGeneration === prior.targetGeneration
+            )
+              priorFrames++
             else staleFrames++
           }
-          if (shown && quick.dataset.photoId === id) {
-            const { cache, revision, targetGeneration } = quick.dataset
+          if (shown && quick.dataset.photoId === id && quick.dataset.revision === '2') {
+            const { cache, revision, targetGeneration, fencedAt } = quick.dataset
+            const geometry = [quick.clientWidth, quick.clientHeight, devicePixelRatio].join(':')
             await new Promise(requestAnimationFrame)
             const elapsed = performance.now() - start
             const target = await window.irodori.getDisplayState()
+            if (
+              early() !== quick ||
+              !visible(quick) ||
+              !fencedAt ||
+              quick.dataset.fencedAt !== fencedAt ||
+              quick.dataset.photoId !== id ||
+              quick.dataset.revision !== revision ||
+              quick.dataset.targetGeneration !== targetGeneration ||
+              String(target.generation) !== targetGeneration ||
+              geometry !== [quick.clientWidth, quick.clientHeight, devicePixelRatio].join(':') ||
+              document.querySelectorAll('[data-preview-samples] svg path[d]').length !== 3
+            )
+              continue
             return {
               hiddenFrames,
               priorFrames,
@@ -794,11 +820,13 @@ async function checkNavigation(
       const photo = photos[index]
       const observation = await select(photo.filename).evaluate(
         async (button, { photo, interval }) => {
+          const target = String((await window.irodori.getDisplayState()).generation)
           const start = performance.now()
           ;(button as HTMLButtonElement).click()
           let first: number | undefined,
             blank = 0,
             via: string | undefined
+          let previous: HTMLElement | undefined, stamp: string | undefined
           const visible = (c: HTMLElement) =>
             c.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
           do {
@@ -807,6 +835,7 @@ async function checkNavigation(
             // reports zero extent and cannot witness a newly painted image.
             const main = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')
             if (!main) {
+              previous = undefined
               blank++
               continue
             }
@@ -818,15 +847,26 @@ async function checkNavigation(
             if (!surfaces.length) blank++
             const ready = surfaces.find(
               (c) =>
-                (c.dataset.photoId === photo.id && c.dataset.revision === '2') ||
-                (c.dataset.src?.includes(`/${photo.id}/`) &&
-                  c.dataset.presentedSettingsRevision === '2' &&
-                  c.dataset.quality === 'normal'),
+                c.dataset.targetGeneration === target &&
+                ((c.dataset.photoId === photo.id && c.dataset.revision === '2') ||
+                  (c.dataset.presentedSourceIdentity?.includes(`/${photo.id}/`) &&
+                    c.dataset.presentedSettingsRevision === '2' &&
+                    c.dataset.quality === 'normal')),
             )
-            if (ready && !first) {
+            const next = ready?.dataset.fencedAt ?? ready?.dataset.presentationSerial
+            if (
+              ready &&
+              !first &&
+              previous === ready &&
+              next &&
+              stamp === next &&
+              performance.now() - start <= interval
+            ) {
               first = performance.now() - start
               via = ready.dataset.cache ?? 'native'
             }
+            previous = ready
+            stamp = next
           } while (performance.now() - start < interval)
           const current = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
           return {
