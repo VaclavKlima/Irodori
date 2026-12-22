@@ -149,6 +149,7 @@ export class DepthParentIntegrityError extends Error {
   constructor(
     readonly parentKey: string,
     message: string,
+    readonly missing = false,
   ) {
     super(message)
   }
@@ -244,7 +245,13 @@ export type PreviewWorkerResponse =
         | import('./export/proof-decode').OutputProofDecoded
         | import('../shared/capture-sequence').CaptureMetadata
     }
-  | { type: 'error'; jobId?: string; error: string; damagedDepthParent?: string }
+  | {
+      type: 'error'
+      jobId?: string
+      error: string
+      damagedDepthParent?: string
+      missingDepthParent?: boolean
+    }
 
 export interface PreviewResult {
   needsFallback?: boolean

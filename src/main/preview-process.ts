@@ -733,6 +733,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
           result?: T
           error?: string
           damagedDepthParent?: string
+          missingDepthParent?: boolean
           progress?: HdrFirstSurfaceProgress
           nonce?: unknown
         }) => {
@@ -816,6 +817,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
                     new DepthParentIntegrityError(
                       value.damagedDepthParent,
                       value.error ?? 'Damaged RAW parent.',
+                      value.missingDepthParent === true,
                     ),
                   )
                   return

@@ -1769,7 +1769,7 @@ test('only a typed missing Depth parent retries; a pinned replacement and origin
     const old = entry(),
       replacement = entry()
     entries.set(key, old)
-    const missing = Object.assign(new DepthParentIntegrityError(key, 'removed'), { missing: true })
+    const missing = new DepthParentIntegrityError(key, 'removed', true)
     const originalError = Object.assign(new Error('Missing original'), { code: 'ENOENT' })
     let attempts = 0
     await expect(

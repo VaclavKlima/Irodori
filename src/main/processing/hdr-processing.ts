@@ -330,7 +330,7 @@ async function prepare(
       await validateWorkingAsset(asset, new AbortController().signal, new Uint8Array(pixels.buffer))
     } catch (error) {
       if (error instanceof WorkingAssetIntegrityError)
-        throw new DepthParentIntegrityError(parent.key, error.message)
+        throw new DepthParentIntegrityError(parent.key, error.message, error.missing)
       throw error
     }
     timings.workerDepthParentMs = performance.now() - started

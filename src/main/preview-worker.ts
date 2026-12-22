@@ -396,6 +396,7 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
       type: 'error',
       jobId: data.type === 'mask-stack-working' ? data.jobId : undefined,
       damagedDepthParent: error instanceof DepthParentIntegrityError ? error.parentKey : undefined,
+      missingDepthParent: error instanceof DepthParentIntegrityError && error.missing,
       error: error instanceof Error ? error.message : String(error),
     })
   }

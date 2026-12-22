@@ -24,7 +24,14 @@ import { validateDetailTransform } from './processing/detail-identity'
 
 export type WorkingAsset = NonNullable<ProcessingOptions['workingAsset']>
 /** Positive evidence of damaged cache contents, never an I/O or device failure. */
-export class WorkingAssetIntegrityError extends Error {}
+export class WorkingAssetIntegrityError extends Error {
+  constructor(
+    message: string,
+    readonly missing = false,
+  ) {
+    super(message)
+  }
+}
 export type WorkingAssetRendition = 'working' | 'primary'
 export interface WorkingGridSource {
   width: number
@@ -153,11 +160,19 @@ export async function validateWorkingAsset(
     )
       throw new Error('Invalid HDR working asset.')
   }
-  const info = await lstat(asset.path)
+  // Only disappearance of this indexed file is a cache miss. An ENOENT
+  // from a decoder, GPU helper or the original must remain an I/O failure.
+  const unavailable = (error: unknown): never => {
+    signal.throwIfAborted()
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      throw new WorkingAssetIntegrityError('Missing generated working asset.', true)
+    throw error
+  }
+  const info = await lstat(asset.path).catch(unavailable)
   signal.throwIfAborted()
   if (!info.isFile() || info.isSymbolicLink() || info.size !== asset.byteLength)
     throw new WorkingAssetIntegrityError('Incomplete HDR working asset.')
-  const file = await open(asset.path, 'r')
+  const file = await open(asset.path, 'r').catch(unavailable)
   try {
     const opened = await file.stat()
     if (opened.dev !== info.dev || opened.ino !== info.ino || opened.size !== asset.byteLength)
@@ -184,6 +199,12 @@ export async function validateWorkingAsset(
       }
       if (position !== asset.byteLength || digest.digest('hex') !== asset.sha256)
         throw new WorkingAssetIntegrityError('Damaged HDR working asset.')
+      // POSIX permits reads to finish after unlink. Never leave a vanished
+      // file indexed just because this descriptor could still read it.
+      const current = await lstat(asset.path).catch(unavailable)
+      signal.throwIfAborted()
+      if (current.dev !== opened.dev || current.ino !== opened.ino)
+        throw new WorkingAssetIntegrityError('HDR working asset replaced during validation.')
       return
     }
     let stripDigest = createHash('sha256'),

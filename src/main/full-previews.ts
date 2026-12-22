@@ -2293,14 +2293,17 @@ export class FullPreviews {
       parent.usedAt = Date.now()
       return result
     } catch (error) {
-      // Invalidate only the pinned file, not its valid descendants or
-      // siblings. A subsequent request will take the normal sensor path.
-      if (error instanceof DepthParentIntegrityError && error.parentKey === key)
-        parent.invalid = true
-      throw error
+      if (!(error instanceof DepthParentIntegrityError) || error.parentKey !== key) throw error
+      // Invalidate this pinned generation by reference, not a replacement
+      // under the same key. Corruption remains a visible integrity error.
+      parent.invalid = true
+      if (!error.missing) throw error
     } finally {
       parent.pins--
     }
+    // Nothing was written before parent validation. Reuse the same frozen
+    // request and cancellation signal exactly once, without another lookup.
+    return render(options)
   }
 
   /** Runs inside the existing serialized request, with the same deletion/cancellation owner. */
