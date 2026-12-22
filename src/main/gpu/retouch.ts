@@ -65,7 +65,11 @@ fn sampleCoverage(position:vec2i)->f32 {
 }
 
 fn linear(rgb:vec3f)->vec3f {
-  return select(pow((rgb+0.055)/1.055,vec3f(2.4)),rgb/12.92,rgb<=vec3f(0.04045));
+  let decoded=select(pow((rgb+0.055)/1.055,vec3f(2.4)),rgb/12.92,rgb<=vec3f(0.04045));
+  // Encoded SDR white is exactly one. A reciprocal multiply before pow
+  // can otherwise lift a solid 255 patch two ulps above its endpoint.
+  if(p.hdrPeak==0.){return select(decoded,vec3f(1.),rgb==vec3f(1.));}
+  return decoded;
 }
 fn patchAt(at:vec2u)->vec3f {
   let word=candidatePixels[at.y*p.patchEdge+at.x];

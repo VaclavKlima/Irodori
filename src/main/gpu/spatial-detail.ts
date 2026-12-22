@@ -22,11 +22,7 @@ import {
   type NoiseReductionSettings,
   type DetailSharpeningSettings,
 } from '../../shared/spatial-detail'
-import {
-  packDetailTile,
-  packResidentDetailTile,
-  spatialDetailWgsl,
-} from '../../shared/spatial-detail-wgsl'
+import { packResidentDetailTile, spatialDetailWgsl } from '../../shared/spatial-detail-wgsl'
 import type { ColorPrimaries } from '../../shared/color-model'
 
 export interface DetailGpuJob {
@@ -223,7 +219,16 @@ export function createSpatialDetailGpu(
           sharpInput = input
         if (n) {
           const padded = s ? detailSourceBounds(image, tile, sharp.support) : tile,
-            parameters = packDetailTile(image, padded, source, noise, sharp, primaries, 'noise'),
+            // This detached window was validated before the first await.
+            parameters = packResidentDetailTile(
+              image,
+              padded,
+              source,
+              noise,
+              sharp,
+              primaries,
+              'noise',
+            ),
             destination = s ? intermediate : output
           dev.queue.writeBuffer(uniformN, 0, parameters)
           dispatch(prepare, group(prepare, uniformN, input), source.width, source.height, 'prepare')

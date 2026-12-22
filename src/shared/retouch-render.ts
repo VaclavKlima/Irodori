@@ -290,6 +290,7 @@ export function retouchPixelIdentity(repairs?: readonly RetouchRenderRepair[]) {
   if (!repairs?.length) return []
   return [
     retouchRenderVersion(repairs),
+    ...(!repairs[0].hdr ? ['sdr-white-endpoint-v2'] : []),
     repairs.map(({ bounds, patch, coverage, hdr, providerSide, colorMatch, texture }) => [
       bounds.x,
       bounds.y,
