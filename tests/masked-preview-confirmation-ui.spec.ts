@@ -1546,6 +1546,7 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
   await expect(page.getByTestId('preview-resolution')).toHaveText('Loading full detail…')
   const observeHandoff = await page.evaluateHandle(() => {
     const changes: string[] = []
+    const intervals: { phase: string; at: number; target?: string; profile?: string }[] = []
     let active = true
     const monitor = () => {
       if (!active) return
@@ -1560,13 +1561,24 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
         '[aria-label="Preview display mode"] option:checked',
       )?.textContent
       const phase = `${status}:${visible}:${graph}:${mode}`
-      if (changes.at(-1) !== phase) changes.push(phase)
+      if (changes.at(-1) !== phase) {
+        changes.push(phase)
+        const c = ['edited-view', 'main-preview']
+          .map((id) => document.querySelector<HTMLCanvasElement>(`[data-testid="${id}"]`))
+          .find((el) => el?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))
+        intervals.push({
+          phase,
+          at: performance.now(),
+          target: c?.dataset.targetGeneration,
+          profile: c?.getContext('webgpu')?.getConfiguration()?.colorSpace,
+        })
+      }
       requestAnimationFrame(monitor)
     }
     monitor()
     return () => {
       active = false
-      return changes
+      return { changes, intervals }
     }
   })
   await expect(canvas).not.toHaveAttribute('data-editing', 'ready')
@@ -1618,10 +1630,14 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
   await timeline.dispose()
   await expect(histogram).toHaveCount(0)
   await expect(page.locator('[data-samples="65536"]')).toHaveAttribute('data-pending', 'false')
-  expect(await observeHandoff.evaluate((stop) => stop())).toEqual([
-    'Loading full detail…:true:3:SDR',
-    'Full resolution:true:3:SDR',
-  ])
+  const handoff = await observeHandoff.evaluate((stop) => stop())
+  test.info().annotations.push({
+    type: 'fit-handoff',
+    description: JSON.stringify({ handoff, ready, jobs, firstMs, started }),
+  })
+  expect
+    .soft(handoff.changes)
+    .toEqual(['Loading full detail…:true:3:SDR', 'Full resolution:true:3:SDR'])
   await observeHandoff.dispose()
   expect(native.length).toBeGreaterThan(0)
   expect(sample).toHaveLength(native.length)

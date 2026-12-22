@@ -245,8 +245,10 @@ test('exact Before/Split presentations bind the original source while After iden
 })
 function resources() {
   const destroyed: string[] = []
-  const frame = (name: string): CompletedHdrPresentation<{ destroy: () => void }> => ({
-    surface: { destroy: () => destroyed.push(name) },
+  const frame = (
+    name: string,
+  ): CompletedHdrPresentation<{ width: number; height: number; destroy: () => void }> => ({
+    surface: { width: 64, height: 32, destroy: () => destroyed.push(name) },
     width: 64,
     height: 32,
     completed: true,
@@ -354,7 +356,7 @@ test('early Fit uses exact confirmed recipe and display, but not history sequenc
     editedView(recipe, viewport, view, { ...target, headroom: 2 }, dpr)!,
   ])
     expect((await diskViewRef(other)).key).not.toBe((await diskViewRef(original)).key)
-  const cache = new HdrPresentationCache<{ destroy: () => void }>()
+  const cache = new HdrPresentationCache<{ width: number; height: number; destroy: () => void }>()
   const device = {},
     { frame, destroyed } = resources()
   expect(cache.retain(device, { ...identity(), editedView: original }, frame('a'))).toBe(true)
