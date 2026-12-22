@@ -532,6 +532,17 @@ assert canonical_precision.count('fn acesAtan2Degrees(') == 1
 assert canonical_precision.count('wrap_to_360(acesAtan2Degrees(Aab.z,Aab.y))') == 1
 wg += canonical_precision
 
+# Force a binary32 observation before the next compensated operation.
+# Normal values and signed zero are already representable; retain the
+# reference decomposition for subnormals. Leave interactive policies alone.
+round_body = 'let p=frexp(v);return ldexp(p.fract,p.exp);'
+assert wg.count(round_body) == 1
+wg = wg.replace(round_body, '''
+  let u=bitcast<u32>(v);
+  if((u&0x7fffffffu)>=0x800000u || (u&0x7fffffffu)==0u){return v;}
+  let p=frexp(v);return ldexp(p.fract,p.exp);
+''')
+
 # Matrices are filled by the generated CPU port, not independently tuned.
 wg_header = header + "import { acesPrecisionWgsl } from './aces-precision-wgsl'\nimport { AP0_TO_AP1, AP1_TO_AP0 } from './aces-core'\nconst matrix=(m:number[][])=>'mat3x3f('+m.map(r=>'vec3f('+r.map(v=>String(v).includes('.')?String(v):v+'.0').join(',')+')').join(',')+')'\nconst acesMatrices='const AP0_TO_AP1='+matrix(AP0_TO_AP1)+';\\nconst AP1_TO_AP0='+matrix(AP1_TO_AP0)+';'\n"
 (ROOT / 'src/shared/aces-wgsl.ts').write_text(wg_header + 'export const acesWgsl = `\n' + wg + '`\n')

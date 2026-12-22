@@ -17,7 +17,11 @@ const acesMatrices =
 export const acesWgsl = `
 // Compensated scalar products reduce cancellation near the gamut boundary.
 // frexp/ldexp form a rounding boundary on fast-math Metal backends.
-fn acesRound(v:f32)->f32 {let p=frexp(v);return ldexp(p.fract,p.exp);}
+fn acesRound(v:f32)->f32 {
+  let u=bitcast<u32>(v);
+  if((u&0x7fffffffu)>=0x800000u || (u&0x7fffffffu)==0u){return v;}
+  let p=frexp(v);return ldexp(p.fract,p.exp);
+}
 fn acesSum(a:f32,b:f32)->vec2f {let s=acesRound(a+b);let z=acesRound(s-a);return vec2f(s,acesRound(a-acesRound(s-z))+acesRound(b-z));}
 fn acesDot(a:vec3f,b:vec3f)->f32 {
   let p=a*b; let e=vec3f(acesProductError(a.x,b.x,p.x),acesProductError(a.y,b.y,p.y),acesProductError(a.z,b.z,p.z));
