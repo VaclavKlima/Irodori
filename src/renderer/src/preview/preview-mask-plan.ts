@@ -80,6 +80,8 @@ function patchPlan(
  * must pass the shared PNG and source-grid checks before it can replace it. */
 export class PreviewMaskPlans {
   private current?: {
+    ordered: boolean
+    base: NonNullable<AdjustmentParameters['localMasks']>
     masks: NonNullable<AdjustmentParameters['localMasks']>
     geometry: AdjustmentParameters['maskGeometry']
     width: number
@@ -91,18 +93,40 @@ export class PreviewMaskPlans {
     return this.current?.plan.packed.byteLength ?? 0
   }
 
-  prepare(parameters: AdjustmentParameters, image: Size): PreviewMaskPlan | undefined {
+  prepare(
+    parameters: AdjustmentParameters,
+    image: Size,
+    ordered = false,
+  ): PreviewMaskPlan | undefined {
     if (!parameters.localMasks?.length) return
     const masks = snapshotPreviewMasks(parameters.localMasks)
+    const numeric = previewValues(masks)
+    const base = numeric?.base ?? masks
     const geometry = snapshotPreviewGeometry(parameters.maskGeometry)
     const { width, height } = image
+    // Both paths have identical point packets when a point root is active.
+    // Only the all-neutral compatibility parent may omit the packet.
+    const descriptorsOnly =
+      ordered &&
+      !masks.some(
+        (root) => root.enabled && hasMaskAdjustments({ light: root.light, color: root.color }),
+      )
     const prior = this.current
-    if (prior && prior.geometry === geometry && prior.width === width && prior.height === height) {
+    if (
+      prior &&
+      prior.ordered === descriptorsOnly &&
+      prior.geometry === geometry &&
+      prior.width === width &&
+      prior.height === height
+    ) {
       if (prior.masks === masks) return prior.plan
       if (prior.draft?.masks === masks) return prior.draft.plan
-      const numeric = previewValues(masks)
-      if (numeric?.base === prior.masks) {
-        const index = numeric.index
+      // Repacking a layout transition does not replace the identity that
+      // authorized the gesture. Patch only the same root: a different root
+      // could otherwise inherit numeric values from the previous layout.
+      const previous = previewValues(prior.masks)
+      const index = numeric?.index ?? previous?.index
+      if (base === prior.base && index !== undefined && (!previous || previous.index === index)) {
         const active = (root: (typeof masks)[number]) =>
           hasMaskAdjustments({ light: root.light, color: root.color })
         if (active(masks[index]) === active(prior.masks[index])) {
@@ -116,13 +140,15 @@ export class PreviewMaskPlans {
     }
 
     const point = pointOnlyMaskAdjustments({ localMasks: masks, maskGeometry: geometry })
-    if (!hasLocalMasks(point)) return
+    // A prepared Texture-only stack needs descriptors for the display
+    // draft even when every point control and the live amount are zero.
+    if (!ordered && !hasLocalMasks(point)) return
     const packed = packLocalMasks(point, image)
     const atlas = maskBaseAtlasPlan(point)
     // Both GPU owners check the actual PNG strings before a same-key hit.
     // A changed program or Light draft need not invalidate identical layers.
     const plan = { packed, atlas }
-    this.current = { masks, geometry, width, height, plan }
+    this.current = { ordered: descriptorsOnly, base, masks, geometry, width, height, plan }
     return plan
   }
 

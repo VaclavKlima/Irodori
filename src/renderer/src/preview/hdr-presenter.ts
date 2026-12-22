@@ -2409,10 +2409,12 @@ export class HdrPresenter {
     }
     if (handoff === 'feedback' || handoff === 'refinement') {
       const id = this.gestureHandoff.id!
-      if (!this.handoffSnapshot || this.handoffSnapshot.handoff?.id !== id)
-        this.handoffSnapshot = structuredClone(snapshot)
+      // The request already owns detached view and target values, and
+      // snapshotPresentationParameters owns the deeply frozen mask tree.
+      // Neither queue mutates a request after submission.
+      const prior = this.handoffSnapshot
       snapshot = {
-        ...structuredClone(this.handoffSnapshot),
+        ...(prior?.handoff?.id === id ? prior : snapshot),
         inputSerial: snapshot.inputSerial,
         requestedAt,
         epoch: this.epoch,
@@ -2424,7 +2426,7 @@ export class HdrPresenter {
         interactivePrecision: handoff === 'feedback',
         handoff: { id, stage: handoff },
       }
-      this.handoffSnapshot = structuredClone(snapshot)
+      this.handoffSnapshot = snapshot
       this.gestureHandoff.queued(handoff, snapshot.inputSerial)
     }
     this.queue.request(snapshot, intent)

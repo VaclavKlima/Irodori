@@ -110,8 +110,15 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
         setDraft(null)
         return pending.current
       }
+      // The Texture receipt includes global point controls. Its replacement
+      // changes the source key, but not the pixels entering the raster draft.
+      // A Detail gesture, by contrast, invalidates the upstream image.
+      const rasterPoint =
+        settings.processing === 'display-referred-v1' &&
+        !edit.patch.noiseReduction &&
+        !edit.patch.detailSharpening
       const commit =
-        trackCommit && !sourceChanged
+        trackCommit && (!sourceChanged || rasterPoint)
           ? commits.current.begin(edit.scope, edit.state, edit.fromEpoch, settings)
           : null
       syncGestureCommit()

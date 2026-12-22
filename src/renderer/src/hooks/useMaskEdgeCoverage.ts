@@ -58,8 +58,16 @@ export function useMaskEdgeCoverage({
 }: Options) {
   const { identity, requiredIds } = useMemo(() => {
     const requiredById = new Map<string, ResolvedMask>()
+    const numeric = previewValues(parameters.localMasks)
     for (const root of parameters.localMasks ?? []) {
-      if (root.enabled && hasMaskAdjustments(root))
+      // A zero crossing must not retire the plane the next input needs.
+      if (
+        root.enabled &&
+        (hasMaskAdjustments(root) ||
+          (numeric &&
+            numeric.base[numeric.index].id === root.id &&
+            hasMaskAdjustments(numeric.base[numeric.index])))
+      )
         for (const node of maskCoverageNodes(root))
           if (maskHasEdges(node) || node.range) requiredById.set(node.id, node)
       if (overlayVisible && selectedId) {

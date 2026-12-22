@@ -159,6 +159,7 @@ export function useMasks(
     | 'maskId'
     | 'componentId'
     | 'edge'
+    | 'light'
     | 'color'
     | 'texture'
     | 'gradient'
@@ -395,13 +396,21 @@ export function useMasks(
       if (value?.gradient) publish(null)
       return pendingCommit.current ?? undefined
     }
-    if (value.edge || value.color || value.texture !== undefined || value.gradient || value.range)
+    if (
+      value.edge ||
+      value.light ||
+      value.color ||
+      value.texture !== undefined ||
+      value.gradient ||
+      value.range
+    )
       setCommittingAdjustments({
         photoId: value.photoId,
         revision: value.revision,
         maskId: value.maskId,
         componentId: value.componentId,
         edge: value.edge,
+        light: value.light,
         color: value.color,
         texture: value.texture,
         gradient: value.gradient,
@@ -510,9 +519,24 @@ export function useMasks(
       document.removeEventListener('focusin', focus)
     }
   }, [active, draft, cancel, creatingGradient, activeRangeSession, activeRangePick])
+  // Keep the final numeric snapshot available until the one mask write
+  // settles. A cancelled gesture never creates this handoff.
+  const numericCommit =
+    committingAdjustments &&
+    !committingAdjustments.gradient &&
+    !committingAdjustments.range &&
+    !committingAdjustments.edge &&
+    committingAdjustments.photoId === photoId &&
+    committingAdjustments.revision === state?.revision &&
+    state?.settings.processing === 'display-referred-v1' &&
+    confirmed.some((m) => m.enabled && m.texture)
+      ? committingAdjustments
+      : null
   const resolved = useMemo<readonly ResolvedMask[]>(() => {
-    const currentDraft =
-      draft && draft.photoId === photoId && draft.revision === state?.revision ? draft : null
+    const currentDraft: Draft | null =
+      draft && draft.photoId === photoId && draft.revision === state?.revision
+        ? draft
+        : numericCommit
     if (
       currentDraft &&
       !activeRangeSession &&
@@ -523,8 +547,14 @@ export function useMasks(
       !currentDraft.edge &&
       !currentDraft.newComponent
     ) {
-      // Spatial Texture is still committed once, not a point edit.
-      if (!currentDraft.light && !currentDraft.color) return confirmed
+      // Only a prepared Texture can supply a band. First activation remains
+      // an ordinary spatial commit and cannot enter a point-only preview.
+      if (
+        currentDraft.texture !== undefined &&
+        (state?.settings.processing !== 'display-referred-v1' ||
+          !confirmed.some((m) => m.id === currentDraft.maskId && m.enabled && m.texture))
+      )
+        return confirmed
       return withPreviewValues(confirmed, currentDraft.maskId, currentDraft)
     }
     let result = !currentDraft
@@ -651,7 +681,15 @@ export function useMasks(
       }
     }
     return result
-  }, [confirmed, draft, photoId, state?.revision, activeRangeSession])
+  }, [
+    confirmed,
+    draft,
+    photoId,
+    state?.revision,
+    state?.settings.processing,
+    activeRangeSession,
+    numericCommit,
+  ])
   const rangePreviewOperation = activeRangeSession ? rangeOperation(activeRangeSession) : undefined
   const rangePreviewKey = rangePreviewOperation
     ? JSON.stringify([photoId, state?.revision, rangePreviewOperation])
@@ -1253,6 +1291,7 @@ export function useMasks(
     textureSupported,
     textureAvailable,
     coverageMutation,
+    committingNumeric: !!numericCommit,
     gesturing: !!draft || !!activeRangeSession,
     drawing: !!draft?.stroke,
     strokeDraft:

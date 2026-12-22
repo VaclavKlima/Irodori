@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { WorkingFrame } from '../../../shared/adjustments'
 import type { DisplayPreview, LinearAsset } from '../../../shared/contracts'
-import { frameByteLength } from '../../../shared/preview-frame'
+import { frameByteLength, validateRasterPixels } from '../../../shared/preview-frame'
 import { validateWhiteBalanceProfile } from '../../../shared/white-balance'
 import { validateHdrAsset } from '../preview/hdr-stream'
 import { imageResourceOwners } from '../preview/image-resource-owners'
@@ -186,7 +186,7 @@ export function useWorkingPreview(
             if (asset.transform.whiteBalance)
               validateWhiteBalanceProfile(asset.transform.whiteBalance)
             const data = new Float32Array(bytes)
-            if (!data.every(Number.isFinite)) throw new Error('Invalid working pixels.')
+            validateRasterPixels(data)
             if (!cancelled) {
               preparedIdentity.current = previewWorkingIdentity(asset)
               preparedFormat.current = preview.format
@@ -217,7 +217,9 @@ export function useWorkingPreview(
           }
         })()
       },
-      preview.format === 'hdr-working' ? 0 : 100,
+      // The slow ordered proof has already coalesced the gesture. Don't
+      // debounce its checked editable replacement a second time.
+      preview.format === 'hdr-working' || preview.preparedMaskStack ? 0 : 100,
     )
     return () => {
       cancelled = true

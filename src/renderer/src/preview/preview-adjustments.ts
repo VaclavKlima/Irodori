@@ -86,17 +86,23 @@ const controls = new WeakMap<
 export function withPreviewValues(
   roots: readonly ResolvedMask[],
   id: string,
-  values: Partial<Pick<ResolvedMask, 'light' | 'color'>>,
+  values: Partial<Pick<ResolvedMask, 'light' | 'color' | 'texture'>>,
 ): readonly ResolvedMask[] {
   const base = snapshotPreviewMasks(roots)
   const index = base.findIndex((root) => root.id === id)
   if (index < 0) return base
   const root = base[index]
+  if (
+    values.texture !== undefined &&
+    (!Number.isInteger(values.texture) || Math.abs(values.texture) > 100)
+  )
+    throw new Error('Invalid local Texture amount.')
   const draft = base.slice()
   draft[index] = {
     ...root,
     light: values.light ? detached(values.light) : root.light,
     color: values.color ? detached(values.color) : root.color,
+    ...(values.texture !== undefined && { texture: values.texture }),
   }
   freezeTree(draft)
   controls.set(draft, { base, index })

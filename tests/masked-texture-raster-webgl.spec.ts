@@ -1,9 +1,99 @@
 import { build } from 'esbuild'
 import { test, expect } from './electron.fixture'
 
+// Independent scalar reference, using full image coordinates and separable
+// [1 3 3 1] downsampling. Keep the two contributing anchors unscaled until
+// their own root is evaluated. Readback rows run bottom to top.
+function reference(data: number[], amounts: number[], centers: number[], width = 128, height = 64) {
+  const w = width / 4,
+    h = height / 4
+  const at = (x: number, y: number) =>
+    Math.max(0, Math.min(w - 1, x)) + Math.max(0, Math.min(h - 1, y)) * w
+  const coverage = (x: number, y: number, center: number) => {
+    const r = Math.hypot((x / width - center) / 0.22, (y / height - 0.5) / 0.45)
+    const t = Math.max(0, Math.min(1, (1 - r) / 0.15))
+    return t * t * (3 - 2 * t)
+  }
+  const rgb = (p: number[]) => p.map((v, i) => (i === 3 ? v : v * Math.SQRT2))
+  const grid = Array.from({ length: w * h }, (_, i) => {
+    const pixel = [0, 0, 0, 0]
+    for (let j = 0; j < 16; j++) {
+      const offset =
+        4 * (4 * (i % w) + (j % 4) + (4 * Math.floor(i / w) + Math.floor(j / 4)) * width)
+      for (let k = 0; k < 4; k++) pixel[k] += data[offset + k] / 16
+    }
+    return rgb(pixel)
+  })
+  const luma = (p: number[]) => 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
+  const layers: number[][] = []
+  const apply = (p: number[], x: number, y: number, index: number) => {
+    const m = coverage(x, y, centers[index])
+    if (!m || !p[3]) return p
+    const u = x / 4 - 0.5,
+      v = y / 4 - 0.5
+    let delta = 0
+    for (let a = Math.floor(u); a <= Math.ceil(u); a++)
+      for (let b = Math.floor(v); b <= Math.ceil(v); b++)
+        delta += layers[index][at(a, b)] * (1 - Math.abs(a - u)) * (1 - Math.abs(b - v))
+    const l = luma(p)
+    const difference = 0.18 * Math.sinh(Math.asinh(l / 0.18) + (delta * amounts[index]) / 100) - l
+    return p.map((c, i) => (i === 3 ? c : c + m * difference))
+  }
+  for (let root = amounts.length - 1; root >= 0; root--) {
+    const lum = grid.map((p) => Math.asinh(luma(p) / 0.18))
+    layers[root] = grid.map((pixel, i) => {
+      if (!pixel[3]) return 0
+      const pos = Math.max(0, Math.min(96, (lum[i] + 6) * 8))
+      const x = ((i % w) + 0.5) / 2 - 0.5,
+        y = (Math.floor(i / w) + 0.5) / 2 - 0.5
+      const band = (anchor: number) => {
+        const remap = (v: number) => {
+          const d = v - (anchor / 8 - 6)
+          return d * Math.exp(-0.5 * (d / 0.2) ** 2)
+        }
+        let sum = 0,
+          weight = 0
+        for (let a = Math.floor(x); a <= Math.ceil(x); a++)
+          for (let b = Math.floor(y); b <= Math.ceil(y); b++) {
+            const cx = 2 * Math.min(w / 2 - 1, Math.max(0, a)),
+              cy = 2 * Math.min(h / 2 - 1, Math.max(0, b))
+            for (let j = -1; j <= 2; j++)
+              for (let k = -1; k <= 2; k++) {
+                const n = at(cx + j, cy + k)
+                const f =
+                  grid[n][3] *
+                  (1 - Math.abs(a - x)) *
+                  (1 - Math.abs(b - y)) *
+                  ([1, 3, 3, 1][j + 1] * [1, 3, 3, 1][k + 1])
+                weight += f
+                sum += f * remap(lum[n])
+              }
+          }
+        return remap(lum[i]) - sum / weight
+      }
+      const low = Math.floor(pos),
+        t = pos - low
+      return band(low) * (1 - t) + band(Math.ceil(pos)) * t
+    })
+    for (let i = 0; i < grid.length; i++)
+      grid[i] = apply(grid[i], ((i % w) + 0.5) * 4, (Math.floor(i / w) + 0.5) * 4, root)
+  }
+  return Array.from({ length: width * height }, (_, i) => {
+    const x = (i % width) + 0.5,
+      y = height - 0.5 - Math.floor(i / width)
+    const offset = 4 * (Math.floor(x) + Math.floor(y) * width)
+    let p = rgb(data.slice(offset, offset + 4))
+    for (let j = amounts.length - 1; j >= 0; j--) p = apply(p, x, y, j)
+    return p
+      .slice(0, 3)
+      .map((v) => Math.round(255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055)))
+  })
+}
+
 test('ordered raster draft preserves alpha, hidden RGB and every point-only pixel outside the union', async ({
   irodori: { page },
 }) => {
+  test.setTimeout(120000)
   const bundle = await build({
     stdin: {
       resolveDir: process.cwd(),
@@ -12,7 +102,7 @@ import {PreviewPresenter} from './src/renderer/src/preview/presenter'
 import {neutralAdjustments,srgbTransform,adjustmentPixelKey} from './src/shared/adjustments'
 import {neutralMaskLight,neutralMaskColor,neutralMaskEdge} from './src/shared/masks'
 import {identityMaskGeometry} from './src/shared/mask-geometry'
-import {snapshotPreviewAdjustments} from './src/renderer/src/preview/preview-adjustments'
+import {snapshotPreviewAdjustments,withPreviewValues} from './src/renderer/src/preview/preview-adjustments'
 window.draftPixels=async()=>{
   const size={width:128,height:64},n=size.width*size.height
   const data=new Float32Array(4*n)
@@ -23,13 +113,14 @@ window.draftPixels=async()=>{
   }
   const mask=(center,texture)=>({
     id:crypto.randomUUID(),name:'test',enabled:true,inverted:false,head:null,strokes:[],
-    edge:{...neutralMaskEdge},light:{...neutralMaskLight,contrast:6},color:{...neutralMaskColor},texture,
+    edge:{...neutralMaskEdge},light:{...neutralMaskLight},color:{...neutralMaskColor},texture,
     gradient:{kind:'radial',center:{x:center,y:.5},radiusX:.22,radiusY:.45,rotation:0,feather:15}
   })
   const masks=[mask(.78,-50),mask(.55,70)]
   const base=snapshotPreviewAdjustments({...neutralAdjustments,localMasks:masks,maskGeometry:identityMaskGeometry(size.width,size.height)})
   const bytes=new Uint8Array(data.buffer)
-  const union=new Uint8Array(n*4)
+  const covered=(x,y)=>masks.some(m=>Math.hypot((x/size.width-m.gradient.center.x)/.22,(y/size.height-.5)/.45)<1)
+  const union=new Uint8Array(Float32Array.from({length:n},(_,i)=>Number(covered(i%size.width+.5,Math.floor(i/size.width)+.5))).buffer)
   const files=new Map(),fetch=window.fetch
   const plane=async body=>{
     const sha256=[...new Uint8Array(await crypto.subtle.digest('SHA-256',body))].map(x=>x.toString(16).padStart(2,'0')).join('')
@@ -53,29 +144,79 @@ window.draftPixels=async()=>{
     return out
   }
   try{
-    const run=async(prepared)=>{
+    const samples=[]
+    const run=async(prepared,variant='normal')=>{
       const canvas=document.createElement('canvas')
-      let failure=''
-      const presenter=new PreviewPresenter(canvas,{gpuBytes:512*1024**2,editorAdapter:null},reason=>{failure=reason})
+      let failure='',injected=false
+      const presenter=new PreviewPresenter(canvas,{gpuBytes:512*1024**2,editorAdapter:null,reservedSlot:true},reason=>{failure=reason},undefined,undefined,undefined,reason=>{if(reason)failure=reason})
       owners.push(presenter)
       const gl=canvas.getContext('webgl2')
       gl.disable(gl.DITHER)
-      presenter.setWorking({...size,data,transform:srgbTransform,sourceSha256:candidate.sha256,...(prepared?{preparedMasks:descriptor}:{})})
+      const params=variant==='swap'?snapshotPreviewAdjustments({...base,localMasks:[...masks].reverse()}):base
+      const shader=gl.shaderSource.bind(gl),storage=gl.texStorage3D.bind(gl)
+      gl.shaderSource=(s,source)=>{
+        if(variant==='link'&&source.includes('draftBands')){injected=true;source='invalid shader'}
+        shader(s,source)
+      }
+      gl.texStorage3D=(...args)=>{
+        if(variant==='storage'&&args[2]===gl.R32F){injected=true;throw Error('draft storage')}
+        storage(...args)
+      }
+      presenter.setWorking({...size,data,transform:srgbTransform,sourceSha256:candidate.sha256,...(prepared?{preparedMasks:{...descriptor,pointKey:adjustmentPixelKey(params)}}:{})})
       const scale=1/devicePixelRatio
-      presenter.draw(size,{width:size.width*scale,height:size.height*scale},{scale,fit:true,x:0,y:0},
-        prepared?base:{...base,exposureEv:.5,localMasks:masks.map(m=>({...m,texture:0}))})
+      const draw=()=>presenter.draw(size,{width:size.width*scale,height:size.height*scale},{scale,fit:true,x:0,y:0},
+        prepared?params:{...base,exposureEv:.5,localMasks:masks.map(m=>({...m,texture:0}))})
+      draw()
       const until=performance.now()+15000
-      while(!failure&&!canvas.dataset.presentationSerial&&performance.now()<until)await new Promise(r=>setTimeout(r,5))
+      while(!failure&&(!canvas.dataset.presentationSerial||(prepared&&!canvas.dataset.histogramSamples))&&performance.now()<until)await new Promise(r=>setTimeout(r,5))
       if(failure||!canvas.dataset.presentationSerial)throw new Error(failure||'No raster draw')
       if(prepared){
+        if(!canvas.dataset.histogramSamples)throw Error('missing canonical histogram')
+        if(variant==='budget'){
+          presenter.budget.gpuBytes=presenter.imageBytes().vramBytes-presenter.draftBytes+16*1024**2-n*32+4096
+          presenter.checkSize(size.width,size.height,64/3)
+          draw()
+        }
+        if(['link','storage','budget'].includes(variant)){
+          if((variant!=='budget'&&!injected)||presenter.draftBytes||presenter.draft||failure)throw Error('optional '+variant+' not reclaimed')
+          return read(gl)
+        }
         const serial=canvas.dataset.presentationSerial
-        presenter.drawTextureDraft({...base,exposureEv:.5},{epoch:1,target:1,photoId:'draft',revision:1})
+        const owner={epoch:1,target:1,photoId:'draft',revision:1}
+        const local=(texture)=>({...params,exposureEv:.5,localMasks:withPreviewValues(params.localMasks,params.localMasks[1].id,{texture})})
+        const wait=gl.clientWaitSync.bind(gl)
+        try {
+          gl.clientWaitSync=()=>gl.TIMEOUT_EXPIRED
+          presenter.drawTextureDraft({...params,exposureEv:1},owner)
+          presenter.drawTextureDraft({...params,exposureEv:-1},owner)
+          presenter.commitTextureDraft()
+        } finally {gl.clientWaitSync=wait}
+        if(!canvas.dataset.textureDraft)throw Error(canvas.dataset.textureDraftError||'Draft missing')
+        if(JSON.parse(canvas.dataset.textureDraft).exposure!==-1)throw Error('release lost reversal')
+        const reversed=read(gl)
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+        if(!read(gl).every((v,i)=>v===reversed[i]))throw Error('late frame replaced release')
+        presenter.endTextureDraft()
+        for(const amount of [-100,0,100,-50]){
+          presenter.drawTextureDraft(local(amount),owner)
+          presenter.commitTextureDraft()
+          samples.push({centers:params.localMasks.map(m=>m.gradient.center.x),amounts:[params.localMasks[0].texture,amount],pixels:[...read(gl)]})
+          presenter.endTextureDraft()
+        }
+        presenter.drawTextureDraft({...params,exposureEv:.5},owner)
+        presenter.commitTextureDraft()
         if(failure||!canvas.dataset.textureDraft||canvas.dataset.presentationSerial!==serial)
           throw new Error(failure||'Missing draft or changed confirmed receipt')
       }
       return read(gl)
     }
     const control=await run(false),draft=await run(true)
+    await run(true,'swap')
+    const canonical=await run(true,'link')
+    for(const variant of ['storage','budget']){
+      const result=await run(true,variant)
+      if(!result.every((v,i)=>v===canonical[i]))throw Error('changed canonical pixels')
+    }
     let alpha=0,hidden=0,outside=0,changed=0
     for(let i=0;i<n;i++){
       const x=i%size.width
@@ -83,10 +224,10 @@ window.draftPixels=async()=>{
       const different=[0,1,2].some(c=>control[i*4+c]!==draft[i*4+c])
       if(!different)continue
       if(!control[i*4+3])hidden++
-      if(x<40)outside++
+      if(!covered(x+.5,size.height-Math.floor(i/size.width)-.5))outside++
       changed++
     }
-    return {alpha,hidden,outside,changed}
+    return {alpha,hidden,outside,changed,samples,data:[...data]}
   }finally{
     window.fetch=fetch
     for(const owner of owners){owner.dispose();await owner.whenDisposed}
@@ -99,10 +240,29 @@ window.draftPixels=async()=>{
   })
   await page.evaluate(bundle.outputFiles[0].text)
   const result = await page.evaluate(() =>
-    (window as unknown as { draftPixels: () => Promise<{ changed: number }> }).draftPixels(),
+    (
+      window as unknown as {
+        draftPixels: () => Promise<{
+          changed: number
+          data: number[]
+          samples: { amounts: number[]; centers: number[]; pixels: number[] }[]
+        }>
+      }
+    ).draftPixels(),
   )
   expect(result).toMatchObject({ alpha: 0, hidden: 0, outside: 0 })
   expect(result.changed).toBeGreaterThan(0)
+  expect(result.samples).toHaveLength(8)
+  for (const sample of result.samples) {
+    const expected = reference(result.data, sample.amounts, sample.centers)
+    let max = 0
+    expected.forEach((p, i) =>
+      p.forEach((v, c) => {
+        max = Math.max(max, Math.abs(sample.pixels[4 * i + c] - v))
+      }),
+    )
+    expect(max, JSON.stringify(sample.amounts)).toBeLessThanOrEqual(2)
+  }
 })
 
 const moduleCode = `

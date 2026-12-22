@@ -1,8 +1,10 @@
 import { maskCapabilities, type ResolvedMask } from '../../../shared/masks'
+import { adjustmentPixelKey, type AdjustmentParameters } from '../../../shared/adjustments'
 import { localMasksGlslFor } from '../../../shared/masks-gpu'
 import { detailLuminance } from '../../../shared/spatial-detail'
 import type { Size } from './geometry'
 import { rasterProgram } from './prepared-raster-overlay'
+import { previewValues } from './preview-adjustments'
 
 // Fit-only counterpart of the isolated worker's projected local-Laplacian
 // band. The input is the filtered *raster* prefix, not Rec.2020 or the old
@@ -12,7 +14,6 @@ const residual = `#version 300 es
 precision highp float;
 precision highp int;
 uniform highp sampler2D prefix;
-uniform float amount;
 out float change;
 vec2 remap(float value, vec2 anchors){
   vec2 d=value-anchors,z=d/.2;
@@ -41,7 +42,7 @@ void main(){
   vec3 bottom=mix(down(ivec2(hi.x,lo.y),size,anchors),down(lo,size,anchors),t.x);
   vec3 up=mix(top,bottom,t.y);
   vec2 delta=remap(l,anchors)-up.xy/max(up.z,1e-20);
-  change=amount*mix(delta.x,delta.y,fract(pos));
+  change=mix(delta.x,delta.y,fract(pos));
 }`
 
 // A layer is read only *inside* its root, after testing actual coverage.
@@ -50,20 +51,21 @@ void main(){
 const draftMasks = `
 uniform highp sampler2DArray draftBands;
 uniform int draftLayers[${maskCapabilities.maxMasks}],draftStop;
+uniform float draftAmount[${maskCapabilities.maxMasks}];
+uniform int draftLevel;
 uniform vec2 draftImage;
 float draftAlpha;
 vec3 draftCandidate(vec3 rgb,vec2 pixel,int index){
   int layer=draftLayers[index];
   if(layer==0||draftAlpha==0.)return rgb;
-  float d=textureLod(draftBands,vec3(pixel/draftImage,float(layer-1)),0.).r;
+  float d=draftAmount[index]*textureLod(draftBands,vec3(pixel/draftImage,float(layer-1)),0.).r;
   float y=dot(rgb,${luminance}),h=sinh(d*.5);
   return rgb+vec3(2.*y*h*h+sqrt(y*y+.0324)*sinh(d));
 }
 ${localMasksGlslFor(true, true)}`
 
 export function rasterDraftPlan(image: Size, masks: readonly ResolvedMask[]) {
-  const width = image.width >> 2,
-    height = image.height >> 2
+  if (image.width * image.height > 24_000_000) return
   const roots = masks.filter((m) => m.enabled)
   const layers = new Int32Array(maskCapabilities.maxMasks)
   const steps: { index: number; amount: number }[] = []
@@ -71,16 +73,14 @@ export function rasterDraftPlan(image: Size, masks: readonly ResolvedMask[]) {
     const amount = roots[i].texture
     if (amount) layers[i] = steps.push({ index: i, amount })
   }
-  const bytes = width * height * (16 + 4 * steps.length)
-  if (
-    !steps.length ||
-    roots.length > layers.length ||
-    width < 16 ||
-    height < 16 ||
-    bytes > 32 * 1024 ** 2
-  )
-    return
-  return { width, height, layers, steps, bytes }
+  if (!steps.length || roots.length > layers.length) return
+  for (const level of [2, 3, 4]) {
+    const width = image.width >> level,
+      height = image.height >> level
+    if (width < 16 || height < 16) return
+    const bytes = width * height * (16 + 4 * steps.length)
+    if (bytes <= 32 * 1024 ** 2) return { width, height, level, layers, steps, bytes }
+  }
 }
 
 /** One prefix and one scalar plane per active Texture, bounded together.
@@ -105,12 +105,12 @@ export class RasterTextureDraft {
         .replace(localMasksGlslFor(true), draftMasks)
         .replace(
           '  sampleDx=dFdx(source/imageSize);',
-          `  if(draftStop>0)source=gl_FragCoord.xy*imageSize/vec2(textureSize(pixels,2));
+          `  if(draftStop>0)source=gl_FragCoord.xy*imageSize/vec2(textureSize(pixels,draftLevel));
   sampleDx=dFdx(source/imageSize);`,
         )
         .replace(
           '    vec3 inputRgb =',
-          `    if(draftStop>0)color=texelFetch(pixels,ivec2(gl_FragCoord.xy),2);
+          `    if(draftStop>0)color=texelFetch(pixels,ivec2(gl_FragCoord.xy),draftLevel);
     draftAlpha=color.a;
     vec3 inputRgb =`,
         )
@@ -149,18 +149,39 @@ export class RasterTextureDraft {
       gl.activeTexture(gl.TEXTURE0)
     }
   }
-  prepare(image: Size) {
+  private last?: { globals: string; changed: number }
+  prepare(image: Size, parameters: AdjustmentParameters) {
     const { gl, program, band, plan } = this
-    const { width, height, steps } = plan
+    const { width, height, steps, level } = plan
+    const masks = parameters.localMasks!
+    const numeric = previewValues(masks)
+    const roots = masks.filter((root) => root.enabled)
+    const changed = numeric ? roots.indexOf(masks[numeric.index]) : -1
+    const globals = adjustmentPixelKey({
+      ...parameters,
+      localMasks: undefined,
+      maskGeometry: undefined,
+    })
+    // The presenter verifies the detached base and geometry. A numeric
+    // change at j leaves the field entering j and all lower roots intact.
+    // Moving to a different root must also undo the previous override.
+    const dirty = this.last?.globals === globals ? Math.max(this.last.changed, changed) : Infinity
+    this.last = undefined
     const stop = gl.getUniformLocation(program, 'draftStop')
     gl.uniform1iv(gl.getUniformLocation(program, 'draftLayers[0]'), plan.layers)
+    gl.uniform1i(gl.getUniformLocation(program, 'draftLevel'), level)
+    const amounts = new Float32Array(plan.layers.length)
+    for (const { index } of steps)
+      amounts[index] = ((roots[index].texture ?? 0) / 100) * (4 / 2 ** level)
+    gl.uniform1fv(gl.getUniformLocation(program, 'draftAmount[0]'), amounts)
     gl.uniform2f(gl.getUniformLocation(program, 'draftImage'), image.width, image.height)
     gl.uniform1i(gl.getUniformLocation(program, 'draftBands'), 6)
     gl.activeTexture(gl.TEXTURE6)
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.fields)
     gl.bindTexture(gl.TEXTURE_2D, this.prefix)
     gl.viewport(0, 0, width, height)
-    for (const [layer, { index, amount }] of steps.entries()) {
+    for (const [layer, { index }] of steps.entries()) {
+      if (index >= dirty) continue
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer)
       gl.uniform1i(stop, index + 1)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
@@ -168,7 +189,6 @@ export class RasterTextureDraft {
       gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.fields, 0, layer)
       gl.useProgram(band)
       gl.uniform1i(gl.getUniformLocation(band, 'prefix'), 6)
-      gl.uniform1f(gl.getUniformLocation(band, 'amount'), amount / 100)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.useProgram(program)
     }
@@ -177,6 +197,7 @@ export class RasterTextureDraft {
     gl.activeTexture(gl.TEXTURE0)
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
     if (gl.getError() !== gl.NO_ERROR) throw new Error('Texture draft composition failed.')
+    this.last = { globals, changed }
   }
   dispose() {
     const gl = this.gl

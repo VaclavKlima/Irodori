@@ -14,9 +14,29 @@ import { SDR_TARGET } from '../src/shared/hdr'
 import { identityMaskGeometry } from '../src/shared/mask-geometry'
 import { generatedMask } from './helpers/generated-mask'
 import { feedbackMetrics, feedbackTimeline } from './photo-feedback.helpers'
-import { neutralMaskLight, neutralMaskColor, type ResolvedMask } from '../src/shared/masks'
+import { validateRasterPixels } from '../src/shared/preview-frame'
+import {
+  mergeMaskColor,
+  neutralMaskLight,
+  neutralMaskColor,
+  type ResolvedMask,
+} from '../src/shared/masks'
 
 const image = { width: 8, height: 6 }
+
+test('replacement uploads reject any nonfinite sample, including the end of a subview', () => {
+  const backing = new Float32Array([NaN, -0, 1e-32, -3, 1, 1e22, 0, -0, 0, Infinity])
+  const view = backing.subarray(1, 9)
+  expect(() => validateRasterPixels(view)).not.toThrow()
+  for (const sample of [NaN, Infinity, -Infinity]) {
+    for (let i = 0; i < view.length; i++) {
+      const prior = view[i]
+      view[i] = sample
+      expect(() => validateRasterPixels(view)).toThrow('Invalid working pixels')
+      view[i] = prior
+    }
+  }
+})
 
 test('trusted photo timeline measures silence, new paints and the post-release final value separately', () => {
   const t = feedbackTimeline()
@@ -138,8 +158,70 @@ test('raster draft prefixes follow bottom-to-top enabled indices and reject over
   ])
   expect([...plan.layers.slice(0, 3)]).toEqual([2, 0, 1])
   expect(plan.bytes).toBe(586 * 677 * 24)
+  for (const count of [1, 2, 3, 16]) {
+    const stack = Array.from({ length: count }, () => ({
+      ...mask,
+      light: neutralMaskLight,
+      texture: 40,
+    }))
+    const layout = rasterDraftPlan({ width: 6000, height: 4000 }, stack)!
+    expect(layout.steps).toHaveLength(count)
+    expect(layout.bytes).toBeLessThanOrEqual(32 * 1024 ** 2)
+    expect(layout.width).toBe(6000 >> layout.level)
+    expect(layout.height).toBe(4000 >> layout.level)
+    expect(layout.level).toBe(count === 1 ? 2 : 3)
+  }
   expect(rasterDraftPlan({ width: 8192, height: 8192 }, roots)).toBeUndefined()
   expect(rasterDraftPlan({ width: 2344, height: 2708 }, [mask])).toBeUndefined()
+})
+
+test('neutral activation, sign crossings and creative transitions repack only at layout boundaries', () => {
+  for (const kind of ['neutral', 'crossing', 'creative', 'active']) {
+    const root = preparedMask().localMasks[0]
+    const base = snapshotPreviewAdjustments({
+      ...neutralAdjustments,
+      maskGeometry: identityMaskGeometry(8, 6),
+      localMasks: Array.from({ length: 4 }, (_, i) => ({
+        ...root,
+        id: crypto.randomUUID(),
+        light: i === 1 && kind === 'neutral' ? neutralMaskLight : root.light,
+      })),
+    })
+    const roots = base.localMasks!
+    const plans = new PreviewMaskPlans()
+    const initial = plans.prepare(base, image)!
+    const queues = [initial, initial]
+    const buffers = queues.map((plan) => plan.packed.slice())
+    let packs = 0,
+      previous = initial
+    for (let i = 1; i <= 96; i++) {
+      const ev = kind === 'crossing' ? (48 - i) / 100 : i / 100
+      const color =
+        kind === 'creative' && i < 72
+          ? mergeMaskColor(neutralMaskColor, { colorMixer: { ranges: { red: { saturation: i } } } })
+          : neutralMaskColor
+      const localMasks = withPreviewValues(roots, roots[1].id, {
+        light: { ...neutralMaskLight, exposureEv: ev },
+        color,
+      })
+      const input = { ...base, localMasks }
+      const plan = plans.prepare(input, image)!
+      if (previous.atlas !== plan.atlas) packs++
+      previous = plan
+      const fresh = packLocalMasks(input, image)
+      expect(Buffer.from(plan.packed.buffer).equals(Buffer.from(fresh.buffer))).toBe(true)
+      queues.forEach((last, q) => {
+        if ((i + q) % (q + 2) === 0) return
+        const writes = maskValueWrites(last, plan)
+        if (!writes) buffers[q] = plan.packed.slice()
+        else for (const { data, offset } of writes) buffers[q].set(data, offset)
+        expect(Buffer.from(buffers[q].buffer).equals(Buffer.from(fresh.buffer))).toBe(true)
+        queues[q] = plan
+      })
+    }
+    expect(packs, kind).toBe(kind === 'active' ? 0 : kind === 'neutral' ? 1 : 2)
+    expect(plans.prepare(base, image)!.packed).toEqual(initial.packed)
+  }
 })
 
 test('warmed global drafts and navigation reuse detached coverage, packing and atlas validation', () => {

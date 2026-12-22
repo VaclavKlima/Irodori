@@ -20,3 +20,10 @@ export function frameByteLength(width: number, height: number): number {
     throw new Error('The preview dimensions exceed the supported display size.')
   return bytes
 }
+
+/** Validate every channel, including hidden RGB, without one callback per
+ * float (96 million callbacks for a 24 MP handoff). */
+export function validateRasterPixels(data: Float32Array) {
+  for (let i = 0; i < data.length; i++)
+    if (!Number.isFinite(data[i])) throw new Error('Invalid working pixels.')
+}
