@@ -7,6 +7,9 @@ import { expect, test } from './electron.fixture'
 import { foregroundTest } from './foreground'
 import { requireEditorPreviewFeature } from './hdr-test-policy.helpers'
 import { importPhotos } from './import.helpers'
+import { activateButton } from './button.helpers'
+import { navigateInspector } from './inspector.helpers'
+import { setEditorContentSize } from './editor-window-size.helpers'
 import { assertHdrMemory, readHdrMemory } from './hdr-memory-policy.helpers'
 import {
   NAVIGATION_MEASUREMENT_VERSION,
@@ -15,6 +18,95 @@ import {
 import { HDR_PRESENTATION_CACHE_BUDGET } from '../src/renderer/src/preview/hdr-presentation-cache'
 
 test.use({ hdrDisplay: true })
+
+test(
+  'a provisional opposite eye avoids coverage and idle RAW preparation on the foreground GPU',
+  foregroundTest('Speculative display work only runs with a visible foreground canvas.'),
+  async ({ irodori: { app, page } }) => {
+    test.setTimeout(90000)
+    await setEditorContentSize(app, page, 1440, 900)
+    await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
+    await importPhotos(app, page, ['tests/fixtures/sony-zv1.ARW'], false)
+    const main = page.getByTestId('main-preview')
+    await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
+    const layer = await page.evaluate(async () => {
+      const api = window.irodori
+      const photo = (await api.listPhotos()).photos[0]
+      const id = crypto.randomUUID()
+      await api.mutateMasks(photo.id, 0, {
+        operations: [
+          {
+            kind: 'create',
+            id,
+            name: 'Prediction',
+            gradient: { kind: 'linear', start: { x: 0.2, y: 0.3 }, end: { x: 0.8, y: 0.7 } },
+          },
+          { kind: 'update', id, light: { exposureEv: 0.4 }, texture: 12 },
+          {
+            kind: 'create',
+            id: crypto.randomUUID(),
+            name: 'Other',
+            gradient: { kind: 'linear', start: { x: 0.4, y: 0.3 }, end: { x: 0.6, y: 0.7 } },
+          },
+        ],
+      })
+      return id
+    })
+    await expect(main).toHaveAttribute('data-presented-settings-revision', '1', { timeout: 30000 })
+    const gate = await app.evaluateHandle(({ ipcMain }) => {
+      type Handler = (...args: unknown[]) => Promise<unknown>
+      const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })
+        ._invokeHandlers
+      const previous = new Map<string, Handler>()
+      const counts = { probes: 0, coverage: 0, idle: 0 }
+      for (const name of ['preview:edited-view', 'preview:idle-view', 'masks:coverage']) {
+        const handler = handlers.get(name)!
+        previous.set(name, handler)
+        handlers.set(name, async (...args) => {
+          if (name === 'preview:edited-view' && args[2]) {
+            counts.probes++
+            return { provisional: true }
+          }
+          if (counts.probes) {
+            if (name === 'preview:idle-view') counts.idle++
+            if (name === 'masks:coverage') counts.coverage++
+          }
+          return handler(...args)
+        })
+      }
+      return () => {
+        for (const [name, handler] of previous) handlers.set(name, handler)
+        return counts
+      }
+    })
+    try {
+      await navigateInspector(page, 'Masks')
+      await activateButton(page.locator(`[data-mask-id="${layer}"] [data-mask-select]`))
+      await expect
+        .poll(
+          () =>
+            page.evaluate(
+              (id) =>
+                performance.getEntriesByName('irodori.preview.lookahead').some((entry) => {
+                  const detail = (entry as PerformanceMeasure).detail
+                  return detail.maskId === id && detail.result === 'fit-cache'
+                }),
+              layer,
+            ),
+          { timeout: 10000 },
+        )
+        .toBe(true)
+      expect(await gate.evaluate((stop) => stop())).toMatchObject({
+        idle: 0,
+        coverage: 0,
+        probes: 1,
+      })
+    } finally {
+      await gate.evaluate((stop) => stop())
+      await gate.dispose()
+    }
+  },
+)
 const foreground = foregroundTest(
   'Exact HDR snapshot restoration requires a native compositor capture and post-paint observation.',
 )
