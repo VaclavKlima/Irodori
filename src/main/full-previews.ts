@@ -2590,6 +2590,7 @@ export class FullPreviews {
         ? sourceEntry
         : undefined)
     const cacheHit = sourceCacheHit && !!entry
+    let maskTimings: Record<string, number> | undefined
     if (!entry) {
       if (flags.cachedOnly) return null
       entry = await this.createPreparedEntry(
@@ -2680,6 +2681,7 @@ export class FullPreviews {
                 )
                   throw new Error('Texture preview files belong to a different request.')
               } else if (!result.skipped) throw new Error('Missing completed Texture stack.')
+              const verifying = performance.now()
               const files = result.request
                 ? await maskStackPresentationFiles(
                     result.request,
@@ -2687,6 +2689,7 @@ export class FullPreviews {
                     signal,
                   )
                 : undefined
+              maskTimings = { ...result.timings, maskStripProofMs: performance.now() - verifying }
               // The HDR presenter consumes the leased parent and two verified Float32
               // planes. An SDR proof is a different rendition, never an HDR prerequisite.
               if (flags.workingOnly) {
@@ -2713,6 +2716,7 @@ export class FullPreviews {
               }
               if (!this.processor.renderPreparedFull)
                 throw new Error('The prepared preview worker is unavailable.')
+              const rendering = performance.now()
               const frame = await this.processor.renderPreparedFull(
                 directory,
                 preparedOptions,
@@ -2720,6 +2724,7 @@ export class FullPreviews {
                 'gpu',
                 result.request,
               )
+              maskTimings.maskRasterProofMs = performance.now() - rendering
               check()
               return {
                 ...frame,
@@ -2816,6 +2821,7 @@ export class FullPreviews {
         loadingStage: 'prepared',
         timings: {
           ...sourceEntry.diagnostics?.timings,
+          ...maskTimings,
           preparationMs: performance.now() - flags.started,
         },
       }

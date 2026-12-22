@@ -181,6 +181,9 @@ export async function renderExport(
       ) || undefined,
     encoder: 'sdr',
     stages: {
+      // One dedicated child per export. Node's clock starts at process
+      // initialization; this includes module loading and first job delivery.
+      ...(process.send && { workerStartupMs: start }),
       renditionMs: rendition.diagnostics.renderMs,
       resizeMs: rendition.diagnostics.resizeMs,
       outputSharpeningMs: rendition.diagnostics.outputSharpeningMs,

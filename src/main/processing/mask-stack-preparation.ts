@@ -54,6 +54,7 @@ export interface MaskStackPreparationResult {
   readonly textureJobs: number
   readonly reusedPrefix?: boolean
   readonly reusedField?: boolean
+  readonly timings?: Record<string, number>
   readonly memory?: { readonly ramBytes: number; readonly gpuBytes: number }
 }
 const digest = (data: ArrayBufferView) =>
@@ -172,11 +173,14 @@ export async function prepareMaskStack(
   // Native composition always authenticates this request's own parent. On a
   // miss the display sampler and native pass share that one verified read.
   let parent: Float32Array<ArrayBuffer> | undefined
+  const timings: Record<string, number> = {}
   const readParent = async () => {
     signal.throwIfAborted()
     if (!parent) {
+      const start = performance.now()
       const pixels = new Float32Array(count * 4)
       await validateWorkingAsset(asset, signal, new Uint8Array(pixels.buffer))
+      timings.maskParentReadAndVerifyMs = performance.now() - start
       signal.throwIfAborted()
       parent = pixels
     }
@@ -351,6 +355,7 @@ export async function prepareMaskStack(
     ownedCandidate = true
     unionFile = await open(unionPath, 'wx')
     ownedUnion = true
+    const composing = performance.now()
     const result = await point.compose(
       pointJob,
       signal,
@@ -358,6 +363,9 @@ export async function prepareMaskStack(
       fieldKey && !saved ? { index: firstTexture, data: scratch?.field?.data } : undefined,
     )
     const { data: candidate, union, textureJobs } = result
+    timings.maskOrderedCompositionMs = performance.now() - composing
+    timings.maskTextureJobs = textureJobs
+    timings.maskRoots = masks.length
     const memory = {
       ramBytes: result.memory.ramBytes + admission.reservation.ramBytes,
       gpuBytes: result.memory.gpuBytes + admission.reservation.vramBytes,
@@ -376,13 +384,16 @@ export async function prepareMaskStack(
         candidate.byteLength,
       ),
       unionBytes = Buffer.from(union.buffer, union.byteOffset, union.byteLength)
+    const writing = performance.now()
     await candidateFile.writeFile(candidateBytes)
     await unionFile.writeFile(unionBytes)
     await candidateFile.close()
     candidateFile = undefined
     await unionFile.close()
     unionFile = undefined
+    timings.maskPlaneWriteMs = performance.now() - writing
     signal.throwIfAborted()
+    const hashing = performance.now()
     const unkeyed: Omit<PreparedMaskStack, 'key'> = {
       policy: PREPARED_MASK_STACK_POLICY,
       state: 'complete',
@@ -405,6 +416,7 @@ export async function prepareMaskStack(
     }
     const stack: PreparedMaskStack = { ...unkeyed, key: preparedMaskStackKey(unkeyed) }
     validatePreparedMaskStack(stack, job)
+    timings.maskPlaneHashMs = performance.now() - hashing
     if (scratch && prefixKey && result.saved)
       scratch.prefix = { key: prefixKey, pixels: result.saved }
     const reusedField = !!result.reconstructed && result.reconstructed === scratch?.field?.data
@@ -422,6 +434,7 @@ export async function prepareMaskStack(
       textureJobs,
       reusedPrefix: !!saved,
       reusedField,
+      timings: { ...timings, maskPrefixHit: Number(!!saved), maskFieldHit: Number(reusedField) },
       memory,
     }
   } finally {

@@ -351,6 +351,7 @@ export async function measureLocalControl(
       settled,
       replacement,
       receipts,
+      preparation: (await page.evaluate(() => window.irodori.getPreviewDiagnostics()))?.timings,
     }
     await writeReading(metrics)
     if (before.settings.maskStack.some((m) => m.enabled && m.texture)) requireLive(metrics)

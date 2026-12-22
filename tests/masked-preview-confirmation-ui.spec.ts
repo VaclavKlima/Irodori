@@ -545,12 +545,14 @@ async function checkNavigation(irodori: DesktopSession, info: TestInfo) {
             }
           } while (performance.now() - start < interval)
           return {
+            start,
             interval,
             first,
             via,
             blank,
             elapsed: performance.now() - start,
             viewport: [innerWidth, innerHeight, devicePixelRatio],
+            photoViewport: [main.clientWidth, main.clientHeight],
           }
         },
         { photo, interval: 100 * (1 + (i % 3)) },
@@ -563,12 +565,16 @@ async function checkNavigation(irodori: DesktopSession, info: TestInfo) {
       timeout: 60000,
     })
     await expect(latest).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
-    const native = await latest.evaluate((c) => ({
-      nativeMs: c.dataset.nativeEditingReadyMs,
-      identity: c.dataset.presentedSourceIdentity,
-      target: c.dataset.targetGeneration,
-    }))
+    const native = await latest.evaluate(
+      (c, start) => ({
+        nativeMs: Number(c.dataset.nativeEditingReadyAt) - start,
+        identity: c.dataset.presentedSourceIdentity,
+        target: c.dataset.targetGeneration,
+      }),
+      probes.at(-1)!.start,
+    )
     info.annotations.push({ type: 'six-pressure', description: JSON.stringify({ probes, native }) })
+    expect(native.nativeMs).toBeGreaterThan(0)
     await nativeWindow.evaluate((win) => win.unmaximize())
     await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
     await settleDisplay()

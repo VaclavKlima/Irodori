@@ -2,6 +2,13 @@ import { openInspectorTool } from './inspector.helpers'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { resolve } from 'node:path'
+import { mkdir } from 'node:fs/promises'
+import { defaultExportOptions } from '../src/shared/export'
+import {
+  acceptedExport,
+  acceptanceHash,
+  completedTask,
+} from './professional-editing-acceptance.helpers'
 import { expect, test } from './electron.fixture'
 import { importPhotos } from './import.helpers'
 import { foregroundTest } from './foreground'
@@ -249,10 +256,48 @@ test(
         type: 'mcp-chain',
         description: JSON.stringify({ times, elapsed, nativeMs }),
       })
-      const restarted = await irodori.restart()
+      // The exact same frozen settings must export identically on the
+      // working-cache path and after the fixture's caches are removed.
+      const publish = async ({ app, page }: Pick<typeof irodori, 'app' | 'page'>, arm: string) => {
+        const path = resolve(userDataDir, `sequence-${arm}`)
+        await mkdir(path)
+        await app.evaluate(({ dialog }, dir) => {
+          dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+        }, path)
+        const destination = await page.evaluate(() => window.irodori.chooseExportDestination())
+        const prepared = await page.evaluate((id) => window.irodori.prepareExport([id]), photoId)
+        const job = await page.evaluate((request) => window.irodori.startExport(request), {
+          preparationId: prepared.id,
+          destinationId: destination!.id,
+          action: 'custom' as const,
+          options: {
+            ...defaultExportOptions,
+            output: 'sdr' as const,
+            quality: 100,
+            metadata: 'none' as const,
+            size: { mode: 'longest' as const, edge: 640, method: 'lanczos3' as const },
+          },
+        })
+        const task = await completedTask(page, job)
+        const { manifest, files } = acceptedExport(userDataDir, job)
+        expect(task.status, files[0].message).toBe('completed')
+        expect(manifest.sources[0].processing.revision).toBe(next.revision)
+        expect(manifest.sources[0].processing.depthBlur?.edit).toEqual(next.settings.depthBlur)
+        const hash = await acceptanceHash(resolve(path, files[0].outputName!))
+        info.annotations.push({
+          type: 'sequence-export',
+          description: JSON.stringify({ arm, hash, diagnostics: files[0].diagnostics }),
+        })
+        return hash
+      }
+      const hash = await publish(irodori, 'warm')
+      await select('alpine-lake.jpg').click()
+      await expect(canvas).toHaveAttribute('aria-label', 'alpine-lake.jpg')
+      const restarted = await irodori.restart(true)
       expect(
         await restarted.page.evaluate((id) => window.irodori.getEditHistory(id), photoId),
       ).toEqual(next)
+      expect(await publish(restarted, 'fresh')).toBe(hash)
     } finally {
       await client.close()
     }
