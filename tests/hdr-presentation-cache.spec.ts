@@ -257,6 +257,38 @@ function resources() {
   return { frame, destroyed }
 }
 
+test('a late Retina scale event cannot retain a texture under different backing dimensions', () => {
+  const device = {}
+  const viewport = { width: 1142, height: 647 }
+  const { frame } = resources()
+  for (const [actual, dpr] of [
+    [2, 1],
+    [1, 2],
+    [2, 2],
+    [1, 1],
+    [1.25, 1.25],
+  ]) {
+    const cache = new HdrPresentationCache()
+    const key = hdrPresentationIdentity({ ...input(), viewport, dpr })!
+    const surface = {
+      width: Math.round(viewport.width * actual),
+      height: Math.round(viewport.height * actual),
+      destroy() {},
+    }
+    const accepted = cache.retain(device, key, {
+      ...frame('change'),
+      surface,
+      width: key.width,
+      height: key.height,
+    })
+    expect.soft(accepted).toBe(actual === dpr)
+    expect.soft(cache.bytes).toBe(actual === dpr ? surface.width * surface.height * 8 : 0)
+    const lease = cache.acquire(device, key)
+    expect.soft(!!lease).toBe(actual === dpr)
+    lease?.release()
+  }
+})
+
 test('early Fit uses exact confirmed recipe and display, but not history sequence or session-local disk generation', async () => {
   const { viewport, view, target, dpr } = input()
   const photo: Photo = {

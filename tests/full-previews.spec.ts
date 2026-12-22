@@ -141,10 +141,15 @@ test('a navigation Fit survives restart, yields to a finished view and cannot im
     await previews.close()
     previews = create()
     await previews.open()
+    // The speculative caller must stop here, even with ample budget to
+    // prepare the opposite eye. A true miss remains eligible for work.
+    expect(await previews.getEditedView(ref, true)).toEqual({ provisional: true })
+    expect(await previews.getEditedView({ ...ref, key: ids[2] }, true)).toBeNull()
     expect(await previews.getEditedView(ref)).toMatchObject({ pixels: draft, provisional: true })
     expect(await previews.getEditedView({ ...ref, key: ids[2] })).toBeNull()
     await previews.saveEditedView(ref, exact)
     await previews.saveEditedView(ref, draft, undefined, true)
+    expect(await previews.getEditedView(ref, true)).toEqual({ pixels: exact })
     expect((await previews.getEditedView(ref))?.pixels).toEqual(exact)
     expect((await previews.getEditedView(ref))?.provisional).toBeUndefined()
     expect(await readdir(directory)).toHaveLength(1)

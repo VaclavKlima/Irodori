@@ -8,12 +8,14 @@ import { setEditorContentSize } from './editor-window-size.helpers'
 import { identityCrop } from '../src/shared/crop'
 import { PREVIEW_ASSET_VERSION } from '../src/shared/preview-frame'
 import { join } from 'node:path'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { open, readdir, readFile, stat } from 'node:fs/promises'
 import { testUiMode } from '../scripts/test-ui-mode.mjs'
 import { createHash } from 'node:crypto'
 import { foregroundTest } from './foreground'
 import { measureDepthControl } from './masked-controls.helpers'
 import { photoVisibility, workingSet } from './photo-feedback.helpers'
+import { rapidRaw } from './rapid-raw.helpers'
+import { rawTimeline } from './raw-timeline.helpers'
 
 test(
   'live Depth Blur focus and radius on the saved eight-mask RAW',
@@ -216,6 +218,135 @@ test('cold Fit includes saved Depth Blur before Detail, off-center crop and eigh
 })
 
 test.describe(() => {
+  test.use({ hdrDisplay: true })
+  test(
+    'a profile transition replaces the edited Fit and histogram while the original native reply is held',
+    foregroundTest('Exercise a real WebGPU Fit with an independently delayed native handoff.'),
+    async ({ irodori }, info) => {
+      test.setTimeout(90000)
+      const { raw, revision } = await prepareEightMasks(irodori, false)
+      const { page, app } = await irodori.restart(true)
+      const main = page.getByTestId('main-preview')
+      await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
+      const gate = await app.evaluateHandle(({ ipcMain }, id) => {
+        type Handler = (...args: unknown[]) => Promise<unknown>
+        const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })
+          ._invokeHandlers
+        const original = handlers.get('preview:hdr')!
+        const requests: string[] = []
+        let release!: () => void
+        const wait = new Promise<void>((r) => {
+          release = r
+        })
+        handlers.set('preview:hdr', async (...args) => {
+          if (args[1] !== id) return original(...args)
+          requests.push(String(args[2]))
+          const result = await original(...args)
+          await wait
+          return result
+        })
+        return {
+          requests: () => requests,
+          release: () => {
+            release()
+            handlers.set('preview:hdr', original)
+          },
+        }
+      }, raw.id)
+      try {
+        await activateButton(
+          page.getByRole('button', { name: `Select ${raw.filename}`, exact: true }),
+        )
+        const quick = page.getByTestId('edited-view')
+        await expect(quick).toBeVisible({ timeout: 15000 })
+        await expect(quick).toHaveAttribute('data-revision', revision)
+        const token = await main.getAttribute('data-preview-request-id')
+        const result = await page.evaluate(
+          async ({ id, revision }) => {
+            const api = window.irodori
+            const before = await api.getDisplayState()
+            const from = performance.now()
+            const target = await api.reportDisplayCapabilities({
+              ...before.capabilities!,
+              p3: !before.capabilities!.p3,
+            })
+            const start = performance.now()
+            let blank = 0,
+              stale = 0,
+              previous = start
+            const next = () => new Promise(requestAnimationFrame)
+            const visible = (c: HTMLElement | null) =>
+              c?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+            for (;;) {
+              await next()
+              const c = document.querySelector<HTMLCanvasElement>('[data-testid="edited-view"]')
+              const now = performance.now()
+              if (!visible(c)) blank += now - previous
+              else if (c) {
+                const d = c.dataset
+                if (d.photoId !== id || d.revision !== revision) stale++
+                if (d.targetGeneration === String(target.generation)) {
+                  const config = c.getContext('webgpu')?.getConfiguration()
+                  await config?.device.queue.onSubmittedWorkDone()
+                  await next()
+                  if (
+                    visible(c) &&
+                    d.targetGeneration === String(target.generation) &&
+                    document.querySelectorAll('[data-preview-samples="65536"] svg path[d]')
+                      .length === 3
+                  )
+                    return {
+                      before: before.colorSpace,
+                      after: target.colorSpace,
+                      actual: config?.colorSpace,
+                      generation: target.generation,
+                      blank,
+                      stale,
+                      elapsed: performance.now() - from,
+                      cache: d.cache,
+                    }
+                } else if (now - start > 50) stale++
+              }
+              if (now - start > 2000)
+                return {
+                  before: before.colorSpace,
+                  after: target.colorSpace,
+                  actual: null,
+                  generation: target.generation,
+                  blank,
+                  stale,
+                  elapsed: null,
+                }
+              previous = now
+            }
+          },
+          { id: raw.id, revision },
+        )
+        const requests = await gate.evaluate((g) => g.requests())
+        info.annotations.push({
+          type: 'fit-transition',
+          description: JSON.stringify({ ...result, requests: requests.length }),
+        })
+        expect(requests).toEqual([token])
+        expect(result.after).not.toBe(result.before)
+        expect(result.actual).toBe(result.after)
+        expect(result.stale).toBe(0)
+        expect(result.blank).toBeLessThan(1000)
+        await expect(main).toBeHidden()
+        await gate.evaluate((g) => g.release())
+        await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
+        await expect(main).toHaveAttribute('data-preview-request-id', token!)
+        await expect(main).toHaveAttribute('data-presented-settings-revision', revision)
+        await expect(main).toHaveAttribute('data-target-generation', String(result.generation))
+      } finally {
+        await gate.evaluate((g) => g.release())
+        await gate.dispose()
+      }
+    },
+  )
+})
+
+test.describe(() => {
   // Like the other HDR presentation tests, use the actual monitor rather
   // than Playwright's forced sRGB profile when requesting extended output.
   test.use({ hdrDisplay: true })
@@ -224,16 +355,21 @@ test.describe(() => {
   }, info) => {
     await checkNavigation(irodori, info)
   })
+  test(
+    'rapid edited RAW cold, preseeded, warm and predicted reversals',
+    foregroundTest('Observe visible, revision-matched frames at real 100–300 ms dwell.'),
+    async ({ irodori }, info) => checkNavigation(irodori, info, true),
+  )
 })
 
-async function checkNavigation(irodori: DesktopSession, info: TestInfo) {
+async function checkNavigation(irodori: DesktopSession, info: TestInfo, rapid = false) {
   test.setTimeout(180000)
   let { page } = irodori
   await requireEditorPreviewFeature(page, 'presentation-cache')
-  await page.evaluate(async () => {
+  await page.evaluate(async (rapid) => {
     await window.irodori.setResourceSettings({ version: 1, ramMiB: null, vramMiB: 6144 })
-    await window.irodori.setPreviewPreference('hdr')
-  })
+    await window.irodori.setPreviewPreference(rapid ? 'sdr' : 'hdr')
+  }, rapid)
   const root = 'assets/tests/images/raw/sony-zv-1a'
   const inputs = [
     'fog-dogs/originals/DSC03280.ARW',
@@ -302,8 +438,10 @@ async function checkNavigation(irodori: DesktopSession, info: TestInfo) {
     return raw.map(({ id, filename }) => ({ id, filename }))
   }, identityCrop)
   expect(photos).toHaveLength(6)
-  page = (await irodori.restart(true)).page
+  const initialWindow = await irodori.restart(true)
+  page = initialWindow.page
   await reference()
+  if (rapid) return rapidRaw(initialWindow, photos, info)
   // On a Retina display the first extended canvas can start an EDR ramp
   // even when the previous SDR raster had a stable target. Observe one
   // quiet interval on the real RAW, never inside a timed selection.
@@ -847,14 +985,20 @@ test.describe(() => {
     )
 })
 
-for (const cold of [false, true])
+for (const scenario of [
+  'the first native reply held',
+  'a superseded cold projection',
+  'both projection and native held',
+])
   test(
-    `consecutive Depth gestures with ${cold ? 'a superseded cold projection' : 'the first native reply held'}`,
+    `consecutive Depth gestures with ${scenario}`,
     foregroundTest(
       'Real controls, an out-of-order reply and fenced Photo feedback before native readiness.',
     ),
     async ({ irodori }, info) => {
       test.setTimeout(150000)
+      const combined = scenario === 'both projection and native held'
+      const cold = scenario !== 'the first native reply held'
       const { raw, saved } = await prepareEightMasks(irodori, true)
       const { app, page } = irodori
       await activateButton(
@@ -871,40 +1015,55 @@ for (const cold of [false, true])
       await activateButton(panel.getByRole('button', { name: 'Edit depth map' }))
       const surface = page.getByTestId('depth-surface')
       await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 30000 })
-      const gate = await app.evaluateHandle(({ ipcMain }, cold) => {
-        type Handler = (...a: unknown[]) => Promise<unknown>
-        const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })
-          ._invokeHandlers
-        const original = handlers.get('depth:frame')!
-        let release!: () => void
-        const wait = new Promise<void>((r) => {
-          release = r
-        })
-        const record = { sources: 0, held: '', armed: false }
-        handlers.set('depth:frame', async (...args) => {
-          if (args[3] === 'draft-source') {
-            record.sources++
-            if (cold && record.sources === 1) await wait
-          } else if (!cold && record.armed && !record.held) {
-            record.held = String(args[2])
-            const result = await original(...args)
-            await wait
-            return result
+      const gate = await app.evaluateHandle(
+        ({ ipcMain }, { cold, combined }) => {
+          type Handler = (...a: unknown[]) => Promise<unknown>
+          const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })
+            ._invokeHandlers
+          const original = handlers.get('depth:frame')!
+          let release!: () => void
+          const wait = new Promise<void>((r) => {
+            release = r
+          })
+          let project!: () => void
+          const waitProjection = new Promise<void>((r) => {
+            project = r
+          })
+          const record = { sources: 0, held: '', armed: false, projected: false }
+          handlers.set('depth:frame', async (...args) => {
+            if (args[3] === 'draft-source') {
+              record.sources++
+              if (combined && record.sources === 1) {
+                const result = await original(...args)
+                record.projected = true
+                await waitProjection
+                return result
+              }
+              if (cold && record.sources === 1) await waitProjection
+            } else if ((!cold || combined) && record.armed && !record.held) {
+              record.held = String(args[2])
+              const result = await original(...args)
+              await wait
+              return result
+            }
+            return original(...args)
+          })
+          return {
+            arm: () => {
+              record.armed = true
+            },
+            read: () => record,
+            release,
+            project,
+            close() {
+              project()
+              release()
+              handlers.set('depth:frame', original)
+            },
           }
-          return original(...args)
-        })
-        return {
-          arm: () => {
-            record.armed = true
-          },
-          read: () => record,
-          release,
-          close() {
-            release()
-            handlers.set('depth:frame', original)
-          },
-        }
-      }, cold)
+        },
+        { cold, combined },
+      )
       const visibility = await page.evaluateHandle(photoVisibility)
       const memory = await workingSet(irodori)
       try {
@@ -920,6 +1079,11 @@ for (const cold of [false, true])
         await radius.scrollIntoViewIfNeeded()
         const box = (await radius.boundingBox())!
         const at = (p: number) => page.mouse.move(box.x + p * box.width, box.y + box.height / 2)
+        if (combined)
+          await expect
+            .poll(() => gate.evaluate((g) => g.read().projected), { timeout: 30000 })
+            .toBe(true)
+        const acceptedRadius = await radius.inputValue()
         await gate.evaluate((g) => g.arm())
         const initial = await main.getAttribute('data-preview-request-id')
         await focus.press('ArrowRight')
@@ -933,8 +1097,9 @@ for (const cold of [false, true])
         const first = await main.getAttribute('data-preview-request-id')
         const now = performance.now()
         if (cold) {
-          await gate.evaluate((g) => g.release())
-          await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60000 })
+          await gate.evaluate((g) => g.project())
+          if (!combined)
+            await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60000 })
           await expect
             .poll(
               () => surface.evaluate((c) => c.dataset.photoDraftError || c.dataset.photoDraftReady),
@@ -945,23 +1110,22 @@ for (const cold of [false, true])
         const observe = await page.evaluateHandle(
           ({ visibility, photoId }) => {
             let blank = 0,
+              stale = 0,
               tick = 0
             const viewport = document.querySelector<HTMLElement>(
               '[data-testid="preview-viewport"]',
             )!
             const sample = () => {
               const draft = viewport.querySelector('canvas[data-depth-draft]')
-              if (
-                !(draft && visibility.visible(draft)) &&
-                visibility.sample(viewport, photoId) === 'blank'
-              )
-                blank++
+              const state = visibility.sample(viewport, photoId)
+              if (state === 'stale') stale++
+              if (!(draft && visibility.visible(draft)) && state === 'blank') blank++
               tick = requestAnimationFrame(sample)
             }
             tick = requestAnimationFrame(sample)
             return () => {
               cancelAnimationFrame(tick)
-              return blank
+              return { blank, stale }
             }
           },
           { visibility, photoId: raw.id },
@@ -1005,9 +1169,28 @@ for (const cold of [false, true])
             ),
           )
         }
+        let restored: string | null = null
+        if (combined) {
+          await page.keyboard.press('Escape')
+          await page.mouse.up()
+          await page.evaluate(
+            () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+          )
+          restored = await surface.evaluate((el) => {
+            const draft = el.querySelector<HTMLElement>('canvas[data-depth-draft]')
+            if (
+              !draft?.dataset.depthDraft ||
+              !draft.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+            )
+              return null
+            return String(JSON.parse(JSON.parse(draft.dataset.depthDraft).recipe).background)
+          })
+          expect(await main.getAttribute('data-preview-request-id')).toBe(first)
+          await at(0.42)
+          await page.mouse.down()
+          await at(0.67)
+        }
         await page.mouse.up()
-        const blank = await observe.evaluate((stop) => stop())
-        await observe.dispose()
         await expect(main).not.toHaveAttribute('data-preview-request-id', first!, { timeout: 5000 })
         const latest = await main.getAttribute('data-preview-request-id')
         await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60000 })
@@ -1017,10 +1200,16 @@ for (const cold of [false, true])
         await page.evaluate(
           () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
         )
+        const { blank, stale } = await observe.evaluate((stop) => stop())
+        await observe.dispose()
         info.annotations.push({
           type: 'consecutive',
           description: JSON.stringify({
             cold,
+            combined,
+            restored,
+            acceptedRadius,
+            stale,
             ...receipt,
             startMs,
             blank,
@@ -1029,6 +1218,11 @@ for (const cold of [false, true])
           }),
         })
         expect(await main.getAttribute('data-preview-request-id')).toBe(latest)
+        if (combined) {
+          expect(receipt.held).toBe(first)
+          expect(restored).toBe(acceptedRadius)
+        }
+        expect(stale).toBe(0)
         expect(receipt.sources).toBeLessThanOrEqual(2)
         if (!cold) {
           expect(receipt.held).toBe(first)
@@ -1054,6 +1248,111 @@ for (const cold of [false, true])
       }
     },
   )
+
+test('a same-size corrupt Depth parent is quarantined for the next frozen request', async ({
+  irodori,
+}, info) => {
+  test.setTimeout(120000)
+  const { raw } = await prepareEightMasks(irodori, true, true)
+  const { page } = irodori
+  const target = await page.evaluate(async (id) => {
+    const api = window.irodori
+    const saved = await api.getEdits(id)
+    const draft = await api.openDepthBlur(id, saved.revision, crypto.randomUUID())
+    return (await api.editDepthBlur(draft, { kind: 'show', view: 'photo' })).draft!
+  }, raw.id)
+  const projection = async () =>
+    page.evaluate(async (draft) => {
+      const token = crypto.randomUUID()
+      const p = await window.irodori.requestDepthBlurFrame(draft, token, 'draft-source', {
+        ramBytes: 0,
+        vramBytes: 0,
+      })
+      return { token, hash: p.linear?.sha256 }
+    }, target)
+  const parent = await projection()
+  const render = async () =>
+    page.evaluate(async (draft) => {
+      const api = window.irodori
+      const token = crypto.randomUUID()
+      try {
+        const start = performance.now()
+        const frame = await api.requestDepthBlurFrame(draft, token, 'hdr', {
+          ramBytes: 0,
+          vramBytes: 0,
+        })
+        return {
+          ms: performance.now() - start,
+          hash: frame.linear!.sha256,
+          renderId: frame.renderId,
+        }
+      } finally {
+        await api.releaseFullPreview(token)
+      }
+    }, target)
+  const sibling = await render()
+  const cache = join(irodori.userDataDir, 'folder-library-v1/cache/previews', PREVIEW_ASSET_VERSION)
+  const entries = (await readdir(cache)).filter((n) => n.startsWith(raw.id))
+  const matching = []
+  for (const name of entries) {
+    const entry = JSON.parse(await readFile(join(cache, name, 'entry.json'), 'utf8'))
+    if (entry.linear?.sha256 === parent.hash) matching.push(name)
+  }
+  expect(matching).toHaveLength(1)
+  const file = await open(join(cache, matching[0], 'linear.f32'), 'r+')
+  try {
+    const byte = Buffer.alloc(1)
+    await file.read(byte, 0, 1, 4096)
+    byte[0] ^= 1
+    await file.write(byte, 0, 1, 4096)
+  } finally {
+    await file.close()
+  }
+  const change = async (background: number) =>
+    Object.assign(
+      target,
+      await page.evaluate(
+        async ({ draft, background }) =>
+          (
+            await window.irodori.editDepthBlur(draft, {
+              kind: 'controls',
+              controls: { ...draft.controls, background },
+            })
+          ).draft!,
+        { draft: target, background },
+      ),
+    )
+  const original = target.controls.background
+  try {
+    await change(29)
+    await expect(render()).rejects.toThrow(/damaged.*strip/i)
+    const retry = await render().catch((e: Error) => ({ error: e.message }))
+    info.annotations.push({ type: 'parent-retry', description: JSON.stringify(retry) })
+    if ('error' in retry) throw Error(retry.error)
+    expect(retry.hash).not.toBe(parent.hash)
+    await change(original)
+    expect((await render()).hash).toBe(sibling.hash)
+    await change(33)
+    const next = await render()
+    await page.evaluate((d) => window.irodori.editDepthBlur(d, { kind: 'apply' }), target)
+    const fresh = await page.evaluate(async (id) => {
+      const token = crypto.randomUUID()
+      try {
+        return (
+          await window.irodori.requestHdrPreview(id, token, true, 'sdr', undefined, {
+            ramBytes: 0,
+            vramBytes: 0,
+          })
+        )?.linear.sha256
+      } finally {
+        await window.irodori.releaseFullPreview(token)
+      }
+    }, raw.id)
+    expect(next.hash).toEqual(fresh)
+  } finally {
+    await page.evaluate((token) => window.irodori.releaseFullPreview(token), parent.token)
+  }
+})
 
 test('three new RAW blur saves match forced sensor preparations after a warm projection', async ({
   irodori,
@@ -1184,6 +1483,11 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
         target: d.targetGeneration,
         serial: d.presentationSerial,
         quality: d.quality,
+        request: d.previewRequestId,
+        admissionMs: Number(d.sourceAdmissionFinishedAt) - start,
+        requestMs: Number(d.sourceRequestStartedAt) - start,
+        load: JSON.parse(d.loadTimings ?? '{}'),
+        draw: JSON.parse(d.frameTimings ?? '{}'),
       }
       const target = await window.irodori.getDisplayState()
       const diagnostics = await window.irodori.getPreviewDiagnostics()
@@ -1199,6 +1503,7 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
         output: [target.mode, target.colorSpace, target.peak],
         preparationMs: timings?.preparationMs,
         compositionMs: timings?.maskOrderedCompositionMs,
+        timings,
       }
     }, start)
     expect(reading.source).toContain(`/${raw.id}/`)
@@ -1210,6 +1515,7 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
   }
   await expect(canvas).toHaveAttribute('aria-label', 'alpine-lake.jpg')
   await expect(canvas).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
+  const timeline = await rawTimeline(restarted.app, raw.id)
   const { started, firstMs } = await page
     .getByRole('button', { name: `Select ${raw.filename}`, exact: true })
     .evaluate(async (button, id) => {
@@ -1308,6 +1614,8 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
   const nativeMs = (await page.evaluate(() => performance.now())) - started
   const native = await capture()
   const ready = await nativeReceipt(canvas, started)
+  const jobs = await timeline.evaluate((stop) => stop())
+  await timeline.dispose()
   await expect(histogram).toHaveCount(0)
   await expect(page.locator('[data-samples="65536"]')).toHaveAttribute('data-pending', 'false')
   expect(await observeHandoff.evaluate((stop) => stop())).toEqual([
@@ -1431,12 +1739,14 @@ async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
       nativeMs,
       controlMs,
       ready,
+      jobs,
       noFit,
       restoredRequestToFenceMs,
       meanError,
       worker,
     }),
   })
+  expect(jobs.request).toBe(ready.request)
   expect(await page.evaluate((id) => window.irodori.getEditHistory(id), raw.id)).toEqual(saved)
 }
 
