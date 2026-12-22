@@ -28,10 +28,12 @@ export function DepthFocusRange({
   draft,
   busy,
   onCommit,
+  onPreview,
 }: {
   draft: DepthDraft
   busy: boolean
   onCommit: (range: FocusRange) => Promise<void>
+  onPreview?: (range?: FocusRange) => void
 }) {
   const bar = useRef<HTMLDivElement>(null)
   const drag = useRef<{
@@ -55,6 +57,7 @@ export function DepthFocusRange({
   const hint = useId()
 
   function preview(range: FocusRange) {
+    onPreview?.(range)
     setLocal({ range, generation: draft.generation, submitted: false })
   }
   const stopGesture = useCallback(() => {
@@ -66,8 +69,9 @@ export function DepthFocusRange({
   }, [])
   const cancel = useCallback(() => {
     stopGesture()
+    onPreview?.()
     setLocal(null)
-  }, [stopGesture])
+  }, [stopGesture, onPreview])
   useLayoutEffect(stopGesture, [draft.generation, blocked, stopGesture])
   useEffect(() => {
     const unsubscribe = window.irodori.onWindowBlur(cancel)
@@ -80,6 +84,7 @@ export function DepthFocusRange({
   function commit(next: FocusRange) {
     stopGesture()
     if (blocked || (next.far === draft.controls.far && next.near === draft.controls.near)) {
+      onPreview?.()
       setLocal(null)
       return
     }

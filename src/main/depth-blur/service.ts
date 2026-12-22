@@ -62,6 +62,7 @@ interface Held {
   busy: boolean
   inspections: Map<string, AbortController>
   frameToken?: string
+  sourceToken?: string
   overlayToken?: string
 }
 interface Owner {
@@ -99,6 +100,8 @@ export class DepthBlurService {
     o.abort.abort()
     if (o.draft?.frameToken)
       void this.track(this.deps.frames.release(o.draft.frameToken)).catch(() => {})
+    if (o.draft?.sourceToken)
+      void this.track(this.deps.frames.release(o.draft.sourceToken)).catch(() => {})
     if (o.draft?.overlayToken)
       void this.track(this.deps.frames.release(o.draft.overlayToken)).catch(() => {})
     if (o.draft?.shown) this.deps.show(o.photoId, null)
@@ -484,7 +487,7 @@ export class DepthBlurService {
   frame(
     target: DepthTarget,
     token: string,
-    rendition: 'sdr' | 'hdr',
+    rendition: 'sdr' | 'hdr' | 'draft-source',
     reservation?: ManagedImageBytes,
   ) {
     const o = this.slot
@@ -501,31 +504,50 @@ export class DepthBlurService {
       target.generation !== d.state.generation ||
       d.state.view !== 'photo' ||
       !validDepthId(token) ||
-      (rendition !== 'sdr' && rendition !== 'hdr')
+      (rendition !== 'sdr' && rendition !== 'hdr' && rendition !== 'draft-source')
     )
       throw new Error('The requested Depth Blur photo preview is stale.')
-    const previous = d.frameToken
-    d.frameToken = token
+    const projection = rendition === 'draft-source'
+    if (
+      projection &&
+      (o.owner !== 'editor' || d.source.processing.processing !== 'hdr-v1' || !reservation)
+    )
+      throw new Error('Depth Photo projection requires an active linear Editor source.')
+    const slot = projection ? 'sourceToken' : 'frameToken'
+    const previous = d[slot]
+    d[slot] = token
     return this.track(
       (async () => {
         if (previous) await this.deps.frames.release(previous)
         await this.check(o, target.expectedRevision)
         const render = this.current(d)
-        const options = {
-          ...d.source.processing,
-          depthBlur: activeDepth(render.edit) ? render : undefined,
-        }
+        // Lens/retouch remain upstream. The transient renderer must run
+        // Depth before Detail, crop, global controls and the ordered masks.
+        const options = projection
+          ? {
+              ...d.source.processing,
+              depthBlur: undefined,
+              noiseReduction: undefined,
+              detailSharpening: undefined,
+              crop: undefined,
+              upscaling: undefined,
+              adjustments: neutralAdjustments,
+            }
+          : {
+              ...d.source.processing,
+              depthBlur: activeDepth(render.edit) ? render : undefined,
+            }
         const preview = await this.deps.frames.requestFrozen(
           o.photoId,
           token,
           options,
-          options.processing === 'hdr-v1' ? rendition : 'sdr',
+          options.processing === 'hdr-v1' && rendition !== 'sdr' ? 'hdr' : 'sdr',
           reservation,
           o.abort.signal,
         )
         if (
           o.abort.signal.aborted ||
-          d.frameToken !== token ||
+          d[slot] !== token ||
           d.state.generation !== target.generation
         ) {
           await this.deps.frames.release(token)

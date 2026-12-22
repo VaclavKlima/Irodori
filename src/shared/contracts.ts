@@ -93,7 +93,7 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
   requestDepthBlurFrame(
     target: import('./depth-blur').DepthTarget,
     token: string,
-    rendition: 'sdr' | 'hdr',
+    rendition: 'sdr' | 'hdr' | 'draft-source',
     reservation?: import('./resource-policy').ManagedImageBytes,
   ): Promise<DisplayPreview>
   releaseDepthBlur(photoId: string, draftId: string): Promise<void>

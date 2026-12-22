@@ -2977,6 +2977,18 @@ function CurrentPhotoPreview({
                   displayed={displayedDepth?.view ?? 'photo'}
                   onPresent={setDisplayedDepth}
                   available={depthAvailable}
+                  parameters={providedAdjustments}
+                  state={confirmedEdits}
+                  target={displayTarget}
+                  main={image}
+                  allowDraft={
+                    canShowPhoto &&
+                    mode === 'after' &&
+                    maskEdgeCoverage?.ready !== false &&
+                    !authoredHdr &&
+                    !hdrRanges &&
+                    !isUpscaled(confirmedEdits?.settings.upscaling)
+                  }
                   photoReady={
                     ready && canvasVisible && editingSurface && displayedUrl === full.preview?.url
                   }

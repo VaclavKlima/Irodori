@@ -109,6 +109,99 @@ test(
   },
 )
 
+test('Depth Photo projects the saved linear source and never publishes draft pixels as native', async ({
+  irodori,
+}) => {
+  test.setTimeout(150000)
+  const { app, page } = irodori
+  await setEditorContentSize(app, page, 1440, 900)
+  const { raw, saved } = await prepareEightMasks(irodori, true)
+  await activateButton(page.getByRole('button', { name: `Select ${raw.filename}`, exact: true }))
+  const main = page.getByTestId('main-preview')
+  await expect(main).toHaveAttribute('data-presented-settings-revision', String(saved.revision), {
+    timeout: 60000,
+  })
+  const panel = page.getByRole('region', { name: 'Depth Blur' })
+  await activateButton(page.getByRole('tab', { name: 'Blur', exact: true }))
+  await activateButton(panel.getByRole('button', { name: 'Edit depth map' }))
+  const surface = page.getByTestId('depth-surface')
+  await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 30000 })
+  await activateButton(panel.getByRole('button', { name: 'Photo', exact: true }))
+  await expect(surface).toHaveAttribute('data-depth-view', 'photo', { timeout: 60000 })
+  await expect
+    .poll(() => surface.evaluate((c) => c.dataset.photoDraftError || c.dataset.photoDraftReady), {
+      timeout: 30000,
+    })
+    .toBe('true')
+  const preview = surface.locator('canvas[data-depth-draft]')
+  const native = await app.browserWindow(page)
+  const witness = async () => {
+    const box = (await main.boundingBox())!
+    const input = await native.evaluate(async (win, box) => {
+      const pixels = await win.capturePage({
+        x: Math.round(box.x + box.width / 2) - 90,
+        y: Math.round(box.y + box.height / 2) - 60,
+        width: 180,
+        height: 120,
+      })
+      return pixels.resize({ width: 90, height: 60 }).toBitmap().toString('base64')
+    }, box)
+    const data = Buffer.from(input, 'base64')
+    expect(data.length).toBeGreaterThan(0)
+    return data
+  }
+  const initial = await main.getAttribute('data-preview-request-id')
+  const slider = panel.getByRole('slider', { name: 'Background blur', exact: true })
+  await slider.scrollIntoViewIfNeeded()
+  const box = (await slider.boundingBox())!
+  const at = (t: number) => page.mouse.move(box.x + box.width * t, box.y + box.height / 2)
+  await at(0.5)
+  await page.mouse.down()
+  let final: Buffer
+  try {
+    await at(0.8)
+    await expect(preview).toBeVisible()
+    const first = await preview.evaluate(async (c) => {
+      await (c as HTMLCanvasElement)
+        .getContext('webgpu')!
+        .getConfiguration()!
+        .device.queue.onSubmittedWorkDone()
+      return JSON.parse(c.dataset.depthDraft!)
+    })
+    expect(first.photoId).toBe(raw.id)
+    expect(JSON.parse(first.recipe).background).toBe(Number(await slider.inputValue()))
+    const strong = await witness()
+    await at(0.25)
+    await expect
+      .poll(() => preview.evaluate((c) => JSON.parse(c.dataset.depthDraft!).serial))
+      .toBeGreaterThan(first.serial)
+    await preview.evaluate(async (c) => {
+      await (c as HTMLCanvasElement)
+        .getContext('webgpu')!
+        .getConfiguration()!
+        .device.queue.onSubmittedWorkDone()
+      await new Promise(requestAnimationFrame)
+    })
+    final = await witness()
+    expect(final.equals(strong)).toBe(false)
+    await expect(main).toHaveAttribute('data-preview-request-id', initial!)
+  } finally {
+    await page.mouse.up()
+  }
+  await expect(main).not.toHaveAttribute('data-preview-request-id', initial!, { timeout: 30000 })
+  await expect(surface).toHaveAttribute('data-ready', 'true', { timeout: 60000 })
+  await expect(preview).toHaveCount(0)
+  await expect(main).toHaveAttribute('data-quality', 'normal')
+  const normal = await witness()
+  expect(normal).toHaveLength(final.length)
+  const error =
+    normal.reduce((sum, v, i) => sum + (i % 4 === 3 ? 0 : Math.abs(v - final[i])), 0) /
+    (normal.length * 0.75)
+  test.info().annotations.push({ type: 'depth-photo-error', description: String(error) })
+  expect(error).toBeLessThan(8)
+  expect(await page.evaluate((id) => window.irodori.getEditHistory(id), raw.id)).toEqual(saved)
+})
+
 test('cold Fit shows the saved eight-mask RAW before native detail without caching the draft', async ({
   irodori,
 }) => {

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   depthLimits,
   type DepthAction,
+  type DepthControls,
   type DepthDraft,
   type DepthStroke,
   type DepthView,
@@ -34,6 +35,12 @@ export function useDepthBlur(
     [sample, setSample] = useState<number | null>(null)
   const [requestedView, setRequestedView] = useState<DepthView | null>(null)
   const switching = useRef<{ view: DepthView } | null>(null)
+  const [feedback, setFeedback] = useState<{
+    draftId: string
+    generation: number
+    controls: DepthControls
+    released: boolean
+  }>()
   const held = useRef<{ photoId: string; id: string } | null>(null),
     working = useRef<object | null>(null),
     draws = useRef<StrokeQueue | null>(null),
@@ -46,8 +53,22 @@ export function useDepthBlur(
     current.current = value
     setDraft(value)
   }
+  const previewControls = useCallback((patch?: Partial<DepthControls>) => {
+    const base = current.current
+    if (!base || base.view !== 'photo' || base.owner !== 'editor' || !patch) {
+      setFeedback(undefined)
+      return
+    }
+    setFeedback({
+      draftId: base.draftId,
+      generation: base.generation,
+      controls: { ...base.controls, ...patch },
+      released: false,
+    })
+  }, [])
   useEffect(() => {
     const release = () => {
+      setFeedback(undefined)
       setError('')
       setTool('brush')
       setSample(null)
@@ -179,12 +200,21 @@ export function useDepthBlur(
     if (!target || target.owner !== 'editor') return
     if (action.kind === 'draw') return draw(target, action.stroke)
     if (working.current) return
+    if (action.kind === 'controls' && target.view === 'photo')
+      setFeedback((prior) =>
+        prior?.draftId === target.draftId && prior.generation === target.generation
+          ? { ...prior, controls: action.controls, released: true }
+          : undefined,
+      )
+    else setFeedback(undefined)
     const operation = {}
     working.current = operation
     setActivity('action')
     setError('')
     try {
-      return await send(target, action)
+      const reply = await send(target, action)
+      if (!reply?.draft) setFeedback(undefined)
+      return reply
     } finally {
       if (working.current === operation) {
         working.current = null
@@ -193,6 +223,7 @@ export function useDepthBlur(
     }
   }
   async function show(view: DepthView) {
+    setFeedback(undefined)
     const target = current.current
     if (!target || target.owner !== 'editor') return
     if (switching.current) {
@@ -232,6 +263,8 @@ export function useDepthBlur(
   }
   return {
     draft: draft?.photoId === photoId ? draft : null,
+    feedback: feedback?.draftId === draft?.draftId ? feedback : undefined,
+    previewControls,
     view: requestedView ?? draft?.view,
     switching: requestedView !== null,
     show,

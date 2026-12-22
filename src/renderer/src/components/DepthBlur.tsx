@@ -12,6 +12,7 @@ function DepthNumber({
   min = 0,
   max = 100,
   change,
+  preview,
   disabled,
 }: {
   label: string
@@ -19,6 +20,7 @@ function DepthNumber({
   min?: number
   max?: number
   change: (n: number) => void
+  preview?: (n?: number) => void
   disabled: boolean
 }) {
   const [pending, setPending] = useState<number | null>(null),
@@ -39,12 +41,16 @@ function DepthNumber({
       onChange={(v) => {
         latest.current = v
         setPending(v)
+        preview?.(v)
       }}
       onCommit={() => {
         if (latest.current !== null) change(latest.current)
         clear()
       }}
-      onCancel={clear}
+      onCancel={() => {
+        preview?.()
+        clear()
+      }}
     />
   )
 }
@@ -92,7 +98,13 @@ export function DepthBlur({
               </button>
             ))}
           </div>
-          <DepthFocusRange key={draft.draftId} draft={draft} busy={busy} onCommit={change} />
+          <DepthFocusRange
+            key={draft.draftId}
+            draft={draft}
+            busy={busy}
+            onCommit={change}
+            onPreview={depth.previewControls}
+          />
           <button
             disabled={locked}
             aria-pressed={depth.tool === 'focus'}
@@ -110,6 +122,9 @@ export function DepthBlur({
             label="Background blur"
             value={draft.controls.background}
             disabled={locked}
+            preview={(background) =>
+              depth.previewControls(background === undefined ? undefined : { background })
+            }
             change={(background) => change({ background })}
           />
           <label>

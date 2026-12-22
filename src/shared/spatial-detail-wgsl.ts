@@ -48,6 +48,35 @@ export function packResidentDetailTile(
     source,
     operation === 'noise' ? (noise.active ? NOISE_HALO : 0) : sharp.active ? sharp.support : 0,
   )
+  return detailParameters(image, tile, source, noise, sharp, primaries, operation)
+}
+
+/** A resident, display-only Photo projection has no per-tile CPU windows.
+ * The complete, uncropped mip is both input and output domain. */
+export function packDetailProjection(
+  image: DetailSize,
+  noise: CompiledNoiseReduction,
+  sharp: CompiledDetailSharpening,
+  operation: 'noise' | 'sharpen',
+) {
+  if (
+    ![image.width, image.height].every((v) => Number.isSafeInteger(v) && v > 0) ||
+    image.width * image.height > 524288
+  )
+    throw new Error('Invalid Depth Photo projection grid.')
+  const region = { ...image, left: 0, top: 0 }
+  return detailParameters(image, region, region, noise, sharp, 'rec2020', operation)
+}
+
+function detailParameters(
+  image: DetailSize,
+  tile: DetailRectangle,
+  source: DetailRectangle,
+  noise: CompiledNoiseReduction,
+  sharp: CompiledDetailSharpening,
+  primaries: ColorPrimaries,
+  operation: 'noise' | 'sharpen',
+) {
   const result = new Float32Array(DETAIL_GPU_PARAMETER_BYTES / 4),
     luminance = detailLuminance(primaries)
   result.set([
