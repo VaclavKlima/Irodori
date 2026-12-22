@@ -1,5 +1,156 @@
 import { build } from 'esbuild'
 import { test, expect } from './electron.fixture'
+import { generatedMask } from './helpers/generated-mask'
+
+// Use the real presenter, atlas decoder, GL fences and two synthetic prepared
+// planes. The left mask is outside the Texture union. A mixed clipping strip
+// there cannot be repaired by drawing the prepared overlay on the right.
+for (const scenario of ['atlas', 'clipping', 'retirement'] as const)
+  test(`ordered draft isolates ${scenario} across delayed GPU work`, async ({
+    irodori: { page },
+  }) => {
+    test.setTimeout(90000)
+    const png = generatedMask(128, 192, (x) => (x >= 96 ? 255 : 0))
+    const bundle = await build({
+      stdin: {
+        resolveDir: process.cwd(),
+        contents: `
+import {PreviewPresenter} from './src/renderer/src/preview/presenter'
+import {neutralAdjustments,srgbTransform,adjustmentPixelKey} from './src/shared/adjustments'
+import {neutralMaskLight,neutralMaskColor,neutralMaskEdge} from './src/shared/masks'
+import {identityMaskGeometry} from './src/shared/mask-geometry'
+import {snapshotPreviewAdjustments,withPreviewValues} from './src/renderer/src/preview/preview-adjustments'
+window.exercise=async (scenario,base)=>{
+ const size={width:128,height:192},n=size.width*size.height
+ const data=new Float32Array(n*4),union=new Float32Array(n)
+ for(let i=0;i<n;i++){data.set([.68,.64,.65,1],i*4);union[i]=Number(i%128>=96)}
+ const files=new Map(),fetch=window.fetch
+ const hash=async b=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',b))].map(x=>x.toString(16).padStart(2,'0')).join('')
+ const plane=async array=>{
+   const bytes=new Uint8Array(array.buffer),sha256=await hash(bytes),url='https://irodori.invalid/'+sha256
+   files.set(url,bytes)
+   const strips=[]
+   for(let i=0;i<3;i++){const part=bytes.subarray(i*bytes.length/3,(i+1)*bytes.length/3)
+     strips.push({byteLength:part.length,sha256:await hash(part)})}
+   return {url,sha256,byteLength:bytes.length,strips}
+ }
+ const candidate=await plane(data),coverage=await plane(union)
+ window.fetch=(url,options)=>files.has(url)?Promise.resolve(new Response(files.get(url),{headers:{'content-length':String(files.get(url).length)}})):fetch.call(window,url,options)
+ const root=()=>({id:crypto.randomUUID(),enabled:true,inverted:false,name:'fixture',head:null,strokes:[],edge:neutralMaskEdge,light:neutralMaskLight,color:neutralMaskColor})
+ const texture={...root(),texture:25,base}
+ const local={...root(),light:{...neutralMaskLight,contrast:1},gradient:{kind:'linear',start:{x:.5,y:.5},end:{x:.1,y:.5}}}
+ const params=snapshotPreviewAdjustments({...neutralAdjustments,localMasks:scenario==='clipping'?[local,texture]:[texture],maskGeometry:identityMaskGeometry(128,192)})
+ const overlay={key:'a'.repeat(64),context:'b'.repeat(64),consumed:'global-and-local-point-v1',parentSha256:candidate.sha256,
+   pointKey:adjustmentPixelKey(params),candidate,union:coverage}
+ const owner={epoch:1,target:1,photoId:'draft',revision:1}
+ const until=async(test,label)=>{const end=performance.now()+8000;while(!test()){
+   if(performance.now()>end)throw Error('Timed out: '+label);await new Promise(r=>setTimeout(r,5))}}
+ const decode=HTMLImageElement.prototype.decode
+ const run=async mode=>{
+   const canvas=document.createElement('canvas'),budget={gpuBytes:2*1024**3,editorAdapter:null,reservedSlot:true}
+   let failure='',clip,release
+   const fail=e=>{if(e)failure=e}
+   const p=new PreviewPresenter(canvas,budget,fail,undefined,undefined,undefined,fail,undefined,m=>{if(m)clip=m.levels[0].data},fail)
+   const gl=canvas.getContext('webgl2'),wait=gl.clientWaitSync.bind(gl)
+   const scale=1/devicePixelRatio
+   const draw=()=>p.draw(size,{width:size.width*scale,height:size.height*scale},{scale,fit:true,x:0,y:0},params)
+   try{
+     p.setWorking({...size,data,transform:srgbTransform,sourceSha256:candidate.sha256,preparedMasks:overlay})
+     draw()
+     await until(()=>failure||canvas.dataset.histogramSamples,'initial draw')
+     if(failure||!p.draft)throw Error(failure||canvas.dataset.textureDraftError||'not admitted')
+     if(scenario==='clipping'){
+       let gate=0,reads=0
+       const read=gl.readPixels.bind(gl)
+       gl.readPixels=(...args)=>{if(args[2]===128&&args[3]===64)reads++;return read(...args)}
+       gl.clientWaitSync=(...args)=>gate&&reads===gate?gl.TIMEOUT_EXPIRED:wait(...args)
+       gate=mode==='interrupt'?1:0
+       p.setClippingEnabled(true,'confirmed')
+       draw()
+       if(gate){
+         await until(()=>reads===1,'first strip')
+         p.drawTextureDraft({...params,localMasks:withPreviewValues(params.localMasks,local.id,{light:{...local.light,exposureEv:1}})},owner)
+         await until(()=>canvas.dataset.textureDraft,'point update')
+         gate=2
+         await until(()=>reads>=2||!p.clippingBusy,'next strip or invalidation')
+         p.endTextureDraft()
+         draw()
+         gate=0
+       }
+       await until(()=>failure||clip,'clipping')
+       if(failure)throw Error(failure)
+       return {digest:canvas.dataset.clippingMaskSha256,pixels:[...clip]}
+     }
+     if(scenario==='retirement'){
+        const resize=()=>p.checkSize(6000,4000,64/3,{width:3840,height:2160})
+        p.preparedGpuBytes=640000000
+        budget.gpuBytes=1180*1024**2
+        const warm=p.draftBytes
+        p.draftBytes=0;resize();p.draftBytes=warm
+        budget.gpuBytes=2*1024**3
+        p.drawTextureDraft({...params,exposureEv:1},owner)
+        await until(()=>{
+          const atlas=p.draftMaskAtlas??p.localMaskBaseAtlas
+          return atlas?.texture&&!atlas.pending&&atlas.bytes>=128*192
+        },'atlas')
+        p.endTextureDraft()
+        const extra=p.draftMaskReservation??p.localMaskBaseReservation
+        extra.vramBytes=28176000
+        p.draftBytes=30000000
+        budget.gpuBytes=1180*1024**2
+        resize()
+        budget.gpuBytes=1024**3
+        let refused=false
+        try{resize()}catch{refused=true}
+        return {refused,retired:!p.draft}
+     }
+     let decoding=false
+     const pause=new Promise(r=>{release=r})
+     HTMLImageElement.prototype.decode=async function(){decoding=true;await pause;if(mode==='error')throw Error('injected decode');return decode.call(this)}
+     p.drawTextureDraft({...params,exposureEv:1},owner)
+     await until(()=>decoding,'real PNG decode')
+     if(mode==='reverse')p.drawTextureDraft({...params,exposureEv:-1},owner)
+     if(mode==='release'||mode==='reverse')p.commitTextureDraft()
+     if(mode==='cancel')p.endTextureDraft()
+     if(mode==='depart')p.dispose()
+     release()
+     if(!['cancel','depart','error'].includes(mode))await until(()=>canvas.dataset.textureDraft,'single input '+mode)
+     else await until(()=>p.disposed||canvas.dataset.textureDraftError||failure||!p.draftGesture,'retired')
+     await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))
+     if(failure)throw Error(failure)
+     return canvas.dataset.textureDraft?JSON.parse(canvas.dataset.textureDraft).exposure:null
+   }finally{
+      release?.();gl.clientWaitSync=wait;HTMLImageElement.prototype.decode=decode;p.dispose();await p.whenDisposed
+   }
+ }
+ try{
+   if(scenario==='clipping'){
+     const normal=await run('normal'),interrupted=await run('interrupt')
+     return {same:normal.digest===interrupted.digest&&normal.pixels.length===n&&normal.pixels.every((x,i)=>x===interrupted.pixels[i])}
+   }
+   if(scenario==='retirement')return await run('budget')
+   const values=[]
+   for(const mode of ['held','release','reverse','cancel','depart','error'])values.push(await run(mode))
+   return values
+ }finally{window.fetch=fetch}
+}`,
+      },
+      bundle: true,
+      format: 'iife',
+      write: false,
+    })
+    await page.evaluate(bundle.outputFiles[0].text)
+    const result = await page.evaluate(
+      ({ scenario, png }) =>
+        (
+          window as unknown as { exercise: (scenario: string, base: unknown) => Promise<unknown> }
+        ).exercise(scenario, png),
+      { scenario, png },
+    )
+    if (scenario === 'atlas') expect(result).toEqual([1, 1, -1, null, null, null])
+    else if (scenario === 'clipping') expect(result).toEqual({ same: true })
+    else expect(result).toEqual({ retired: true, refused: true })
+  })
 
 // Independent scalar reference, using full image coordinates and separable
 // [1 3 3 1] downsampling. Keep the two contributing anchors unscaled until

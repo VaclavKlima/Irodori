@@ -490,24 +490,18 @@ export class DepthBlurService {
     rendition: 'sdr' | 'hdr' | 'draft-source',
     reservation?: ManagedImageBytes,
   ) {
-    const o = this.slot
-    const d = o?.draft
+    // The upstream projection contains neither controls nor strokes. Like
+    // the map reader it can follow a newer generation of this same draft.
+    // A native Photo reply still belongs to exactly one generation.
+    const projection = rendition === 'draft-source'
+    const { o, d } = this.visible(target)
     if (
-      !o ||
-      !d ||
-      !target ||
-      (!d.shown && o.owner !== 'editor') ||
-      target.photoId !== o.photoId ||
-      target.draftId !== o.id ||
-      target.expectedRevision !== d.state.expectedRevision ||
-      target.gridIdentity !== d.state.gridIdentity ||
-      target.generation !== d.state.generation ||
+      (!projection && target.generation !== d.state.generation) ||
       d.state.view !== 'photo' ||
       !validDepthId(token) ||
-      (rendition !== 'sdr' && rendition !== 'hdr' && rendition !== 'draft-source')
+      (rendition !== 'sdr' && rendition !== 'hdr' && !projection)
     )
       throw new Error('The requested Depth Blur photo preview is stale.')
-    const projection = rendition === 'draft-source'
     if (
       projection &&
       (o.owner !== 'editor' || d.source.processing.processing !== 'hdr-v1' || !reservation)
@@ -548,7 +542,8 @@ export class DepthBlurService {
         if (
           o.abort.signal.aborted ||
           d[slot] !== token ||
-          d.state.generation !== target.generation
+          d.state.view !== 'photo' ||
+          (!projection && d.state.generation !== target.generation)
         ) {
           await this.deps.frames.release(token)
           throw new Error('Depth Blur photo preview was superseded.')

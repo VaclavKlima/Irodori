@@ -163,7 +163,8 @@ export class PreviewPresenter {
         bitmap * 2 +
         canvas +
         this.creativeBytes * 3 +
-        this.localMaskBytes * 3 +
+        (this.localMaskBytes + this.draftMaskBytes) * 3 +
+        this.draftMaskReservation.ramBytes +
         this.localMaskBaseReservation.ramBytes +
         this.histogramBytes * 2 +
         this.preparedRamBytes +
@@ -176,7 +177,7 @@ export class PreviewPresenter {
         this.localMaskBaseReservation.vramBytes +
         this.histogramBytes +
         this.clippingReservation.vramBytes +
-        this.draftBytes +
+        this.optionalGpuBytes +
         this.preparedGpuBytes +
         this.retiringBeforeBytes,
     }
@@ -186,6 +187,16 @@ export class PreviewPresenter {
   private draftProgramSource?: string
   private draft?: RasterTextureDraft
   private draftBytes = 0
+  // The confirmed packet can still be sampled by later clipping strips.
+  private draftMaskAtlas?: WebGlMaskBaseAtlas
+  private draftMaskTexture?: WebGLTexture
+  private draftMaskUploaded?: PreviewMaskPlan
+  private draftMaskReservation = { ramBytes: 0, vramBytes: 0 }
+  private draftMaskBytes = 0
+  private draftDrain?: Promise<void>
+  private get optionalGpuBytes() {
+    return this.draftBytes + this.draftMaskBytes + this.draftMaskReservation.vramBytes
+  }
   private draftGesture?: string
   private pendingTexture?: () => void
   private releasedDraft = false
@@ -487,6 +498,25 @@ export class PreviewPresenter {
   }
   private discardDraft() {
     this.endTextureDraft()
+    if (!this.draft && !this.draftMaskAtlas) return
+    const bytes = {
+      ramBytes: this.draftMaskBytes * 3 + this.draftMaskReservation.ramBytes,
+      vramBytes: this.optionalGpuBytes,
+    }
+    this.draftMaskAtlas?.dispose()
+    const drain = Promise.all([glCompletion(this.gl!), this.draftMaskAtlas?.whenDisposed]).then(
+      () => {
+        if (this.draftDrain === drain) this.draftDrain = undefined
+      },
+    )
+    this.draftDrain = drain
+    imageResourceOwners.register(() => bytes).retire(drain)
+    if (this.draftMaskTexture) this.gl!.deleteTexture(this.draftMaskTexture)
+    this.draftMaskAtlas = undefined
+    this.draftMaskTexture = undefined
+    this.draftMaskUploaded = undefined
+    this.draftMaskBytes = 0
+    this.draftMaskReservation = { ramBytes: 0, vramBytes: 0 }
     this.draft?.dispose()
     this.draft = undefined
     this.draftBytes = 0
@@ -510,14 +540,14 @@ export class PreviewPresenter {
         this.localMaskBaseReservation.vramBytes +
         this.histogramBytes +
         this.clippingReservation.vramBytes +
-        this.draftBytes +
+        this.optionalGpuBytes +
         this.preparedGpuBytes +
         this.retiringBeforeBytes,
     )
     const budget = this.budget!
     let reserved = budget.reservedSlot ? 0 : liveRendererImageBytes(this.imageOwner).vramBytes
     if (this.draft && required > budget.gpuBytes - reserved) {
-      required -= this.draftBytes
+      required -= this.optionalGpuBytes
       this.discardDraft()
     }
     const shortfall = required - (budget.gpuBytes - reserved)
@@ -850,6 +880,7 @@ export class PreviewPresenter {
     const gl = this.gl!
     if (
       this.draft ||
+      this.draftDrain ||
       this.draftDeclined ||
       !this.draftProgramSource ||
       !this.preparedOverlay ||
@@ -873,12 +904,8 @@ export class PreviewPresenter {
         Math.ceil(packet.packed.byteLength / (16 * MASK_GPU_TEXTURE_WIDTH)) *
         16 *
         MASK_GPU_TEXTURE_WIDTH
-      const extra =
-        Math.max(0, packetBytes - this.localMaskBytes) +
-        Math.max(
-          0,
-          packet.atlas.bytes + packet.atlas.uploadBytes - this.localMaskBaseReservation.vramBytes,
-        )
+      const shared = this.localMaskBaseAtlas?.has(packet.atlas)
+      const extra = packetBytes + (shared ? 0 : packet.atlas.bytes + packet.atlas.uploadBytes)
       const required = Math.max(
         this.imageBytes().vramBytes,
         rasterPreviewGpuBytes(
@@ -896,6 +923,12 @@ export class PreviewPresenter {
       if (required + extra + plan.bytes + reserved > this.budget.gpuBytes) return
       this.draft = new RasterTextureDraft(gl, this.draftProgramSource, plan)
       this.draftBytes = plan.bytes
+      this.draftMaskBytes = packetBytes
+      if (!shared)
+        this.draftMaskReservation = {
+          ramBytes: packet.atlas.decodeBytes + packet.atlas.uploadBytes,
+          vramBytes: packet.atlas.bytes + packet.atlas.uploadBytes,
+        }
     } catch (error) {
       this.discardDraft()
       if (gl.isContextLost()) throw error
@@ -926,12 +959,19 @@ export class PreviewPresenter {
     })
     const local = numeric && snapshot.localMasks![numeric.index]
     if (local && (!local.enabled || (local.texture && !numeric.base[numeric.index].texture))) return
-    this.draftGesture ??= crypto.randomUUID()
+    const gesture = (this.draftGesture ??= crypto.randomUUID())
     const draft = this.draft
     const captured = { ...owner }
     const draw = () => {
-      this.pendingTexture = undefined
-      if (this.view !== base || draft !== this.draft || !this.draftGesture) return
+      if (
+        this.pendingTexture !== draw ||
+        this.view !== base ||
+        draft !== this.draft ||
+        gesture !== this.draftGesture ||
+        this.disposed ||
+        this.comparison.mode !== 'after'
+      )
+        return
       try {
         this.render(base.image, base.viewport, base.view, snapshot, { draft, owner: captured })
       } catch (error) {
@@ -1056,7 +1096,7 @@ export class PreviewPresenter {
         ? this.localMaskPlans.prepare(parameters, image, !!draft)
         : undefined
     const masks = !!maskPlan
-    this.localMaskBaseKey = maskPlan?.atlas.key ?? ''
+    if (!draft) this.localMaskBaseKey = maskPlan?.atlas.key ?? ''
     const gl = this.gl,
       colour =
         prepareCreativeColor(parameters) ??
@@ -1080,29 +1120,50 @@ export class PreviewPresenter {
       return
     }
     const dpr = window.devicePixelRatio || 1
+    let atlas: WebGlMaskBaseAtlas | undefined
     if (gl && creative) {
       const plan = maskPlan?.atlas ?? emptyMaskAtlas
-      this.localMaskBaseAtlas ??= new WebGlMaskBaseAtlas(gl)
-      this.localMaskBaseReservation = {
-        ramBytes: plan.decodeBytes + plan.uploadBytes,
-        vramBytes: Math.max(plan.bytes, this.localMaskBaseAtlas.bytes) + plan.uploadBytes,
-      }
+      atlas =
+        draft && !this.localMaskBaseAtlas?.has(plan)
+          ? (this.draftMaskAtlas ??= new WebGlMaskBaseAtlas(gl))
+          : (this.localMaskBaseAtlas ??= new WebGlMaskBaseAtlas(gl))
+      if (!draft)
+        this.localMaskBaseReservation = {
+          ramBytes: plan.decodeBytes + plan.uploadBytes,
+          vramBytes: Math.max(plan.bytes, atlas.bytes) + plan.uploadBytes,
+        }
+      if (atlas === this.draftMaskAtlas)
+        this.draftMaskReservation = {
+          ramBytes: plan.decodeBytes + plan.uploadBytes,
+          vramBytes: Math.max(plan.bytes, atlas.bytes) + plan.uploadBytes,
+        }
       this.checkSize(image.width, image.height, ((16 * 4) / 3) * (this.beforeSource ? 2 : 1))
-      const ready = this.localMaskBaseAtlas.ready(
+      if (draft && draft !== this.draft) return
+      const ready = atlas.ready(
         plan,
         () => {
           const latest = this.view
           if (latest && !this.disposed) {
             try {
-              this.redrawLatest()
+              if (draft) {
+                if (this.draft === draft) this.pendingTexture?.()
+              } else this.redrawLatest()
             } catch (error) {
               this.lost(String(error))
             }
           }
         },
-        this.lost,
+        draft
+          ? (reason) => {
+              if (this.disposed || draft !== this.draft) return
+              this.canvas.dataset.textureDraftError = reason
+              this.draftDeclined = true
+              this.discardDraft()
+              this.redrawLatest()
+            }
+          : this.lost,
       )
-      this.canvas.dataset.localMasksLoading = String(!ready)
+      if (!draft) this.canvas.dataset.localMasksLoading = String(!ready)
       if (!ready) {
         // A numeric gesture can activate an atlas for the first time.
         // Keep the already painted Fit, never an unmasked interim draw.
@@ -1124,6 +1185,15 @@ export class PreviewPresenter {
         this.working ? RASTER_FLOAT_MIP_BYTES_PER_PIXEL : 16 / 3,
         { width, height },
       )
+    if (this.draftDrain && (this.canvas.width !== width || this.canvas.height !== height)) {
+      const waiting = this.view
+      void this.draftDrain
+        .then(() => {
+          if (!this.disposed && waiting === this.view) this.redrawLatest()
+        })
+        .catch((error) => this.lost(String(error)))
+      return
+    }
     if (this.canvas.width !== width) this.canvas.width = width
     if (this.canvas.height !== height) this.canvas.height = height
     if (gl && program) {
@@ -1136,15 +1206,18 @@ export class PreviewPresenter {
         gl.uniform1i(location('clippingPass'), 0)
         gl.uniform1i(location('localMasksActive'), Number(masks))
         gl.activeTexture(gl.TEXTURE3)
-        gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.localMaskBaseAtlas!.texture!)
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlas!.texture!)
         gl.uniform1i(location('localMaskBaseAtlas'), 3)
         if (maskPlan) {
           gl.activeTexture(gl.TEXTURE2)
-          this.localMaskTexture ??= gl.createTexture() ?? undefined
-          if (!this.localMaskTexture) throw new Error('Local mask GPU texture allocation failed.')
-          gl.bindTexture(gl.TEXTURE_2D, this.localMaskTexture)
-          if (this.localMaskUploaded !== maskPlan) {
-            const writes = maskValueWrites(this.localMaskUploaded, maskPlan)
+          const texture = draft
+            ? (this.draftMaskTexture ??= gl.createTexture() ?? undefined)
+            : (this.localMaskTexture ??= gl.createTexture() ?? undefined)
+          if (!texture) throw new Error('Local mask GPU texture allocation failed.')
+          gl.bindTexture(gl.TEXTURE_2D, texture)
+          const uploaded = draft ? this.draftMaskUploaded : this.localMaskUploaded
+          if (uploaded !== maskPlan) {
+            const writes = maskValueWrites(uploaded, maskPlan)
             if (writes) {
               for (const { offset, data } of writes) {
                 const texel = offset / 4
@@ -1166,12 +1239,14 @@ export class PreviewPresenter {
                 data = new Float32Array(height * MASK_GPU_TEXTURE_WIDTH * 4)
               if (height > gl.getParameter(gl.MAX_TEXTURE_SIZE))
                 throw new Error('Local mask geometry exceeds GPU texture limits.')
-              this.localMaskBytes = data.byteLength
+              if (draft) this.draftMaskBytes = data.byteLength
+              else this.localMaskBytes = data.byteLength
               this.checkSize(
                 image.width,
                 image.height,
                 ((16 * 4) / 3) * (this.beforeSource ? 2 : 1),
               )
+              if (draft && draft !== this.draft) return
               data.set(packed)
               gl.texImage2D(
                 gl.TEXTURE_2D,
@@ -1187,7 +1262,8 @@ export class PreviewPresenter {
               gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
               gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
             }
-            this.localMaskUploaded = maskPlan
+            if (draft) this.draftMaskUploaded = maskPlan
+            else this.localMaskUploaded = maskPlan
           }
           gl.uniform1i(location('localMaskData'), 2)
         }
@@ -1350,6 +1426,7 @@ export class PreviewPresenter {
       // Drafts never advance normal receipts, geometry, analysis or the
       // prepared overlay. The original drawing buffer can stay for handoff.
       if (feedback) {
+        this.pendingTexture = undefined
         const numeric = previewValues(parameters.localMasks)
         const local = numeric && parameters.localMasks![numeric.index]
         this.canvas.dataset.textureDraft = JSON.stringify({
@@ -1691,7 +1768,14 @@ export class PreviewPresenter {
           this.clippingQuery = query
           try {
             gl.useProgram(program)
+            // A draft or asynchronous atlas upload can change bindings
+            // between strips. Analysis samples only the confirmed packet.
+            gl.activeTexture(gl.TEXTURE0)
+            gl.bindTexture(gl.TEXTURE_2D, this.texture!)
+            gl.activeTexture(gl.TEXTURE2)
+            gl.bindTexture(gl.TEXTURE_2D, this.localMaskTexture ?? null)
             gl.activeTexture(gl.TEXTURE3)
+            gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.localMaskBaseAtlas!.texture!)
             gl.bindTexture(gl.TEXTURE_2D, this.clippingTarget!)
             gl.texImage2D(
               gl.TEXTURE_2D,
@@ -1815,12 +1899,15 @@ export class PreviewPresenter {
     if (!this.releasedDraft) this.endTextureDraft()
     this.drafts.invalidate()
     this.localMaskBaseAtlas?.dispose()
+    this.draftMaskAtlas?.dispose()
     const gl = this.gl,
       drained = Promise.all([
         gl ? glCompletion(gl) : Promise.resolve(),
         this.histogramWork ?? Promise.resolve(),
         this.clippingWork ?? Promise.resolve(),
         this.localMaskBaseAtlas?.whenDisposed ?? Promise.resolve(),
+        this.draftMaskAtlas?.whenDisposed,
+        this.draftDrain,
         this.preparedWork?.catch(() => undefined) ?? Promise.resolve(),
         this.preparedOverlay?.dispose() ?? Promise.resolve(),
       ]).then(() => undefined)
@@ -1843,6 +1930,7 @@ export class PreviewPresenter {
     if (this.texture) this.gl?.deleteTexture(this.texture)
     if (this.beforeTexture) this.gl?.deleteTexture(this.beforeTexture)
     if (this.localMaskTexture) this.gl?.deleteTexture(this.localMaskTexture)
+    if (this.draftMaskTexture) this.gl?.deleteTexture(this.draftMaskTexture)
     if (this.histogramTarget) this.gl?.deleteTexture(this.histogramTarget)
     if (this.histogramFramebuffer) this.gl?.deleteFramebuffer(this.histogramFramebuffer)
     if (this.histogramReadback) this.gl?.deleteBuffer(this.histogramReadback)

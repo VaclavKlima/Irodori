@@ -37,6 +37,10 @@ export function useDepthPhotoDraft(
   const [presenter, setPresenter] = useState<Surface>()
   const [failure, setFailure] = useState('')
   const current = useRef<Surface | undefined>(undefined)
+  // An accepted control edit retires the normal canvas, not the verified
+  // upstream image. Keep the last displayed identity only for this surface.
+  const anchor = useRef<string | undefined>(undefined)
+  const gesture = useRef<PhotoGesture | undefined>(undefined)
   const enabled =
     allowed &&
     draft.owner === 'editor' &&
@@ -67,6 +71,8 @@ export function useDepthPhotoDraft(
     let active: Surface | undefined
     const fail = (reason: unknown) => {
       if (signal.aborted) return
+      anchor.current = undefined
+      gesture.current = undefined
       hide()
       active?.close()
       active = undefined
@@ -116,6 +122,8 @@ export function useDepthPhotoDraft(
     return () => {
       controller.abort()
       current.current = undefined
+      anchor.current = undefined
+      gesture.current = undefined
       hide()
       active?.close()
       setPresenter(undefined)
@@ -126,32 +134,41 @@ export function useDepthPhotoDraft(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, draft.draftId, draft.gridIdentity, mapKey, state, parameters, target.generation])
 
-  const gesture = useRef<PhotoGesture>(undefined)
   const feedback = depth.feedback
   useLayoutEffect(() => {
     const c = canvas.current
-    if (!enabled || !c || !presenter || presenter !== current.current || !feedback || !source) {
+    if (!enabled || !c || !presenter || presenter !== current.current || !source) {
       gesture.current = undefined
       hide()
       return
     }
-    const accepted =
-      draft.generation === feedback.generation + 1 &&
-      feedback.released &&
-      JSON.stringify(draft.controls) === JSON.stringify(feedback.controls)
-    if (accepted && !photoReady) return
-    if (
-      draft.generation !== feedback.generation ||
-      source.generation !== draft.generation ||
-      !photoReady ||
-      !main.current?.dataset.presentedSourceIdentity ||
-      String(target.generation) !== main.current.dataset.targetGeneration
-    ) {
+    if (photoReady) {
+      const data = main.current?.dataset
+      anchor.current =
+        data?.targetGeneration === String(target.generation)
+          ? data.presentedSourceIdentity
+          : undefined
+    }
+    const identity = anchor.current
+    const live = feedback?.generation === draft.generation ? feedback : undefined
+    // Never use an old corrected map for a different stroke generation.
+    // During the short surface refresh keep the last submitted photo.
+    if (source.generation !== draft.generation && !photoReady) {
+      if (gesture.current) gesture.current.pending = undefined
+      return
+    }
+    if (!identity || (!live && (photoReady || !gesture.current))) {
       gesture.current = undefined
       hide()
       return
     }
-    const identity = main.current.dataset.presentedSourceIdentity
+    // Escape in a second gesture restores the preceding accepted controls
+    // while their native render is still outstanding.
+    const controls = live?.controls ?? draft.controls
+    const recipe = JSON.stringify(controls)
+    if (!live && gesture.current?.recipe === recipe) return
+    if (gesture.current?.generation !== draft.generation || gesture.current.source !== identity)
+      gesture.current = undefined
     const owner: PhotoGesture = (gesture.current ??= {
       id: crypto.randomUUID(),
       source: identity,
@@ -159,11 +176,6 @@ export function useDepthPhotoDraft(
       serial: 0,
       busy: false,
     })
-    if (owner.source !== identity || owner.generation !== draft.generation) {
-      hide()
-      return
-    }
-    const recipe = JSON.stringify(feedback.controls)
     // At most one outstanding preview plus one replaceable input. As in
     // the GL handoff, the last local value may submit immediately on release.
     owner.pending = undefined
@@ -173,7 +185,7 @@ export function useDepthPhotoDraft(
       owner.busy = true
       owner.recipe = recipe
       const serial = ++owner.serial
-      const submitted = presenter.draw(feedback.controls)
+      const submitted = presenter.draw(controls)
       c.hidden = false
       c.dataset.depthDraft = JSON.stringify({
         photoId: draft.photoId,
@@ -199,7 +211,7 @@ export function useDepthPhotoDraft(
         gesture.current = undefined
         setFailure(String(error))
       })
-    if (owner.busy && !feedback.released) owner.pending = run
+    if (owner.busy && live && !live.released) owner.pending = run
     else run()
   }, [feedback, draft, main, enabled, photoReady, presenter, source, target.generation])
   return {

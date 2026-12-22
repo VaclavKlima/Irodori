@@ -46,10 +46,14 @@ export class WebGlMaskBaseAtlas {
   whenDisposed: Promise<void> = Promise.resolve()
   constructor(private readonly gl: WebGL2RenderingContext) {}
 
+  has(plan: Plan) {
+    return !!this.texture && !this.disposed && !this.pending && !!this.matches?.(plan)
+  }
+
   ready(plan: Plan, completed: () => void, failed: (reason: string) => void): boolean {
     if (this.disposed) return false
     if (this.failure?.key === plan.key) throw this.failure.error
-    if (this.matches?.(plan) && this.texture && !this.pending) return true
+    if (this.has(plan)) return true
     if (
       plan.width > this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) ||
       plan.height > this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) ||
