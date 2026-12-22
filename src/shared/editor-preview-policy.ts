@@ -20,7 +20,14 @@ const linux: EditorPreviewPolicy = Object.freeze({
   interactiveFence: 'final',
 })
 
-const mac: EditorPreviewPolicy = Object.freeze({ ...reference, presentationCache: true })
+// Fit spans roughly 80–180 tiles on Retina. Keep one bounded submission
+// and its final fence, without selecting the experimental f32 transform.
+const mac: EditorPreviewPolicy = Object.freeze({
+  ...reference,
+  presentationCache: true,
+  tileBatch: 512,
+  interactiveFence: 'final',
+})
 
 /** AppInfo.platform is authoritative; null never infers a platform from browser hints. */
 export function selectEditorPreviewPolicy(platform: string | null): Readonly<EditorPreviewPolicy> {

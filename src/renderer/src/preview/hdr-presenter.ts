@@ -2456,7 +2456,13 @@ export class HdrPresenter {
   private run(): Promise<void> {
     if (this.activeRender) return this.activeRender
     if (this.comparisonWork) return Promise.resolve()
-    const work = this.renderNext()
+    // Let synchronous control updates replace one another before taking
+    // the single active slot. Never wait another RAF or drop a submitted
+    // interactive image just because a newer input is waiting.
+    const work =
+      this.finalInteractiveFence && !this.interactivePrecision
+        ? Promise.resolve().then(() => this.renderNext())
+        : this.renderNext()
     this.activeRender = work
     void work
       .finally(() => {
@@ -2496,7 +2502,8 @@ export class HdrPresenter {
         // Discarded frames retain rendering ownership until their deferred work drains.
         if (
           this.finalInteractiveFence &&
-          request.value.interactivePrecision &&
+          (request.value.interactivePrecision ||
+            (!this.interactivePrecision && request.intent === 'interactive')) &&
           !rendered?.completionFenced
         )
           await deviceQueue.onSubmittedWorkDone()
@@ -3137,7 +3144,9 @@ export class HdrPresenter {
     if (!valid) return undefined
     // Presentation has its own completion boundary; mapping an unrelated analysis
     // buffer must never delay an already sharp completed image.
-    const offscreenCompletionDeferred = this.finalInteractiveFence && interactivePrecision
+    const offscreenCompletionDeferred =
+      this.finalInteractiveFence &&
+      (interactivePrecision || (!this.interactivePrecision && request.intent === 'interactive'))
     if (offscreenCompletionDeferred) timings.offscreenFenceDeferred = 1
     else {
       const fencing = performance.now()
