@@ -467,6 +467,16 @@ test('a retained mask Fit cannot authorize native pixels or bypass a tighter adm
   const withoutFit = await prepareMaskStack(declined, job, signal, scratch, async () => {})
   expect(scratch.fit).toBeUndefined()
   expect(withoutFit.memory!.ramBytes).toBeLessThan(160 * 1024 ** 2)
+  const leased = info.outputPath('display-lease')
+  await mkdir(leased)
+  const withFit = await prepareMaskStack(leased, job, signal, {}, async (_, __, ___, allowed) => {
+    expect(allowed).toBe(true)
+    return true
+  })
+  expect(withFit.memory!.ramBytes - withoutFit.memory!.ramBytes).toBe(768 * 1024 ** 2)
+  expect(withFit.memory!.gpuBytes - withoutFit.memory!.gpuBytes).toBe(512 * 1024 ** 2)
+  expect(withFit.request!.stack.candidate.sha256).toBe(withoutFit.request!.stack.candidate.sha256)
+  expect(withFit.request!.stack.union.sha256).toBe(withoutFit.request!.stack.union.sha256)
   await prepareMaskStack(first, job, signal, scratch, async (read, _, session) => {
     expect(await read()).toBe(await read())
     expect(session).toBeDefined()

@@ -52,13 +52,18 @@ async function offerFit(
   jobId?: string,
 ) {
   signal.throwIfAborted()
+  let retained = false
   if (result)
     await publishInteractiveFit(
       output,
       result,
-      async (progress) => send({ type: 'first-surface', jobId, progress }),
+      async (progress) => {
+        retained = progress.status === 'interactive-fit' && !!progress.lease
+        send({ type: 'first-surface', jobId, progress })
+      },
       signal,
     )
+  return retained
 }
 
 const gpu = new RawGpuRenderer()
@@ -275,7 +280,7 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
               session,
               retainDisplay,
             )
-            await offerFit(data.output, result, controller.signal, data.jobId)
+            return offerFit(data.output, result, controller.signal, data.jobId)
           },
           () => gpu.mergeDevice(),
         ).finally(() => {

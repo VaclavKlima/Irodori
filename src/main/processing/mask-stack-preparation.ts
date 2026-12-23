@@ -142,7 +142,7 @@ export async function prepareMaskStack(
     admission: DetailAdmission,
     session?: MaskFitSession,
     retainDisplay?: boolean,
-  ) => Promise<void>,
+  ) => Promise<boolean | void>,
   borrow?: () => Promise<{ device: GPUDevice; adapter: string }>,
 ): Promise<MaskStackPreparationResult> {
   if (process.versions.electron)
@@ -175,7 +175,7 @@ export async function prepareMaskStack(
     job.domain === 'scene-linear' &&
     textureFitsWithDisplay(asset, overlap)
   )
-  const nativeAdmission = retainDisplay ? overlap : job.admission
+  const plannedAdmission = retainDisplay ? overlap : job.admission
   if ([candidatePath, unionPath].includes(resolve(asset.path)))
     throw new Error('Texture output must not overlap its immutable parent.')
   if (
@@ -220,7 +220,8 @@ export async function prepareMaskStack(
   const prefixBytes = count * 20
   const edgeBytes = 128 * 1024 ** 2
   const nativeBytes = asset.byteLength * 3 + count * 12 + metadataBytes
-  const remaining = nativeAdmission.policy.ram.effectiveBytes - nativeAdmission.reservation.ramBytes
+  const remaining =
+    plannedAdmission.policy.ram.effectiveBytes - plannedAdmission.reservation.ramBytes
   // Edges run before point processing; neither stage may have to compete
   // with a speculative checkpoint. A small crop still owns a full-size
   // coverage decode, packet, upload and encoded coverage on the point path.
@@ -248,7 +249,7 @@ export async function prepareMaskStack(
     ? Math.min(
         remaining -
           nativeBytes -
-          Math.max(pointBytes, edgeWorkingSet(asset, job.adjustments, nativeAdmission)),
+          Math.max(pointBytes, edgeWorkingSet(asset, job.adjustments, plannedAdmission)),
         job.domain === 'raster'
           ? rasterProofSpare(asset, job.adjustments, job.admission)
           : Infinity,
@@ -324,6 +325,9 @@ export async function prepareMaskStack(
       vramBytes: base.reservation.vramBytes,
     },
   })
+  // Scratch is planned against the possible overlap, but only a successful
+  // lease publication leaves a live display charge during composition.
+  let displayRetained = false
   if (
     preview &&
     job.interactiveFit &&
@@ -331,7 +335,7 @@ export async function prepareMaskStack(
     (!job.interactiveFit.primeOnly || scratch?.fit)
   ) {
     try {
-      await preview(
+      displayRetained = !!(await preview(
         readParent,
         reserve(
           (scratch?.fit ? fitBytes : 0) +
@@ -341,7 +345,8 @@ export async function prepareMaskStack(
         ),
         scratch?.fit,
         retainDisplay,
-      )
+      ))
+      if (displayRetained && !retainDisplay) throw new Error('Unadmitted Fit lease.')
     } finally {
       // Level zero, unsupported coverage and tight resource policies all
       // decline the optional pass. Never charge an empty session to native.
@@ -354,7 +359,7 @@ export async function prepareMaskStack(
     scratch.fit = undefined
   const admission = reserve(
     nativeBytes + nativeScratch + retainedMaskBytes({ fit: scratch?.fit }),
-    nativeAdmission,
+    displayRetained ? overlap : job.admission,
   )
   const pointJob: TexturePointJob = {
     width: asset.width,
