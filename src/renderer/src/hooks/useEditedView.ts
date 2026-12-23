@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import type { EditedViewRef, InteractiveFit } from '../../../shared/edited-view'
+import type { EditedViewRef, FitViewport, InteractiveFit } from '../../../shared/edited-view'
 import type { DisplayTarget } from '../../../shared/hdr'
 import {
   diskViewRef,
@@ -29,7 +29,8 @@ interface ViewRequest {
 export interface DisplayedView {
   input: ViewRequest
   slot: number
-  scope: string
+  scope?: string
+  editable?: boolean
   source: 'native' | 'gpu' | 'disk' | 'interactive-fit' | 'fit-cache'
 }
 
@@ -42,6 +43,7 @@ export function useEditedView(
   scope: string | undefined,
   eye: boolean,
   main: 'native' | 'cached' | undefined,
+  commit?: FitViewport & { photoId: string; baseRevision: number },
 ) {
   const [last, setLast] = useState<DisplayedView>()
   // The main presenter can restore the same cache entry before native upload.
@@ -54,10 +56,21 @@ export function useEditedView(
       last.input.view.key === input?.view.key &&
       last.input.revision === input.revision
     )
-  const held =
-    eye && input && !native && last && last.scope === scope && last.input.revision < input.revision
-      ? last
-      : undefined
+  // Keep the last confirmed pixels, never a partial input, underneath a
+  // local commit. Its replacement still needs its own revision and fence.
+  const holdPoint =
+    commit &&
+    last?.editable &&
+    last.input.revision === commit.baseRevision &&
+    last.input.view.photoId === commit.photoId &&
+    last.input.target.generation === commit.target.generation &&
+    last.input.view.dpr === commit.dpr &&
+    last.input.view.viewport.width === commit.viewport.width &&
+    last.input.view.viewport.height === commit.viewport.height &&
+    (!input || input.revision === commit.baseRevision + 1)
+  const holdEye =
+    eye && input && last && scope && last.scope === scope && last.input.revision < input.revision
+  const held = !native && (holdPoint || holdEye) ? last : undefined
   const slot = held ? 1 - held.slot : (last?.slot ?? 0)
   const lookup = native ? undefined : input
   const first = useEditedCanvas(
@@ -72,14 +85,17 @@ export function useEditedView(
   )
   const current = slot === 0 ? first.shown : second.shown
   const source = native ? 'native' : current?.source
-  if (scope && input?.confirmed && source) {
+  const editable = !!(input?.editableFit && current?.editable)
+  if ((scope || editable) && input?.confirmed && source) {
     if (
       last?.input.view.key !== input.view.key ||
       last.input.revision !== input.revision ||
       last.input.requestId !== input.requestId ||
+      last.editable !== editable ||
+      last.scope !== scope ||
       last.source !== source
     )
-      setLast({ input, scope, slot, source })
+      setLast({ input, scope, slot, source, editable })
   } else if (last && !held) setLast(undefined)
 
   const front = current || !held ? slot : held.slot

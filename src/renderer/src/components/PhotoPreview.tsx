@@ -1151,6 +1151,21 @@ function CurrentPhotoPreview({
   const confirmedView = eye && !confirmedEye ? undefined : nativeFit ? requestedView : earlyRequest
   const lookup = confirmedView ?? pendingView
   const lookupRevision = confirmedView ? confirmedEdits?.revision : eyeRequest?.revision
+  const pointViewport =
+    !hdrReady &&
+    !firstSurfaceReady &&
+    !cachedDisplayReady &&
+    !gpuError &&
+    !full.error &&
+    !suspended &&
+    !cropping &&
+    !draft &&
+    !eye &&
+    mode === 'after' &&
+    !hdrRanges &&
+    model.view.fit
+      ? { target: displayTarget, viewport: model.viewport, dpr }
+      : undefined
   const {
     canvases,
     front,
@@ -1172,6 +1187,13 @@ function CurrentPhotoPreview({
     eyeScope,
     !!eye,
     nativeFit ? (hdrReady ? 'native' : 'cached') : undefined,
+    pointViewport && localGestureCommit
+      ? {
+          ...pointViewport,
+          photoId: localGestureCommit.photoId,
+          baseRevision: localGestureCommit.baseRevision,
+        }
+      : undefined,
   )
   const editableFit =
     editedFrame?.editable &&
@@ -1201,19 +1223,7 @@ function CurrentPhotoPreview({
     editableFit,
     gesturing && !masks?.gesturing ? providedAdjustments : undefined,
     localGestureCommit,
-    !hdrReady &&
-      !firstSurfaceReady &&
-      !cachedDisplayReady &&
-      !gpuError &&
-      !full.error &&
-      !suspended &&
-      !cropping &&
-      !draft &&
-      mode === 'after' &&
-      model.view.fit &&
-      (!editedFrame || editableFit)
-      ? { target: displayTarget, viewport: model.viewport, dpr }
-      : undefined,
+    !editedFrame || editableFit || held ? pointViewport : undefined,
   )
   const early = fitPaint ? 'interactive-fit' : editedFrame?.source
   const earlyVisible = early !== undefined

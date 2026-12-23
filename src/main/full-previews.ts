@@ -218,7 +218,7 @@ interface Request {
   firstDecline?: string
   fitExtent?: Pick<FitViewport, 'viewport' | 'dpr'>
   cancelReopen?: () => void
-  converting?: FitEdit
+  lastFitEdit?: FitEdit
   fit?: {
     lease: string
     key: string
@@ -228,6 +228,12 @@ interface Request {
     expiry: ReturnType<typeof setTimeout>
   }
 }
+const sameFitPoint = (edit: FitEdit, point: Omit<FitEdit, 'serial'>) =>
+  edit.revision + 1 === point.revision &&
+  edit.exposureEv === point.exposureEv &&
+  JSON.stringify(edit.whiteBalance ?? { mode: 'as-shot' }) ===
+    JSON.stringify(point.whiteBalance ?? { mode: 'as-shot' })
+
 interface ComparisonOwner {
   id: string
   abort: AbortController
@@ -391,12 +397,7 @@ export class FullPreviews {
   }
   private acceptedPoint(request: Request, edit?: FitEdit) {
     const final = this.finalFit
-    return final?.request === request &&
-      edit &&
-      edit.revision + 1 === final.point.revision &&
-      edit.exposureEv === final.point.exposureEv &&
-      JSON.stringify(edit.whiteBalance ?? { mode: 'as-shot' }) ===
-        JSON.stringify(final.point.whiteBalance ?? { mode: 'as-shot' })
+    return final?.request === request && edit && sameFitPoint(edit, final.point)
       ? final.point
       : undefined
   }
@@ -430,7 +431,7 @@ export class FullPreviews {
     )
       return null
     let reply: InteractiveFit | null = null
-    request.converting = edit
+    request.lastFitEdit = edit
     this.redisplaying = fit
       .refresh(
         {
@@ -448,7 +449,6 @@ export class FullPreviews {
         reply = null
       })
       .finally(() => {
-        request.converting = undefined
         this.redisplaying = undefined
         if (this.acceptedPoint(request, edit)) this.finalFit?.finish()
         this.displayChanged()
@@ -2771,6 +2771,13 @@ export class FullPreviews {
               ),
             ),
         )
+        // The corrected source remains valid across a point edit. If its
+        // final frame is still converting, don't start an obsolete Detail
+        // job that would immediately be cancelled and take the worker down.
+        if (this.finalFit?.request === request) {
+          await this.finalFit.done
+          check()
+        }
       }
       if (!gridControls && detail.active && !base.detailSource) {
         if (flags.cachedOnly) return null
@@ -3539,7 +3546,8 @@ export class FullPreviews {
     if (request?.id !== id) return
     if (
       !point ||
-      !request.converting ||
+      !request.lastFitEdit ||
+      (!this.redisplaying && sameFitPoint(request.lastFitEdit, point)) ||
       !request.fit?.editable ||
       point.revision !== request.fit.revision + 1
     )
