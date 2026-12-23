@@ -28,7 +28,9 @@ import { prepareNativeRawExecutable } from './native-raw-executable'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { constants, setPriority } from 'node:os'
+import { fitBackingBytes } from '../shared/edited-view'
 import type {
+  FitReceipt,
   FullPreviewProcessor,
   FullPreviewResult,
   PreviewProcessor,
@@ -72,6 +74,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
   private warming?: Promise<PreviewWarmResult>
   private lifecycle = 0
   private busy = false
+  private converting = false
   private cooperativeJob?: { jobId: string; releaseFrame: boolean }
   private scratchBytes = 0
   get retainedMaskBytes() {
@@ -86,29 +89,64 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     output?: string,
   ) {
     const child = this.child
-    if (!child?.connected) return
+    if (!child?.connected || this.converting) return
+    const inline = output === undefined
+    const pipe = inline ? child.stdio[4] : undefined
+    const expected = inline ? fitBackingBytes(fit) : 0
+    if (inline && (!fit.edit || !expected || !pipe || !('readable' in pipe) || !pipe.readable))
+      return
+    this.converting = true
     const id = randomBytes(16).toString('hex')
     return new Promise<HdrFirstSurfaceProgress | undefined>((resolve, reject) => {
-      const finish = (progress?: HdrFirstSurfaceProgress) => {
+      let received = 0
+      let pixels: Uint8Array<ArrayBuffer> | undefined
+      let receipt: Extract<FitReceipt, { status: 'interactive-fit' }> | undefined
+      let done = false
+      const cleanup = () => {
+        done = true
         clearTimeout(timer)
         child.off('message', receive)
         child.off('exit', exited)
         child.off('disconnect', retire)
+        pipe?.off('data', read)
+        pipe?.off('close', retire)
+      }
+      const finish = (progress?: HdrFirstSurfaceProgress) => {
+        cleanup()
         resolve(progress)
       }
       const exited = () => finish()
+      // Only one conversion can own fd 4. The control receipt and final
+      // bytes may arrive in either order; neither alone releases the owner.
+      const joinFrame = () => {
+        if (receipt && pixels && received === expected) finish({ ...receipt, pixels })
+      }
+      const read = (part: Buffer) => {
+        if (received + part.length > expected) return retire()
+        pixels ??= new Uint8Array(expected)
+        pixels.set(part, received)
+        received += part.length
+        joinFrame()
+      }
       const receive = (response: PreviewWorkerResponse) => {
-        if (response.type === 'retargeted-fit' && response.id === id) finish(response.progress)
+        if (response.type !== 'retargeted-fit' || response.id !== id) return
+        const { progress } = response
+        if (progress?.status !== 'interactive-fit') return received ? retire() : finish(progress)
+        if (!inline && !progress.pixels) return finish({ ...progress, pixels: undefined })
+        if (!inline || receipt || progress.pixels?.byteLength !== expected) return retire()
+        receipt = progress
+        joinFrame()
       }
       // Releasing the original texture does not acknowledge the independent
       // conversion. A late reply cannot discharge a retiring worker's bytes.
       const retire = () => {
-        clearTimeout(timer)
-        child.off('message', receive)
-        child.off('disconnect', retire)
-        void this.retireChild(child, true).then(exited, reject)
+        if (done) return
+        cleanup()
+        void this.retireChild(child, true).then(() => resolve(undefined), reject)
       }
       const timer = setTimeout(retire, Math.min(this.timeoutMs, 5000))
+      pipe?.on('data', read)
+      pipe?.once('close', retire)
       child.on('message', receive)
       child.once('exit', exited)
       child.once('disconnect', retire)
@@ -119,6 +157,8 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
       } catch {
         retire()
       }
+    }).finally(() => {
+      this.converting = false
     })
   }
   async releaseFit(lease: string) {
@@ -240,17 +280,17 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     const child = fork(this.workerPath, [], {
       execPath: executable.replace('app.asar/', 'app.asar.unpacked/'),
       execArgv: [],
-      // The default JSON channel expands a typed array into numeric keys.
-      // The bundled Node worker and Electron main both support binary IPC.
-      serialization: FIT_EDIT_POLICY.memory ? 'advanced' : 'json',
+      // Electron and bundled Node can use different V8 wire versions.
+      // Keep JSON IPC; never serialize a frame into it.
       env,
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc', FIT_EDIT_POLICY.memory ? 'pipe' : 'ignore'],
     })
     this.workerCloses.set(
       child,
       new Promise<void>((resolve) => child.once('close', () => resolve())),
     )
     child.stdout?.resume()
+    child.stdio[4]?.on('error', () => void this.retireChild(child, true))
     // The serialized preview owner can keep a mip or native prefix between
     // requests. Count it until the child releases it, including on idle exit.
     child.on('message', (message: PreviewWorkerResponse) => {

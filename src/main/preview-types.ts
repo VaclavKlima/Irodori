@@ -245,9 +245,15 @@ export type PreviewWorkerRequest =
       kernel?: import('../renderer/src/preview/hdr-shader').HdrCacheKernelKind
       nativeRaw?: NativeRawWorkerContext
     }
+// The JSON control channel carries only a length. The bytes travel over
+// the worker's private pipe and are joined to this reply in PreviewProcess.
+type FitProgress = Extract<HdrFirstSurfaceProgress, { status: 'interactive-fit' }>
+export type FitReceipt =
+  | Exclude<HdrFirstSurfaceProgress, FitProgress>
+  | (Omit<FitProgress, 'pixels'> & { readonly pixels?: { readonly byteLength: number } })
 export type PreviewWorkerResponse =
   | NativeRawWorkerRequest
-  | { type: 'retargeted-fit'; id: string; progress?: HdrFirstSurfaceProgress }
+  | { type: 'retargeted-fit'; id: string; progress?: FitReceipt }
   | { type: 'released-fit'; lease: string }
   | { type: 'mask-scratch'; ramBytes: number }
   | { type: 'stage'; stage: PreviewStage }

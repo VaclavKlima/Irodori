@@ -1,3 +1,4 @@
+import { Socket } from 'node:net'
 import { PreviewEngine } from './preview-engine'
 import { isFirstSurfaceInterruption, RawGpuRenderer } from './gpu/raw-renderer'
 import {
@@ -82,6 +83,16 @@ const nativeRaw = new NativeRawSourceClient((message) => {
   })
 })
 let closing = false
+let fitPipe: Socket | undefined
+async function writeFit(pixels: Uint8Array) {
+  if (!fitPipe) {
+    fitPipe = new Socket({ fd: 4, readable: false, writable: true })
+    fitPipe.on('error', () => void close())
+  }
+  await new Promise<void>((resolve, reject) => {
+    fitPipe!.write(pixels, (error) => (error ? reject(error) : resolve()))
+  })
+}
 let detailWork:
   | {
       jobId?: string
@@ -119,6 +130,22 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
   }
   if (data.type === 'retarget-fit') {
     const progress = await redisplayFit(data.lease, data.fit, data.output).catch(() => undefined)
+    if (progress?.status === 'interactive-fit' && progress.pixels) {
+      const { pixels } = progress
+      try {
+        await writeFit(pixels)
+        if (!closing)
+          send({
+            type: 'retargeted-fit',
+            id: data.id,
+            progress: { ...progress, pixels: { byteLength: pixels.byteLength } },
+          })
+      } catch {
+        // Never feed an incomplete plane to a subsequent conversion.
+        await close()
+      }
+      return
+    }
     if (!closing) send({ type: 'retargeted-fit', id: data.id, progress })
     return
   }
