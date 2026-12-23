@@ -6,6 +6,9 @@ import type { FullPreviewResult } from '../src/main/preview-types'
 import type { MaskStackPreparationJob } from '../src/main/processing/mask-stack-preparation'
 import { neutralAdjustments, srgbTransform } from '../src/shared/adjustments'
 import { DEFAULT_RESOURCE_SETTINGS, resolveResourcePolicy } from '../src/shared/resource-policy'
+import { SDR_TARGET } from '../src/shared/hdr'
+import { automaticLensSettings } from '../src/shared/lens'
+import { unavailableProfile } from '../src/main/processing/metadata'
 
 // Real bundled-Node IPC children exercise process ownership only: no decoder, image or GPU work.
 const workerSource = `
@@ -188,13 +191,13 @@ function isAlive(pid: number) {
     throw error
   }
 }
-async function fixture(source = workerSource, idleMs?: number) {
+async function fixture(source = workerSource, idleMs?: number, timeoutMs = 90_000) {
   const root = test.info().outputPath('ipc-lifecycle')
   await mkdir(root, { recursive: true })
   const worker = join(root, 'worker.mjs')
   await writeFile(worker, source)
   return {
-    process: new PreviewProcess(worker, 90_000, idleMs),
+    process: new PreviewProcess(worker, timeoutMs, idleMs),
     root,
     output: async (name: string) => {
       const path = join(root, name)
@@ -234,6 +237,66 @@ test('Fit release waits for its own cleanup receipt or the actual worker exit', 
     await worker.close(true)
   }
 })
+
+const redisplayWorker = workerSource.replace(
+  'requests++',
+  `if (message.type === 'retarget-fit') {
+     if (message.lease === 'hung' || message.lease === 'shutdown') return
+     if (message.lease === 'exit') process.exit(19)
+     const progress = {status:'declined', reason:message.lease}
+     process.send({type:'retargeted-fit', id:'stale', progress})
+     setTimeout(() => process.send({type:'retargeted-fit', id:message.id, progress}),
+       message.lease === 'release-first' ? 100 : message.lease === 'too-late' ? 1200 : 0)
+     return
+   }
+   if (message.type === 'release-fit') {
+     if (message.lease === 'lost-release') return
+     setTimeout(() => process.send({type:'released-fit', lease:message.lease}),
+       message.lease === 'conversion-first' ? 100 : 0)
+     return
+   }
+   requests++`,
+)
+
+for (const mode of [
+  'hung',
+  'too-late',
+  'lost-release',
+  'release-first',
+  'conversion-first',
+  'exit',
+  'shutdown',
+]) {
+  test(`Fit conversion and release each drain or retire their owner: ${mode}`, async () => {
+    const instance = await fixture(redisplayWorker, undefined, 600)
+    const worker = instance.process
+    const render = async (name: string) =>
+      worker.renderFull('plain', await instance.output(name), new AbortController().signal)
+    const reusable = mode === 'release-first' || mode === 'conversion-first'
+    try {
+      const pid = resultPid(await render('first'))
+      const fit = { viewport: { width: 64, height: 48 }, target: SDR_TARGET, dpr: 1 }
+      const start = performance.now()
+      const conversion = worker.redisplayFit(mode, fit, instance.root)
+      const release = worker.releaseFit(mode)
+      if (mode === 'shutdown') await worker.close(true)
+      const combined = observe(Promise.all([conversion, release]))
+      await expect.poll(combined.settled, { timeout: 2400 }).toBe(true)
+      const outcome = await combined.outcome
+      if (!outcome.ok) throw Error(outcome.error)
+      if (reusable) {
+        expect(performance.now() - start).toBeGreaterThanOrEqual(90)
+        expect(outcome.value[0]).toEqual({ status: 'declined', reason: mode })
+      } else {
+        if (mode !== 'lost-release') expect(outcome.value[0]).toBeUndefined()
+        expect(isAlive(pid)).toBe(false)
+      }
+      if (mode !== 'shutdown') expect(resultPid(await render('next')) === pid).toBe(reusable)
+    } finally {
+      await worker.close(true)
+    }
+  })
+}
 
 test('a real full request joins one warm-up and reuses its actual child', async () => {
   const instance = await fixture(warmingWorkerSource),
@@ -554,6 +617,106 @@ const maskJob: MaskStackPreparationJob = {
     reservation: { ramBytes: 0, vramBytes: 0 },
   },
 }
+
+const savedWorker = workerSource.replace(
+  'requests++',
+  `
+  if (message.type === 'saved-fit') {
+    globalThis.active = message
+    await writeFile(join(message.output, 'producer-pid.txt'), String(process.pid))
+    process.send({type:'first-surface', jobId:message.jobId, progress:{status:'declined',reason:'entered'}})
+    return
+  }
+  if (message.type === 'cancel-saved-fit') {
+    const job = globalThis.active
+    if (!job || !job.jobId || job.jobId !== message.jobId) process.exit(42)
+    if (job.path === 'hung') return
+    process.send({type:'saved-fit-cancelled',jobId:'stale'})
+    if (job.path === 'failure') {
+      process.send({type:'error',jobId:job.jobId,error:'Device lost during saved Fit.'})
+      return
+    }
+    setTimeout(async () => {
+      await writeFile(join(job.output,'clean'), job.jobId)
+      globalThis.active = undefined
+      if (job.path === 'crossed') process.send({type:'result',jobId:job.jobId,result:{savedFitComplete:true}})
+      else process.send({type:'saved-fit-cancelled',jobId:job.jobId})
+    }, 60)
+    return
+  }
+  if (globalThis.active) process.exit(43)
+  requests++`,
+)
+
+test.describe('saved Fit interruption', () => {
+  test.skip(process.platform !== 'darwin', 'After-save RAW generation is enabled on Mac only.')
+  for (const mode of ['cancel', 'crossed', 'hung', 'failure', 'shutdown']) {
+    test(`drain publication and reuse only a cooperative worker: ${mode}`, async () => {
+      const instance = await fixture(savedWorker, undefined, 1000)
+      const worker = instance.process
+      const controller = new AbortController()
+      const entered = deferred()
+      const publish = deferred()
+      const reusable = mode === 'cancel' || mode === 'crossed'
+      const { policy, reservation } = maskJob.admission
+      const request = observe(
+        worker.renderSavedFit(
+          mode,
+          instance.root,
+          controller.signal,
+          {
+            metadata: { version: 1, lensProfile: unavailableProfile },
+            revision: 1,
+            settings: automaticLensSettings,
+          },
+          async () => {
+            entered.resolve()
+            await publish.promise
+          },
+          {
+            policy,
+            rendererReservation: reservation,
+            originalSha256: 'a'.repeat(64),
+            parentWorkingKey: 'b'.repeat(64),
+          },
+        ),
+      )
+      try {
+        await Promise.race([entered.promise, request.outcome])
+        const pid = await pidAt(instance.root)
+        controller.abort()
+        if (mode === 'shutdown') await worker.close(true)
+        if (reusable) {
+          await expect
+            .poll(() => readFile(join(instance.root, 'clean'), 'utf8').catch(() => ''), {
+              timeout: 1800,
+            })
+            .toMatch(/^[a-f0-9]+$/)
+          expect(isAlive(pid)).toBe(true)
+        }
+        expect(request.settled()).toBe(false)
+        publish.resolve()
+        const result = await request.outcome
+        expect(result.ok).toBe(false)
+        if (!result.ok && reusable) expect(result.error).toMatch(/cancel/i)
+        if (!result.ok && mode === 'failure') expect(result.error).toMatch(/device lost/i)
+        expect(isAlive(pid)).toBe(reusable)
+        if (mode !== 'shutdown') {
+          const next = await worker.renderFull(
+            'plain',
+            await instance.output('next'),
+            new AbortController().signal,
+          )
+          expect(resultPid(next) === pid).toBe(reusable)
+        }
+      } finally {
+        publish.resolve()
+        await worker.close(true)
+        await request.outcome
+      }
+    })
+  }
+})
 
 async function activeMask(mode: string) {
   const instance = await fixture(maskWorkerSource),

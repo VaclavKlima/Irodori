@@ -6,10 +6,15 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import sharp from 'sharp'
 import { RawGpuRenderer } from '../src/main/gpu/raw-renderer'
+import { librawDecoder } from '../src/main/processing/decoders/libraw'
+import { resolveWhiteBalance } from '../src/main/processing/white-balance'
 import {
+  enableFitRedisplay,
   fitMaskGeometry,
   interactiveFitLevel,
   publishInteractiveFit,
+  redisplayFit,
+  releaseFit,
   renderInteractiveFit,
   renderMaskFit,
 } from '../src/main/gpu/interactive-fit'
@@ -673,5 +678,130 @@ test('20 MP maximum edge settings keep native strips bounded and reproduce cold 
     await info.attach('mask-edge-20mp-qualification', { path, contentType: 'application/json' })
   } finally {
     owner.close()
+  }
+})
+
+test('provisional Detail applies Exposure and calibrated WB exactly once with inactive roots', async () => {
+  test.skip(process.platform !== 'darwin', 'The editable linear Fit is a Mac capability.')
+  const session = await librawDecoder.open('tests/fixtures/sony-zv1.ARW')
+  const whiteBalance = resolveWhiteBalance(session.metadata)
+  session.close()
+  expect(whiteBalance).toBeDefined()
+  const width = 256,
+    height = 192
+  const native = identityMaskGeometry(width, height)
+  const owner = new RawGpuRenderer()
+  const { device, adapter } = await owner.mergeDevice()
+  const pixels = new Float32Array(width * height * 4)
+  for (let n = 0; n < width * height; n++) {
+    const level = 0.03 + 0.12 * ((n % width) / width)
+    pixels.set([level, level * 0.83, 0.12, 1], n * 4)
+  }
+  const texture = device.createTexture({
+    size: [width, height],
+    format: 'rgba32float',
+    usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+  })
+  const source = {
+    device,
+    adapter,
+    width,
+    height,
+    texture,
+    flip: 0,
+    baseEstimatedRamBytes: 0,
+    baseEstimatedGpuBytes: pixels.byteLength,
+    adapterTextureArrayLayers: device.limits.maxTextureArrayLayers,
+    correctedFenceSinceRenderStartMs: 0,
+    correctedCheckedSinceRenderStartMs: 0,
+  }
+  const { policy, reservation } = detailFrameJob().admission!
+  const preparation = {
+    policy,
+    rendererReservation: reservation,
+    originalSha256: 'a'.repeat(64),
+    parentWorkingKey: 'b'.repeat(64),
+  }
+  const fit = {
+    viewport: { width: 64, height: 48 },
+    dpr: 1,
+    target: SDR_TARGET,
+    crop: identityCrop,
+    noiseReduction: neutralNoiseReduction,
+    detailSharpening: { ...neutralDetailSharpening, amount: 35 },
+  }
+  const saved = { exposureEv: 1, whiteBalance: { mode: 'custom' as const, kelvin: 4800, tint: -5 } }
+  const draft = { exposureEv: 2, whiteBalance: { mode: 'custom' as const, kelvin: 6800, tint: 12 } }
+  const render = async (localMasks: ResolvedMask[], values: typeof saved) => {
+    const result = await renderInteractiveFit(
+      source,
+      {
+        metadata: { version: 1, lensProfile: unavailableProfile, whiteBalance },
+        settings: automaticLensSettings,
+        revision: 2,
+        workingOnly: true,
+        interactiveFit: fit,
+        adjustments: { ...neutralAdjustments, ...values, localMasks },
+      },
+      native,
+      preparation,
+      signal(),
+      {},
+    )
+    expect(result?.editable).toBe(true)
+    expect(result?.histogram?.visiblePixels).toBe(64 * 48)
+    return result!
+  }
+  const active = {
+    ...mask(),
+    gradient: { kind: 'linear' as const, start: { x: 0.1, y: 0.2 }, end: { x: 0.9, y: 0.8 } },
+    light: { ...neutralMaskLight, exposureEv: 0.75 },
+  }
+  const disabled = { ...active, id: '00000000-0000-0000-0000-000000000002', enabled: false }
+  const neutral = { ...active, id: '00000000-0000-0000-0000-000000000003', light: neutralMaskLight }
+  const directory = await mkdtemp(join(tmpdir(), 'fit-roots-'))
+  try {
+    device.queue.writeTexture({ texture }, pixels, { bytesPerRow: width * 16 }, [width, height])
+    enableFitRedisplay()
+    const plain = await render([], draft)
+    const masked = await render([active], draft)
+    expect(plain.sha256).not.toBe(masked.sha256)
+    for (const [label, roots, expected] of [
+      ['empty', [], plain],
+      ['disabled', [disabled], plain],
+      ['neutral', [neutral], plain],
+      ['active', [active], masked],
+      ['mixed', [disabled, active, neutral], masked],
+    ] as const) {
+      const original = await render([...roots], saved)
+      expect(original.sha256).not.toBe(expected.sha256)
+      for (const [serial, values, reference] of [
+        [1, draft, expected],
+        [2, saved, original],
+      ] as const) {
+        const output = await redisplayFit(
+          original.lease!,
+          { ...fit, edit: { ...values, revision: 2, serial } },
+          directory,
+        )
+        if (output?.status !== 'interactive-fit') throw Error(`Missing ${label} Fit`)
+        const file = join(directory, 'interactive-fit.rgba16')
+        const bytes = await readFile(file)
+        await rm(file)
+        expect(createHash('sha256').update(bytes).digest('hex')).toBe(output.sha256)
+        expect.soft(output.sha256, `${label} pixels, serial ${serial}`).toBe(reference.sha256)
+        expect
+          .soft(output.histogram, `${label} histogram, serial ${serial}`)
+          .toEqual(reference.histogram)
+      }
+      await releaseFit(original.lease)
+      expect(await redisplayFit(original.lease!, fit, directory)).toBeUndefined()
+    }
+    expect(owner.failure).toBeUndefined()
+  } finally {
+    await releaseFit()
+    texture.destroy()
+    owner.close()
+    await rm(directory, { recursive: true, force: true })
   }
 })
