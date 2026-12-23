@@ -151,8 +151,10 @@ export async function* detailBands(
       return
     }
     const band = new Float32Array(size.width * Math.min(DETAIL_BAND_ROWS, size.height) * 4)
+    // Share the overlapping noise-search halos on Metal. A sharpening-only
+    // pass (including both export renditions) keeps its original partition.
     const tileWidth =
-      process.platform === 'darwin' && size.width >= DETAIL_BAND_WIDTH
+      process.platform === 'darwin' && noise.active && size.width >= DETAIL_BAND_WIDTH
         ? DETAIL_BAND_WIDTH
         : DETAIL_TILE_EDGE
     for (let y = 0; y < size.height; y += DETAIL_BAND_ROWS) {
