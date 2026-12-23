@@ -218,6 +218,7 @@ interface Request {
   firstDecline?: string
   fitExtent?: Pick<FitViewport, 'viewport' | 'dpr'>
   cancelReopen?: () => void
+  converting?: FitEdit
   fit?: {
     lease: string
     key: string
@@ -359,6 +360,12 @@ export class FullPreviews {
   private firstConfiguration?: FirstSurfaceConfiguration
   private redisplaying?: Promise<void>
   private retiringFit?: Promise<void>
+  private finalFit?: {
+    request: Request
+    point: Omit<FitEdit, 'serial'>
+    done: Promise<void>
+    finish: () => void
+  }
   private cropAdmission?: (
     signal: AbortSignal,
     scope?: 'all' | 'replace-editor-raster',
@@ -382,10 +389,22 @@ export class FullPreviews {
     request.fitExtent = extent
     this.displayChanged()
   }
+  private acceptedPoint(request: Request, edit?: FitEdit) {
+    const final = this.finalFit
+    return final?.request === request &&
+      edit &&
+      edit.revision + 1 === final.point.revision &&
+      edit.exposureEv === final.point.exposureEv &&
+      JSON.stringify(edit.whiteBalance ?? { mode: 'as-shot' }) ===
+        JSON.stringify(final.point.whiteBalance ?? { mode: 'as-shot' })
+      ? final.point
+      : undefined
+  }
+
   /** One side-band conversion at a time. The editor keeps a single
    * replaceable input, not a second native queue or a history writer. */
   async editFit(token: string, edit: FitEdit): Promise<InteractiveFit | null> {
-    const request = this.active
+    const request = this.finalFit?.request.token === token ? this.finalFit.request : this.active
     const fit = request?.fit
     if (
       !request ||
@@ -405,12 +424,13 @@ export class FullPreviews {
       !target ||
       !request.fitExtent ||
       request.fit !== fit ||
-      request !== this.active ||
+      (request !== this.active && !this.acceptedPoint(request, edit)) ||
       request.abort.signal.aborted ||
       this.redisplaying
     )
       return null
     let reply: InteractiveFit | null = null
+    request.converting = edit
     this.redisplaying = fit
       .refresh(
         {
@@ -428,7 +448,9 @@ export class FullPreviews {
         reply = null
       })
       .finally(() => {
+        request.converting = undefined
         this.redisplaying = undefined
+        if (this.acceptedPoint(request, edit)) this.finalFit?.finish()
         this.displayChanged()
       })
     await this.redisplaying
@@ -456,8 +478,12 @@ export class FullPreviews {
       })
   }
   releaseDisplayFit(token: string) {
+    if (this.finalFit?.request.token === token) this.finalFit.finish()
     const request = this.active
     if (!request || request.token !== token) return this.retiringFit
+    return this.retireDisplayFit(request)
+  }
+  private retireDisplayFit(request: Request) {
     request.cancelReopen?.()
     if (!request.fit) return this.retiringFit
     const { expiry, lease } = request.fit
@@ -493,7 +519,7 @@ export class FullPreviews {
     return this.processor.retainedMaskBytes ?? 0
   }
   get redisplayReservation() {
-    return this.active?.fit || this.redisplaying || this.retiringFit
+    return this.active?.fit || this.finalFit || this.redisplaying || this.retiringFit
       ? FIT_REDISPLAY_RESERVE
       : undefined
   }
@@ -1905,6 +1931,7 @@ export class FullPreviews {
     if (!background) this.idle?.abort.abort()
     if (!background && editingParentRequestId === undefined) this.editingParent = { id, token }
     if (!background) {
+      if (this.finalFit && (this.finalFit.request.id !== id || regenerate)) this.finalFit.finish()
       if (this.retainedPhoto && this.retainedPhoto !== id) this.processor.releaseFrame?.()
       this.retainedPhoto = id
     }
@@ -1940,6 +1967,7 @@ export class FullPreviews {
     const work = this.foreground(
       () =>
         this.enqueue(async () => {
+          if (this.finalFit) await this.finalFit.done
           await this.retiringFit
           this.running = request
           this.activity?.(true)
@@ -2499,6 +2527,7 @@ export class FullPreviews {
         `${stage === 'crop' ? 'Crop' : stage === 'depth' ? 'Depth Blur' : 'Detail'} preview requires a current resource admission.`,
       )
     if (texture && this.redisplayReservation && !textureFitsWithDisplay(texture, admission)) {
+      this.finalFit?.finish()
       const request = this.active
       if (request?.fit) await this.releaseDisplayFit(request.token)
       else await this.retiringFit
@@ -3493,7 +3522,7 @@ export class FullPreviews {
     }, external)
   }
 
-  settingsChanged(id: string): void {
+  settingsChanged(id: string, point?: Omit<FitEdit, 'serial'>): void {
     this.generating?.abort()
     this.savedFits.delete(id)
     this.idle?.abort.abort()
@@ -3505,7 +3534,35 @@ export class FullPreviews {
     for (const job of this.background)
       if (job.id === id && !job.frozenSnapshot)
         job.abort.abort(new Error('Statistics revision conflict.'))
-    if (this.active?.id === id) this.detach(false)
+    if (this.finalFit?.request.id === id) this.finalFit.finish()
+    const request = this.active
+    if (request?.id !== id) return
+    if (
+      !point ||
+      !request.converting ||
+      !request.fit?.editable ||
+      point.revision !== request.fit.revision + 1
+    )
+      return this.detach(false)
+
+    // Saving is never blocked on GPU work. Move this one token out of
+    // ordinary service: only the exact point just saved may finish, even
+    // if it was queued behind an older input. The next native admission
+    // waits for disposal, not for presentation or a renderer acknowledgment.
+    this.active = undefined
+    let resolve!: () => void
+    const done = new Promise<void>((complete) => {
+      resolve = complete
+    })
+    const finish = () => {
+      if (this.finalFit?.request !== request) return
+      clearTimeout(timer)
+      this.finalFit = undefined
+      this.disposeRequest(request, false)
+      resolve()
+    }
+    const timer = setTimeout(finish, 650).unref()
+    this.finalFit = { request, point, done, finish }
   }
 
   hdrStatistics(
@@ -4132,12 +4189,13 @@ export class FullPreviews {
       // Publication authorizes the frozen recipe; it never consumes another
       // copy of the depth map, generated bases or resolved stroke trees.
       const current = this.fitIdentity ? this.fitIdentity(id) : await this.options?.(id, signal)
+      const accepted = this.acceptedPoint(request, fit.edit)
       if (
         signal.aborted ||
-        this.active !== request ||
+        (this.active !== request && !accepted) ||
         this.closed ||
         !current ||
-        current.revision !== options.revision ||
+        current.revision !== (accepted?.revision ?? options.revision) ||
         current.sourceSha256 !== options.sourceSha256 ||
         !this.original(id) ||
         this.blocked.has(id)
@@ -4154,7 +4212,9 @@ export class FullPreviews {
           expiry: setTimeout(() => this.releaseDisplayFit(token), 20_000).unref(),
           key: fitKey(fit),
           refresh: async (current, receive = publish) => {
-            if (abort.signal.aborted || this.active !== request) return
+            const authorized = () =>
+              this.active === request || !!this.acceptedPoint(request, current.edit)
+            if (abort.signal.aborted || !authorized()) return
             let release: PreviewDiskReservation | undefined
             let temporary: string | undefined
             try {
@@ -4171,7 +4231,7 @@ export class FullPreviews {
               const next = await this.processor.redisplayFit!(lease, current, temporary)
               if (
                 next?.status === 'interactive-fit' &&
-                this.active === request &&
+                authorized() &&
                 request.fit?.lease === lease &&
                 !abort.signal.aborted
               )
@@ -4368,16 +4428,21 @@ export class FullPreviews {
 
   private detach(releaseFrame = true): void {
     if (!this.active) return
-    this.releaseDisplayFit(this.active.token)
-    void this.retireFirstSurfaces(this.active.token)
-    this.active.abort.abort(new Error('Preview request cancelled.'))
-    if (this.active.entry) this.active.entry.pins--
-    if (this.active.linearEntry) this.active.linearEntry.pins--
+    const request = this.active
     this.active = undefined
+    this.disposeRequest(request, releaseFrame)
+  }
+  private disposeRequest(request: Request, releaseFrame: boolean) {
+    this.retireDisplayFit(request)
+    void this.retireFirstSurfaces(request.token)
+    request.abort.abort(new Error('Preview request cancelled.'))
+    if (request.entry) request.entry.pins--
+    if (request.linearEntry) request.linearEntry.pins--
     if (releaseFrame) this.processor.releaseFrame?.()
   }
 
   async release(token?: string): Promise<void> {
+    if (token === undefined) this.finalFit?.finish()
     if (!token || this.idle?.token === token || this.active?.token === token)
       this.idle?.abort.abort()
     if (!token || this.idle?.token === token) this.idle = undefined
@@ -4599,6 +4664,7 @@ export class FullPreviews {
 
   async beginRemoval(id: string): Promise<void> {
     this.blocked.add(id)
+    if (this.finalFit?.request.id === id) this.finalFit.finish()
     await this.diskOperation(() => this.editedViews.forget(id)).catch(() => undefined)
     await Promise.all(
       [...this.frozenPreviews]
@@ -4752,6 +4818,7 @@ export class FullPreviews {
 
   async close(): Promise<void> {
     this.editingParent = undefined
+    this.finalFit?.finish()
     clearTimeout(this.savedTimer)
     this.generating?.abort()
     this.savedFits.clear()

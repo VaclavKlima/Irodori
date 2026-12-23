@@ -2420,13 +2420,14 @@ export class PhotoLibrary {
   private async publishEdit(
     history: EditHistory,
     expectedRevision: number,
-    application?: ApplicationCommit,
+    change?: { application?: ApplicationCommit; pointOnly: boolean },
     maskChunks?: MaskStrokeChunk[],
     maskBases?: MaskBaseContent[],
     checkpointRestore?: EditCheckpointRevisionRequest,
     retouchAsset?: RetouchAsset,
     depthBase?: Uint8Array,
   ): Promise<EditState> {
+    const application = change?.application
     const write = () => {
       this.assertRecovered()
       return this.write({
@@ -2450,7 +2451,12 @@ export class PhotoLibrary {
     this.retouch?.invalidate(confirmed.history.photoId)
     if (!this.closed) {
       const { photoId, revision, settings } = confirmed.history
-      this.fullPreviews.settingsChanged(photoId)
+      this.fullPreviews.settingsChanged(
+        photoId,
+        change?.pointOnly
+          ? { revision, exposureEv: settings.exposureEv, whiteBalance: settings.whiteBalance }
+          : undefined,
+      )
       if (process.platform === 'darwin' && settings.processing === 'hdr-v1')
         this.fullPreviews.queueSavedFit(photoId, revision, () => {
           const photo = this.find(photoId)
@@ -2976,7 +2982,10 @@ export class PhotoLibrary {
       this.scheduler.mutate(async () => {
         signal?.throwIfAborted()
         if (!this.find(id)) throw new Error('This photo is unavailable.')
-        return this.publishEdit(history, expectedRevision, application)
+        const pointOnly =
+          !application &&
+          Object.keys(patch).every((key) => key === 'exposureEv' || key === 'whiteBalance')
+        return this.publishEdit(history, expectedRevision, { application, pointOnly })
       }),
     )
   }

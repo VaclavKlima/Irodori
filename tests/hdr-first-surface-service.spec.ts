@@ -121,6 +121,99 @@ type Failure =
   | 'p3-table-for-srgb'
   | 'invalid-progress'
 
+for (const mode of ['in-flight', 'queued', 'superseded', 'expired', 'closed']) {
+  test(`only the saved Fit point can finish across a local acceptance: ${mode}`, async () => {
+    test.skip(process.platform !== 'darwin', 'Mac linear Fit edits only.')
+    const root = test.info().outputPath('final-point')
+    const entered = gate(),
+      converted = gate(),
+      released = gate()
+    const lease = randomUUID(),
+      token = randomUUID()
+    const fit = { viewport: image, dpr: 1, target: SDR_TARGET }
+    const request = { id: photoId, token, fitExtent: fit, abort: new AbortController() }
+    const pixels = new Uint8Array(image.width * image.height * 8)
+    const sha256 = digest(pixels)
+    let revision = 7
+    const cache = new FullPreviews(
+      root,
+      () => photoId,
+      {
+        renderFull: async () => {
+          throw Error('Unexpected native fallback')
+        },
+        close: async () => {},
+        redisplayFit: async () => {
+          entered.resolve()
+          await converted.promise
+          return { status: 'interactive-fit', pixels, sha256 }
+        },
+        releaseFit: async (id) => {
+          expect(id).toBe(lease)
+          released.resolve()
+        },
+      },
+      undefined,
+      async () => ({
+        revision,
+        sourceSha256: photoId,
+        metadata: { version: 1, lensProfile: unavailableProfile },
+        settings: automaticLensSettings,
+      }),
+    )
+    const unexpected = () => {
+      throw Error('A draft was published')
+    }
+    cache.installFirstSurface({
+      target: () => SDR_TARGET,
+      publish: unexpected,
+      policy: async () => {
+        throw Error('Unexpected full request')
+      },
+    })
+    const edit = (serial: number, exposureEv: number) =>
+      cache.editFit(token, { revision: 7, serial, exposureEv, whiteBalance: { mode: 'as-shot' } })
+    try {
+      await cache.open()
+      Object.assign(cache, { active: request })
+      await writeFile(join(root, 'interactive-fit.rgba16'), pixels)
+      await cache['acceptInteractiveFit'](
+        request,
+        root,
+        { revision, sourceSha256: photoId },
+        fit,
+        { status: 'interactive-fit', sha256, lease, editable: true },
+        () => {},
+      )
+      const first = edit(1, mode === 'queued' ? 1 : 2)
+      await entered.promise
+      cache.settingsChanged(photoId, {
+        revision: ++revision,
+        exposureEv: 2,
+        whiteBalance: { mode: 'as-shot' },
+      })
+      expect(cache.redisplayReservation).toBeDefined()
+      if (mode === 'superseded') cache.settingsChanged(photoId)
+      const close = mode === 'closed' ? cache.close() : undefined
+      if (mode === 'expired') await released.promise
+      converted.resolve()
+      if (mode === 'in-flight') expect((await first)?.pixels).toEqual(pixels)
+      else expect(await first).toBeNull()
+      if (mode === 'queued') {
+        expect(await edit(2, 1)).toBeNull()
+        expect((await edit(3, 2))?.pixels).toEqual(pixels)
+      }
+      await released.promise
+      await close
+      expect(await edit(4, 2)).toBeNull()
+      await expect.poll(() => cache.redisplayReservation).toBeUndefined()
+    } finally {
+      converted.resolve()
+      if (mode !== 'closed') await cache.close()
+    }
+  })
+}
+
 async function fixture(name: string, failure?: Failure) {
   const root = test.info().outputPath(name)
   const terminal = gate(),

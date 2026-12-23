@@ -113,6 +113,9 @@ export function useFitEdit(
         next = undefined
         const offer = await window.irodori.editFit(source.requestId, edit)
         if (retired) return
+        // A commit can reject the older conversion while its exact final
+        // value is still in our single pending slot.
+        if (!offer && next) continue
         if (
           !offer ||
           !offer.histogram ||
