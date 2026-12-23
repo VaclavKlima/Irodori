@@ -54,6 +54,53 @@ test('only the unchanged presentation from before selection is held, not either 
   expect(score({ ...b, revision: '1' })).toBe('stale')
 })
 
+test('rapid dwell charges only the prior visible state and confirms hits independently', () => {
+  const { timeline } = fitPaint()
+  const a = {
+    element: {},
+    source: 'A',
+    revision: '2',
+    generation: '7',
+    serial: '1',
+    geometry: '100x75',
+    via: 'gpu',
+    completed: true,
+  }
+  const b = { ...a, source: 'B', serial: '4' }
+  const c = { ...a, source: 'C', serial: '2' }
+  for (const late of [b, c]) {
+    const dwell = timeline(1000, 100, [], 'B', '2', '7')
+    for (const t of [1025, 1050, 1075]) expect(dwell.sample(t, [])).toBe(true)
+    expect(dwell.sample(1105, [late])).toBe(false)
+    expect.soft(dwell.result()).toMatchObject({
+      blankMs: 100,
+      heldMs: 0,
+      staleMs: 0,
+      correctMs: 0,
+      missed: true,
+    })
+  }
+  const dwell = timeline(0, 100, [a], 'B', '2', '7')
+  dwell.sample(10, [a])
+  dwell.sample(20, [c])
+  dwell.sample(45, [])
+  dwell.sample(60, [b])
+  dwell.sample(80, [b])
+  dwell.sample(105, [])
+  expect(dwell.result()).toMatchObject({
+    blankMs: 15,
+    heldMs: 20,
+    staleMs: 25,
+    correctMs: 40,
+    missed: false,
+    first: 80,
+  })
+  const lateConfirmation = timeline(0, 100, [], 'B', '2', '7')
+  lateConfirmation.sample(95, [b])
+  lateConfirmation.sample(105, [b])
+  expect(lateConfirmation.result()).toMatchObject({ blankMs: 95, correctMs: 5, missed: true })
+})
+
 test('fixed-duration HDR scores one live change per input, independent of late curves', () => {
   const { exposure, score } = hdrCadence()
   for (const hz of [60, 120]) {

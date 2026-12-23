@@ -8,6 +8,109 @@ import { join } from 'node:path'
 
 type Selection = { id: string; filename: string }
 
+// Measure a real overlap rather than inferring a restart from the start-up
+// time. Child identifiers are scoped to this test, not system process IDs.
+export async function interruptSavedFit(
+  { app, page }: DesktopSession,
+  photo: Selection,
+  info: TestInfo,
+  delay: number,
+) {
+  const probe = await app.evaluateHandle(({ ipcMain }, id) => {
+    type Child = import('node:child_process').ChildProcess
+    type Handler = (...args: unknown[]) => Promise<unknown>
+    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })
+      ._invokeHandlers
+    const hdr = handlers.get('preview:hdr')!
+    const prototype = process.getBuiltinModule('child_process')!.ChildProcess.prototype
+    const send = prototype.send
+    const cleanup = new Map<Child, () => void>()
+    const timeline: { child: number; kind: string; at: number }[] = []
+    let foreground = 0
+    handlers.set('preview:hdr', (...args) => {
+      if (args[1] === id && !foreground) foreground = performance.now()
+      return hdr(...args)
+    })
+    const index = new Map<Child, number>()
+    const note = (child: Child, kind: string) =>
+      timeline.push({ child: index.get(child)!, kind, at: performance.now() })
+    prototype.send = new Proxy(send, {
+      apply(target, child: Child, args) {
+        if (child.spawnargs?.some((a) => a.endsWith('preview-worker.js'))) {
+          if (!cleanup.has(child)) {
+            index.set(child, index.size + 1)
+            const receive = (message: { type: string }) => note(child, message.type)
+            const exit = () => note(child, 'exit')
+            child.on('message', receive)
+            child.once('exit', exit)
+            cleanup.set(child, () => {
+              child.off('message', receive)
+              child.off('exit', exit)
+            })
+          }
+          note(child, args[0].type)
+        }
+        return Reflect.apply(target, child, args)
+      },
+    })
+    return () => {
+      prototype.send = send
+      handlers.set('preview:hdr', hdr)
+      for (const remove of cleanup.values()) remove()
+      return { foreground, timeline: timeline.map((e) => ({ ...e, at: e.at - foreground })) }
+    }
+  }, photo.id)
+  const witness = await page.evaluateHandle(fitPaint)
+  let display: { first: number; via: string | undefined; start: number } | undefined
+  let native: number | undefined
+  try {
+    await wait(delay)
+    display = await page
+      .getByRole('button', { name: `Select ${photo.filename}`, exact: true })
+      .evaluate(
+        async (button, { id, witness }) => {
+          const generation = String((await window.irodori.getDisplayState()).generation)
+          const previous = witness.surfaces()
+          const start = performance.now()
+          ;(button as HTMLButtonElement).click()
+          let last: ReturnType<typeof witness.surfaces>[number] | undefined
+          while (performance.now() - start < 15000) {
+            await new Promise(requestAnimationFrame)
+            const current = witness
+              .surfaces()
+              .find(
+                (s) =>
+                  s.completed && witness.classify(previous, s, id, '2', generation) === 'correct',
+              )
+            if (current && last && witness.same(last, current))
+              return { first: performance.now() - start, via: current.via, start }
+            last = current
+          }
+          throw Error('No matching foreground paint after the batch save.')
+        },
+        { id: photo.id, witness },
+      )
+    const main = page.getByTestId('main-preview')
+    await expect(main).toHaveAttribute('aria-label', photo.filename)
+    await expect(main).toHaveAttribute('data-presented-settings-revision', '2', { timeout: 60000 })
+    await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
+    native = await main.evaluate(
+      (c, start) => Number(c.dataset.nativeEditingReadyAt) - start,
+      display.start,
+    )
+    expect(native).toBeGreaterThan(0)
+  } finally {
+    const { foreground, timeline } = await probe.evaluate((stop) => stop())
+    await probe.dispose()
+    await witness.dispose()
+    info.annotations.push({
+      type: 'foreground-interruption',
+      description: JSON.stringify({ delay, display, native, timeline }),
+    })
+    expect(foreground).toBeGreaterThan(0)
+  }
+}
+
 /** Separate from long-dwell navigation. A selection that ends before a new,
  * authorized paint is a miss, even if a useful frame arrives just afterwards. */
 export async function rapidRaw(
@@ -67,72 +170,19 @@ export async function rapidRaw(
       async (button, { photo, interval, witness }) => {
         const display = await window.irodori.getDisplayState()
         const generation = String(display.generation)
-        const { surfaces, same, classify } = witness
+        const { surfaces, timeline } = witness
         const previous = surfaces()
-        let blankMs = 0,
-          heldMs = 0,
-          staleMs = 0,
-          correctMs = 0,
-          stale = 0,
-          held = 0,
-          first: number | undefined,
-          via: string | undefined
-        let pending: (typeof previous)[number] | undefined, serial: string | undefined
         const start = performance.now()
-        let last = start
+        const dwell = timeline(start, interval, previous, photo.id, '2', generation)
         ;(button as HTMLButtonElement).click()
         do {
           await new Promise(requestAnimationFrame)
-          const now = performance.now()
-          const visible = surfaces()
-          const elapsed = Math.min(now, start + interval) - last
-          last = now
-          let current: typeof pending
-          let wrong = false
-          for (const frame of visible) {
-            const state = classify(previous, frame, photo.id, '2', generation)
-            if (state === 'held') continue
-            if (state === 'stale' || !frame.completed) wrong = true
-            else current = frame
-          }
-          if (!visible.length) blankMs += elapsed
-          else if (wrong) {
-            stale++
-            staleMs += elapsed
-            current = undefined
-          } else if (!current) {
-            held++
-            heldMs += elapsed
-          } else {
-            correctMs += elapsed
-            if (
-              pending &&
-              same(pending, current) &&
-              first === undefined &&
-              now - start <= interval
-            ) {
-              first = now - start
-              via = current.via
-              serial = current.serial
-            }
-          }
-          pending = current
-        } while (last - start < interval)
+        } while (dwell.sample(performance.now(), surfaces()))
         return {
           id: photo.id,
           interval,
-          first,
-          via,
-          serial,
-          blankMs,
-          heldMs,
-          staleMs,
-          correctMs,
-          missed: first === undefined,
-          stale,
-          held,
+          ...dwell.result(),
           start,
-          elapsed: last - start,
           generation,
           profile: [display.mode, display.colorSpace, display.peak, display.headroom],
         }

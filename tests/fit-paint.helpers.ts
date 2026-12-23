@@ -77,7 +77,68 @@ export function fitPaint() {
               d.completedEditSerial === d.requestedSerial),
         }
       })
-  return { classify, same, visible, surfaces }
+  // Keep the dwell integral separate from the two-sample hit decision.
+  const timeline = (
+    start: number,
+    interval: number,
+    previous: Receipt[],
+    id: string,
+    revision: string,
+    generation: string,
+  ) => {
+    type Frame = Receipt & { completed: boolean; via?: string }
+    let last = start
+    let pending: Frame | undefined
+    let first: number | undefined, via: string | undefined, serial: string | undefined
+    const time = { blankMs: 0, heldMs: 0, staleMs: 0, correctMs: 0 }
+    let bucket: keyof typeof time = previous.length ? 'heldMs' : 'blankMs'
+    let stale = 0,
+      held = 0
+    return {
+      sample(now: number, frames: Frame[]) {
+        // A newly observed surface says nothing about the time before this RAF.
+        time[bucket] += Math.min(now, start + interval) - last
+        last = now
+        let current: Frame | undefined
+        let wrong = false
+        for (const frame of frames) {
+          const state = classify(previous, frame, id, revision, generation)
+          if (state === 'held') continue
+          if (state === 'stale' || !frame.completed) wrong = true
+          else current = frame
+        }
+        bucket = !frames.length ? 'blankMs' : wrong ? 'staleMs' : current ? 'correctMs' : 'heldMs'
+        if (wrong) {
+          stale++
+          current = undefined
+        } else if (bucket === 'heldMs') held++
+        if (
+          current &&
+          pending &&
+          same(pending, current) &&
+          first === undefined &&
+          now - start <= interval
+        ) {
+          first = now - start
+          via = current.via
+          serial = current.serial
+        }
+        pending = current
+        return now - start < interval
+      },
+      result: () => ({
+        ...time,
+        first,
+        via,
+        serial,
+        missed: first === undefined,
+        stale,
+        held,
+        elapsed: last - start,
+      }),
+    }
+  }
+  return { classify, same, visible, surfaces, timeline }
 }
 
 /** The receipt and the matching graph must both survive the confirming
