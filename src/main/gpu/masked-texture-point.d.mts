@@ -25,7 +25,19 @@ export interface TexturePointResult {
   backend: 'gpu'
   cpuFeatureFallback: false
 }
-export function createOrderedPointGpu(borrowed?: { device: GPUDevice; adapter: string }): Promise<{
+export type PointPrograms = Map<
+  string,
+  {
+    shader: string
+    entry: string
+    layoutEntries: GPUBindGroupLayoutEntry[]
+  }
+>
+export function warmPointPrograms(device: GPUDevice, programs: PointPrograms): Promise<void>
+export function createOrderedPointGpu(
+  borrowed?: { device: GPUDevice; adapter: string },
+  programs?: PointPrograms,
+): Promise<{
   adapter: string
   composeFit(
     job: TexturePointJob,

@@ -46,7 +46,11 @@ import { detailWorkingFrame } from '../processing/detail-frame'
 import type { DetailPreviewJob } from '../processing/detail-preview'
 import type { MaskFitSession, MaskStackPreparationJob } from '../processing/mask-stack-preparation'
 import { displayEditedMip } from './hdr-first-surface'
-import { createOrderedPointGpu } from './masked-texture-point.mjs'
+import {
+  createOrderedPointGpu,
+  warmPointPrograms,
+  type PointPrograms,
+} from './masked-texture-point.mjs'
 import { type FirstSurfaceBorrow, RawGpuRenderer } from './raw-renderer'
 import { createSpatialDetailGpu } from './spatial-detail'
 
@@ -325,16 +329,20 @@ interface FitLease {
 
 // Keep draft submissions off the native Detail queue. Compiled point
 // programs and reference pipelines are already cached by device.
-function createEditor(prewarm: boolean) {
+function createEditor(programs?: PointPrograms) {
   const renderer = new RawGpuRenderer()
   const start = performance.now()
   const ready = renderer.mergeDevice().then(async (gpu) => {
     const initialized = performance.now()
-    if (prewarm) await prepareHdrPipelines(gpu.device, { interactive: false }).pipelines
+    if (programs)
+      await Promise.all([
+        prepareHdrPipelines(gpu.device, { interactive: false }).pipelines,
+        warmPointPrograms(gpu.device, programs),
+      ])
     return {
       ...gpu,
       initializeMs: initialized - start,
-      prewarmMs: prewarm ? performance.now() - initialized : 0,
+      prewarmMs: programs ? performance.now() - initialized : 0,
     }
   })
   // An unused warm-up can fail before the first edit. Later consumers
@@ -416,7 +424,7 @@ async function convertFit(owner: FitLease, fit: FitDisplay, output?: string) {
   const start = performance.now()
   const reusable = FIT_EDIT_POLICY.reuse && !!owner.layers
   const reused = !!owner.editor?.texture
-  const editor = reusable ? (owner.editor ??= createEditor(false)) : createEditor(false)
+  const editor = reusable ? (owner.editor ??= createEditor()) : createEditor()
   const { renderer } = editor
   const timings: Record<string, number> = {}
   let queue: GPUQueue | undefined
@@ -893,6 +901,10 @@ async function renderFit(
   let result: FitResult | undefined
   let displayJob: DisplayJob | undefined
   let layers: FitLayers | undefined
+  const programs: PointPrograms | undefined =
+    retainDisplay && allowRedisplay && FIT_EDIT_POLICY.reuse && FIT_EDIT_POLICY.prewarm
+      ? new Map()
+      : undefined
   let error: GPUError | undefined
   try {
     const start = performance.now()
@@ -960,7 +972,7 @@ async function renderFit(
             { signal, edgeAdmission: admission, cache: session.edges },
           )
       } else {
-        const point = await createOrderedPointGpu(borrow)
+        const point = await createOrderedPointGpu(borrow, programs)
         try {
           const job = {
             width,
@@ -1058,10 +1070,7 @@ async function renderFit(
         texture,
         job: displayJob,
         layers,
-        editor:
-          layers && FIT_EDIT_POLICY.reuse && FIT_EDIT_POLICY.prewarm
-            ? createEditor(true)
-            : undefined,
+        editor: layers && programs ? createEditor(programs) : undefined,
         controller: new AbortController(),
         expiry: setTimeout(() => releaseFit(id), 20_000).unref(),
       }

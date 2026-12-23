@@ -234,8 +234,38 @@ ${numeric ? numericDeclaration : ''}
 // The per-call owner still releases all masks, uploads and data buffers.
 const devicePipelines = new WeakMap()
 
+function compilePoint(device, key, { shader, entry, layoutEntries }, timings) {
+  let pipelines = devicePipelines.get(device)
+  if (!pipelines) {
+    pipelines = new Map()
+    devicePipelines.set(device, pipelines)
+  }
+  const cached = pipelines.get(key)
+  if (cached) return cached
+  if (timings) timings.pointCompiles = (timings.pointCompiles ?? 0) + 1
+  const pending = (async () => {
+    const module = device.createShaderModule({ code: shader })
+    const errors = (await module.getCompilationInfo()).messages.filter((x) => x.type === 'error')
+    check(
+      errors.length === 0,
+      errors.map((x) => `${x.lineNum}:${x.linePos} ${x.message}`).join('\n'),
+    )
+    const bindGroupLayout = device.createBindGroupLayout({ entries: layoutEntries })
+    return device.createComputePipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] }),
+      compute: { module, entryPoint: entry },
+    })
+  })()
+  if (pipelines.size >= 16) pipelines.delete(pipelines.keys().next().value)
+  pipelines.set(key, pending)
+  void pending.catch(() => {
+    if (pipelines.get(key) === pending) pipelines.delete(key)
+  })
+  return pending
+}
+
 /** Existing isolated device; every call owns admitted disposable buffers. No CPU pixel work. */
-export async function createOrderedPointGpu(borrowed) {
+export async function createOrderedPointGpu(borrowed, programs) {
   check(!process.versions.electron, 'requires isolated Node')
   const renderer = borrowed ? undefined : new RawGpuRenderer()
   let device, adapter
@@ -248,11 +278,6 @@ export async function createOrderedPointGpu(borrowed) {
   const { GPUBufferUsage: usage, GPUMapMode: mapMode } = globalThis
   let closed = false,
     active
-  let pipelines = devicePipelines.get(device)
-  if (!pipelines) {
-    pipelines = new Map()
-    devicePipelines.set(device, pipelines)
-  }
   let retainedMasks
   async function masks(job, signal) {
     const input = job.maskParameters ?? { localMasks: [] }
@@ -386,31 +411,10 @@ export async function createOrderedPointGpu(borrowed) {
         )
         const pipelineKey = `${spec.entry}\n${spec.shader}\n${JSON.stringify(layoutEntries)}`
         const compiling = job.timings && performance.now()
-        let pending = pipelines.get(pipelineKey)
-        if (!pending) {
-          if (job.timings) job.timings.pointCompiles = (job.timings.pointCompiles ?? 0) + 1
-          pending = (async () => {
-            const module = device.createShaderModule({ code: spec.shader })
-            const errors = (await module.getCompilationInfo()).messages.filter(
-              (x) => x.type === 'error',
-            )
-            check(
-              errors.length === 0,
-              errors.map((x) => `${x.lineNum}:${x.linePos} ${x.message}`).join('\n'),
-            )
-            const bindGroupLayout = device.createBindGroupLayout({ entries: layoutEntries })
-            return device.createComputePipelineAsync({
-              layout: device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] }),
-              compute: { module, entryPoint: spec.entry },
-            })
-          })()
-          if (pipelines.size >= 16) pipelines.delete(pipelines.keys().next().value)
-          pipelines.set(pipelineKey, pending)
-          void pending.catch(() => {
-            if (pipelines.get(pipelineKey) === pending) pipelines.delete(pipelineKey)
-          })
-        }
-        const pipeline = await pending,
+        // Only replay this Fit's actual programs, never its job or pixel buffers.
+        const recipe = { shader: spec.shader, entry: spec.entry, layoutEntries }
+        programs?.set(pipelineKey, recipe)
+        const pipeline = await compilePoint(device, pipelineKey, recipe, job.timings),
           entries = [],
           reads = []
         if (job.timings)
@@ -972,4 +976,8 @@ export async function createOrderedPointGpu(borrowed) {
       await renderer?.close()
     },
   }
+}
+
+export async function warmPointPrograms(device, programs) {
+  await Promise.all(Array.from(programs, ([key, recipe]) => compilePoint(device, key, recipe)))
 }
