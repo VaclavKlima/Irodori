@@ -67,9 +67,13 @@ async function intercept({ app }: DesktopWindow, id: string, scenario: Provision
       wrap('preview:hdr', async (original, args) => {
         if (args[1] !== id) return original(...args)
         const first = ++requests === 1
-        if (!first && scenario.order) await native.wait
+        // A switch must be able to cancel an already dispatched RAW. Delaying
+        // its submission until after selecting the JPEG instead invents a
+        // second selection of the RAW, cancelling the JPEG under test.
+        const holdReply = first || scenario.interrupt === 'switch'
+        if (!holdReply && scenario.order) await native.wait
         const reply = await original(...args)
-        if (first) await native.wait
+        if (holdReply) await native.wait
         return reply
       })
       wrap('preview:edited-view', async (original, args) => {

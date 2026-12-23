@@ -298,6 +298,61 @@ for (const mode of [
   })
 }
 
+const pipeWorker = workerSource.replace(
+  'requests++',
+  `if (message.type === 'retarget-fit') {
+     const { writeSync } = await import('node:fs')
+     const reply = () => process.send({
+       type:'retargeted-fit', id:message.id,
+       progress: {status:'interactive-fit', pixels:{byteLength:128}, sha256:'a'.repeat(64)}
+     })
+     const write = () => writeSync(4, Buffer.alloc(message.lease === 'oversized' ? 129 : 128, 13))
+     if (message.lease === 'bytes-first') {
+       write()
+       setTimeout(reply, 50)
+     } else {
+       reply()
+       if (message.lease !== 'missing') setTimeout(write, 50)
+     }
+     return
+   }
+   requests++`,
+)
+
+for (const mode of ['bytes-first', 'receipt-first', 'missing', 'oversized']) {
+  test(`binary Fit pipe joins the one active conversion: ${mode}`, async () => {
+    test.skip(process.platform !== 'darwin', 'Mac edit transport only.')
+    const instance = await fixture(pipeWorker, undefined, 600)
+    const worker = instance.process
+    const render = async (name: string) =>
+      worker.renderFull('plain', await instance.output(name), new AbortController().signal)
+    const fit = {
+      viewport: { width: 4, height: 4 },
+      dpr: 1,
+      target: SDR_TARGET,
+      edit: { revision: 1, serial: 1, exposureEv: 1, whiteBalance: undefined },
+    }
+    try {
+      const pid = resultPid(await render('first'))
+      const frame = worker.redisplayFit(mode, fit)
+      expect(await worker.redisplayFit('concurrent', fit)).toBeUndefined()
+      const result = await frame
+      const valid = mode.endsWith('-first')
+      if (valid) {
+        expect(result?.status).toBe('interactive-fit')
+        if (result?.status === 'interactive-fit')
+          expect(result.pixels).toEqual(new Uint8Array(128).fill(13))
+      } else {
+        expect(result).toBeUndefined()
+        expect(isAlive(pid)).toBe(false)
+      }
+      expect(resultPid(await render('next')) === pid).toBe(valid)
+    } finally {
+      await worker.close(true)
+    }
+  })
+}
+
 test('a real full request joins one warm-up and reuses its actual child', async () => {
   const instance = await fixture(warmingWorkerSource),
     preview = instance.process,

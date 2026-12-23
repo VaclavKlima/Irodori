@@ -2034,6 +2034,8 @@ test('transient Fit edits authenticate in-memory pixels and drain without publis
     await cache.open()
     Object.assign(cache, { active: request })
     await mkdir(directory)
+    // The persistent cache is normally created lazily on the first write.
+    await mkdir(join(root, 'edited-views'), { recursive: true })
     await writeFile(join(directory, 'interactive-fit.rgba16'), pixels)
     await cache['acceptInteractiveFit'](
       request,
