@@ -23,6 +23,7 @@ interface ViewRequest {
   confirmed: boolean
   requestId: string
   sourceSha256: string | undefined
+  editableFit?: true
 }
 
 export interface DisplayedView {
@@ -98,7 +99,7 @@ function useEditedCanvas(
   replay: boolean,
 ) {
   const canvas = useRef<HTMLCanvasElement>(null)
-  const { view, target, revision, confirmed, requestId, sourceSha256 } = input ?? {}
+  const { view, target, revision, confirmed, requestId, sourceSha256, editableFit } = input ?? {}
   const key = view?.key
   const sdr = view?.sdrPaintKey
   const candidate = useMemo(() => ({ key, revision, sdr }), [key, revision, sdr])
@@ -149,6 +150,7 @@ function useEditedCanvas(
     let owner: ReturnType<typeof editedViewOwners.register> | undefined
     let stopObserving: (() => void) | undefined
     let ramLimit: number | undefined
+    let cached = false
     // getContext returns the same object to successive effects on this slot.
     // Only the active effect may unconfigure it, never a retired fence.
     const detach = () => {
@@ -323,7 +325,6 @@ function useEditedCanvas(
         reservation.vramBytes = bytes * 2
         const token = fit?.requestId
         const source = lease ? 'gpu' : token ? 'interactive-fit' : cachedFit ? 'fit-cache' : 'disk'
-        lookup?.close(!token)
         Object.assign(surface.dataset, {
           cache: source,
           scaled: String(view.scaled),
@@ -333,6 +334,15 @@ function useEditedCanvas(
           fencedAt: String(performance.now()),
         })
         setShown({ request, source, token, histogram, editable: fit?.editable })
+        if (!token && lookup && editableFit) {
+          cached = true
+          lookup.hit((id) => {
+            if (active && activeToken.current === id)
+              setShown((old) =>
+                old?.request === request ? { ...old, editable: true, token: id } : old,
+              )
+          })
+        } else lookup?.close(!token)
         if (pending) {
           // The verified pixels are already owned. Preserve them on departure
           // even when the much slower native request is cancelled.
@@ -353,12 +363,14 @@ function useEditedCanvas(
     }
     const work = restore()
       .catch(() => undefined)
-      .finally(() => lookup?.close(false))
+      .finally(() => {
+        if (!cached) lookup?.close(false)
+      })
     return retire
     // The key includes physical geometry and every display property used by the
     // blit. A new native model object for the same Fit must not blank this view.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [request, sourceSha256, fitLookupRef, replay])
+  }, [request, sourceSha256, fitLookupRef, replay, editableFit])
   return {
     canvas,
     shown:

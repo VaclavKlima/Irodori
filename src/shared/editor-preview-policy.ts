@@ -2,6 +2,7 @@
 export interface EditorPreviewPolicy {
   readonly interactivePrecision: 'reference' | 'f32'
   readonly presentationCache: boolean
+  readonly editableFit?: true
   readonly tileBatch: 32 | 512
   readonly interactiveFence: 'separate' | 'final'
 }
@@ -25,6 +26,7 @@ const linux: EditorPreviewPolicy = Object.freeze({
 const mac: EditorPreviewPolicy = Object.freeze({
   ...reference,
   presentationCache: true,
+  editableFit: true,
   tileBatch: 512,
   interactiveFence: 'final',
 })

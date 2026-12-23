@@ -667,6 +667,7 @@ function CurrentPhotoPreview({
     fitViewport,
     retainRaster,
     !!photo && photo.previewSource !== 'image' && !authoredHdr,
+    previewPolicy.editableFit,
   )
   const onSourceRequested = maskEdgeCoverage?.onSourceRequested
   useEffect(() => {
@@ -1164,6 +1165,7 @@ function CurrentPhotoPreview({
           confirmed: !!confirmedView,
           requestId: full.requestId,
           sourceSha256: photo?.sourceSha256 ?? photo?.id,
+          editableFit: previewPolicy.editableFit,
         }
       : undefined,
     full.fitLookup,

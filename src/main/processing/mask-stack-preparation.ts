@@ -47,6 +47,8 @@ export interface MaskStackPreparationJob {
     revision: number
     /** A cold RAW or Detail job already supplied the visible Fit. */
     primeOnly?: true
+    /** A complete native rendition is already cached. Reopen just its editable input. */
+    fitOnly?: true
   }
 }
 export interface MaskStackPreparationResult {

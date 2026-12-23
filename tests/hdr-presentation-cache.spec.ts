@@ -185,6 +185,35 @@ for (const order of [
   })
 }
 
+test('a cached view adopts only a matching live edit token on either side of a late disk hit', async () => {
+  for (const early of [false, true]) {
+    const { lookup, offer, deliver, retained } = lookupFixture()
+    const tokens: string[] = []
+    try {
+      const live = { ...offer, editable: true as const }
+      if (early) {
+        expect(await lookup.progress).toBe(false)
+        deliver(live)
+        expect(retained()[1]).toBe(offer.pixels.byteLength)
+      }
+      lookup.hit((token) => tokens.push(token))
+      expect(retained()[1]).toBe(0)
+      if (!early) {
+        expect(await lookup.progress).toBe(true)
+        deliver({ ...live, revision: 0 })
+        deliver({ ...live, requestId: 'old' })
+        expect(tokens).toEqual([])
+      }
+      deliver(live)
+      deliver(live)
+      expect(tokens).toEqual(['live'])
+      expect(retained()).toEqual([0, 0])
+    } finally {
+      lookup.close(false)
+    }
+  }
+})
+
 test('Fit publication rejects stale authorization, expiry, unmount and device loss without leaks', async () => {
   const { lookup, offer, deliver, retained, expected } = lookupFixture()
   for (const other of [

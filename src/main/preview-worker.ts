@@ -281,8 +281,29 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
       const job = data.frame.maskStack
       if (maskScratch?.sourceKey !== job.parent.identity) releaseMaskScratch()
       const scratch = (maskScratch ??= { sourceKey: job.parent.identity })
-      const controller = new AbortController(),
-        pending = prepareMaskStack(
+      const controller = new AbortController()
+      const prepare = async (): Promise<MaskStackPreparationResult> => {
+        if (job.interactiveFit?.fitOnly) {
+          const reservation = job.admission.reservation
+          const result = await renderMaskFit(
+            gpu,
+            job,
+            undefined,
+            {
+              policy: job.admission.policy,
+              reservation: {
+                ...reservation,
+                ramBytes: reservation.ramBytes + retainedMaskBytes(scratch),
+              },
+            },
+            controller.signal,
+            scratch.fit,
+            true,
+          )
+          await offerFit(data.output, result, controller.signal, data.jobId)
+          return { skipped: true, textureJobs: 0 }
+        }
+        return prepareMaskStack(
           data.output,
           job,
           controller.signal,
@@ -300,7 +321,9 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
             return offerFit(data.output, result, controller.signal, data.jobId)
           },
           () => gpu.mergeDevice(),
-        ).finally(() => {
+        )
+      }
+      const pending = prepare().finally(() => {
           if (!closing) send({ type: 'mask-scratch', ramBytes: retainedMaskBytes(scratch) })
         }),
         owned = { controller, pending, jobId: data.jobId }

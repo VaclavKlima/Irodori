@@ -216,6 +216,7 @@ interface Request {
   first?: HdrFirstSurfacePreparation
   firstDecline?: string
   fitExtent?: Pick<FitViewport, 'viewport' | 'dpr'>
+  cancelReopen?: () => void
   fit?: {
     lease: string
     key: string
@@ -455,7 +456,9 @@ export class FullPreviews {
   }
   releaseDisplayFit(token: string) {
     const request = this.active
-    if (!request?.fit || request.token !== token) return this.retiringFit
+    if (!request || request.token !== token) return this.retiringFit
+    request.cancelReopen?.()
+    if (!request.fit) return this.retiringFit
     const { expiry, lease } = request.fit
     clearTimeout(expiry)
     request.fit = undefined
@@ -3155,6 +3158,16 @@ export class FullPreviews {
     // The editing request reopens the just-prepared bitmap's stack.
     // Preserve the work that produced it, not just the subsequent hit.
     if (maskTimings && entry.maskStackFiles) entry.maskTimings = maskTimings
+    if (
+      process.platform === 'darwin' &&
+      cacheHit &&
+      fit &&
+      publish &&
+      linear.hdr &&
+      !linear.hdr.source.display
+    ) {
+      this.reopenCachedFit(request, sourceEntry, options, texturePoint, fit, publish)
+    }
     if (!flags.background)
       this.diagnostics = {
         photoId: id,
@@ -3973,6 +3986,106 @@ export class FullPreviews {
     }
     if (digest.digest('hex') !== artifact.sha256) throw new Error('Damaged first HDR surface file.')
   }
+  /** A finished rendition skips every cold worker stage. Don't block the
+   * native reply or delay its presentation to regenerate the display. If
+   * still needed, reopen the verified post-Detail parent, never the bitmap. */
+  private reopenCachedFit(
+    request: Request,
+    source: Entry,
+    { sourceSha256, revision }: Pick<ProcessingOptions, 'sourceSha256' | 'revision'>,
+    adjustments: NonNullable<ProcessingOptions['adjustments']>,
+    fit: FitViewport,
+    publish: (offer: InteractiveFit) => void,
+  ) {
+    const admission = this.detailAdmission
+    if (!admission || !this.processor.prepareMaskStack || request.fit) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const current = () =>
+      !signal.aborted && this.active === request && !source.invalid && !this.closed
+    const reopen = async () => {
+      if (!current() || !source.linear || !source.sourceKey || !request.fitExtent) return
+      source.pins++
+      let temp: string | undefined
+      let release: PreviewDiskReservation | undefined
+      try {
+        const viewport = { ...fit, ...request.fitExtent }
+        const budget = await admission(signal)
+        if (!current()) return
+        release = await this.reservePreviewDiskBytes(
+          fitBackingBytes(viewport),
+          'Reopen Fit',
+          request,
+        )
+        temp = await mkdtemp(join(this.directory, '.reopen-fit-'))
+        if (!current()) return
+        const directory = temp
+        await this.processor.prepareMaskStack!(
+          directory,
+          {
+            parent: {
+              identity: source.sourceKey,
+              asset: {
+                ...source.linear,
+                maskGeometry: adjustments.maskGeometry,
+                width: source.width,
+                height: source.height,
+                path: join(source.path, 'linear.f32'),
+              },
+            },
+            domain: 'scene-linear',
+            adjustments,
+            admission: budget,
+            interactiveFit: {
+              viewport,
+              originalSha256: sourceSha256 ?? request.id,
+              revision,
+              fitOnly: true,
+            },
+          },
+          signal,
+          async (progress) => {
+            if (current())
+              await this.acceptInteractiveFit(
+                request,
+                directory,
+                { sourceSha256, revision },
+                viewport,
+                progress,
+                publish,
+                signal,
+              )
+            else if (progress.status === 'interactive-fit' && progress.lease)
+              await this.processor.releaseFit?.(progress.lease)
+          },
+        )
+      } finally {
+        source.pins--
+        try {
+          if (temp) await rm(temp, { recursive: true, force: true })
+        } finally {
+          release?.()
+        }
+      }
+    }
+    const timer = setTimeout(() => {
+      if (!current()) return
+      void this.enqueue(reopen)
+        .catch((error) => {
+          if (current() && process.env.IRODORI_PREVIEW_DIAGNOSTICS)
+            console.warn('Editable Fit unavailable', error)
+        })
+        .finally(() => {
+          request.cancelReopen = undefined
+        })
+    }, 300).unref()
+    request.cancelReopen = () => {
+      clearTimeout(timer)
+      controller.abort()
+      request.cancelReopen = undefined
+    }
+  }
+
   /** One-shot display transfer, never an entry, source URL or persisted first surface. */
   private async acceptInteractiveFit(
     request: Request,
@@ -3981,6 +4094,7 @@ export class FullPreviews {
     fit: FitDisplay,
     progress: HdrFirstSurfaceProgress,
     publish: (offer: InteractiveFit) => void,
+    signal = request.abort.signal,
   ) {
     if (progress.status !== 'interactive-fit') return
     const path = join(directory, 'interactive-fit.rgba16')
@@ -3991,7 +4105,7 @@ export class FullPreviews {
       file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
       const info = await file.stat()
       if (!info.isFile() || info.size !== fitBackingBytes(fit)) return
-      const pixels = await file.readFile({ signal: abort.signal })
+      const pixels = await file.readFile({ signal })
       if (
         pixels.byteLength !== info.size ||
         createHash('sha256').update(pixels).digest('hex') !== progress.sha256
@@ -3999,11 +4113,9 @@ export class FullPreviews {
         return
       // Publication authorizes the frozen recipe; it never consumes another
       // copy of the depth map, generated bases or resolved stroke trees.
-      const current = this.fitIdentity
-        ? this.fitIdentity(id)
-        : await this.options?.(id, abort.signal)
+      const current = this.fitIdentity ? this.fitIdentity(id) : await this.options?.(id, signal)
       if (
-        abort.signal.aborted ||
+        signal.aborted ||
         this.active !== request ||
         this.closed ||
         !current ||

@@ -623,7 +623,7 @@ export async function renderDetailFit(
 export async function renderMaskFit(
   gpu: Pick<RawGpuRenderer, 'mergeDevice'>,
   job: MaskStackPreparationJob,
-  readParent: () => Promise<Float32Array<ArrayBuffer>>,
+  readParent: (() => Promise<Float32Array<ArrayBuffer>>) | undefined,
   admission: DetailAdmission,
   signal: AbortSignal,
   session?: MaskFitSession,
@@ -655,7 +655,9 @@ export async function renderMaskFit(
   }
   // The asset descriptor carries size and original geometry even on a hit.
   // The verified native bytes are lent only when there is no usable mip.
-  const data = session?.pixels ? parent.asset : await readParent()
+  // When there is no native composition to share the read, defer it until
+  // renderFit has admitted the complete parent. sampleCrop authenticates it.
+  const data = session?.pixels || !readParent ? parent.asset : await readParent()
   signal.throwIfAborted()
   return renderFit(
     { ...(await gpu.mergeDevice()), data, width, height, flip: 0 },

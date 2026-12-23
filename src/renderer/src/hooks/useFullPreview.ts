@@ -34,6 +34,31 @@ const empty: State = {
   firstSurface: null,
 }
 
+// On a fast return, let short browser visits end without starting another
+// sensor decode. Moving into the inspector or focusing it signals edit intent.
+function settleCachedSelection(signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const intent = (event: Event) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[data-testid="adjustments-panel"]')
+      )
+        resume()
+    }
+    const resume = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', resume)
+      document.removeEventListener('pointerover', intent, true)
+      document.removeEventListener('focusin', intent, true)
+      resolve()
+    }
+    const timer = setTimeout(resume, 300)
+    signal.addEventListener('abort', resume, { once: true })
+    document.addEventListener('pointerover', intent, true)
+    document.addEventListener('focusin', intent, true)
+  })
+}
+
 export function useFullPreview(
   photoId: string | undefined,
   enabled = true,
@@ -46,6 +71,7 @@ export function useFullPreview(
   fit?: FitViewport,
   retainRaster?: () => boolean,
   rawSource = false,
+  editableFit = false,
 ) {
   const retainedRasterRevision = useRef<number | undefined>(undefined)
   const depthKey = depthDraft && `${depthDraft.draftId}/${depthDraft.generation}`
@@ -59,6 +85,7 @@ export function useFullPreview(
   const latestFit = useRef(fit)
   latestFit.current = fit
   const fitLookup = useRef<Promise<boolean> | null>(null)
+  const dispatchedPhoto = useRef<string | undefined>(undefined)
   const activeRequest = useRef<{
     photoId: string
     requestId: string
@@ -199,20 +226,31 @@ export function useFullPreview(
       const started = performance.now()
       try {
         if (admission.error) throw admission.error
-        // A confirmed view lookup starts in layout, before this effect. Avoid
-        // making the worker render the same Fit again on a hit. Never wait for
-        // an edit reply, a new worker result or an unbounded disk read.
+        // A confirmed view lookup starts in layout, before this effect.
+        // A display hit is not a scene-linear source for early edits.
         const lookup = fitLookup.current
         const cacheHit =
           latestFit.current && lookup && !regenerate && !admission.ordinaryRaster
             ? await lookup
             : false
         if (cancelled) return
+        const hit = cacheHit && lookup === fitLookup.current
+        const acquireLinear = editableFit && rendition === 'raw'
+        if (
+          hit &&
+          acquireLinear &&
+          dispatchedPhoto.current !== photoId &&
+          !hdrHasCompletedPhoto(photoId)
+        ) {
+          await settleCachedSelection(abort.signal)
+          if (cancelled) return
+        }
+        dispatchedPhoto.current = photoId
         // This effect runs after the admission render, so earlier confirmed edit
         // replies can commit. A held edit reply never blocks ordinary source work.
         // Freeze once: a later confirmation cannot upgrade or restart this job.
         const snapshot = latestFirstSurface.current,
-          fitView = cacheHit && lookup === fitLookup.current ? undefined : latestFit.current,
+          fitView = hit && !acquireLinear ? undefined : latestFit.current,
           mode =
             rendition === 'raw'
               ? (fitView?.target.mode ?? admission.target?.mode ?? 'hdr')
@@ -374,6 +412,7 @@ export function useFullPreview(
     isFirstSurfaceCurrent,
     cropRevision,
     depthKey,
+    editableFit,
   ])
   const width = fit?.viewport.width,
     height = fit?.viewport.height,

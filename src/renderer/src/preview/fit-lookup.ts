@@ -48,6 +48,7 @@ export function beginFitLookup(
   })
   const deadline = setTimeout(() => finish(false), 120)
   let closed = false
+  let adopt: ((requestId: string) => void) | undefined
   let wake: (() => void) | undefined
   let pending: { offer: InteractiveFit; release: () => void } | undefined
   let expiry: ReturnType<typeof setTimeout> | undefined
@@ -69,8 +70,13 @@ export function beginFitLookup(
     wake?.()
   }
   const expire = () => close(false)
+  const authorize = (offer: InteractiveFit) => {
+    if (offer.editable) adopt?.(offer.requestId)
+    close(true)
+  }
   const unsubscribe = listen((offer) => {
     if (closed || !matches(offer)) return
+    if (adopt) return authorize(offer)
     revalidate()
     if (pending) return
     const release = reserve(offer.pixels.byteLength)
@@ -84,6 +90,18 @@ export function beginFitLookup(
     close,
     expire,
     revalidate,
+    // Keep the already fenced cached presentation. A matching live lease
+    // grants editing, not a second upload. It can arrive on either side of
+    // the disk read, including after the native-work deadline.
+    hit(onEditable: (requestId: string) => void) {
+      if (closed) return
+      clearTimeout(deadline)
+      finish(true)
+      adopt = onEditable
+      revalidate()
+      if (pending) authorize(pending.offer)
+      else expiry = setTimeout(expire, 30_000)
+    },
     async miss() {
       finish(false)
       while (!closed) {
