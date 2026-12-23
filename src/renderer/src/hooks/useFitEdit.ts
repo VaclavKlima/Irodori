@@ -24,6 +24,15 @@ interface Painted {
   histogram: InteractiveFit['histogram']
 }
 
+function sameView(a: FitViewport, b: FitViewport) {
+  return (
+    a.target.generation === b.target.generation &&
+    a.viewport.width === b.viewport.width &&
+    a.viewport.height === b.viewport.height &&
+    a.dpr === b.dpr
+  )
+}
+
 /** One replaceable edit behind one GPU-complete frame. A distinct surface
  * leaves the accepted Fit untouched for Escape and can never be persisted. */
 export function useFitEdit(
@@ -37,18 +46,20 @@ export function useFitEdit(
   const sequence = useRef(0)
   const [paint, setPaint] = useState<Painted>()
   const [failed, setFailed] = useState<string>()
-  const held =
-    !!paint &&
+  // The write may finish before even the first GPU response. Preserve the
+  // gesture's owner, not a stale picture, across that one local transition.
+  const [origin, setOrigin] = useState<Source>()
+  const committing =
+    !!origin &&
     !!handoff &&
-    handoff.target.generation === paint.source.target.generation &&
-    handoff.dpr === paint.source.dpr &&
-    handoff.viewport.width === paint.source.viewport.width &&
-    handoff.viewport.height === paint.source.viewport.height &&
-    commit?.baseRevision === paint.source.revision &&
-    commit.photoId === paint.source.photoId &&
-    commit.parameters.exposureEv === paint.edit.exposureEv &&
-    JSON.stringify(commit.parameters.whiteBalance) === JSON.stringify(paint.edit.whiteBalance)
-  const source = live ?? (held ? paint.source : undefined)
+    sameView(origin, handoff) &&
+    commit?.baseRevision === origin.revision &&
+    commit.photoId === origin.photoId &&
+    (!live || live.requestId === origin.requestId)
+  if (gesture && live) {
+    if (!origin || origin.requestId !== live.requestId || !sameView(origin, live)) setOrigin(live)
+  } else if (origin && !committing) setOrigin(undefined)
+  const source = live ?? (committing ? origin : undefined)
   const key =
     source &&
     JSON.stringify([
@@ -59,10 +70,11 @@ export function useFitEdit(
       source.dpr,
       source.target.generation,
     ])
-  const exposureEv = gesture?.exposureEv
-  const whiteBalance = gesture?.whiteBalance
+  const desired = committing ? commit.parameters : gesture
+  const exposureEv = desired?.exposureEv
+  const whiteBalance = desired?.whiteBalance
   const wbKey = JSON.stringify(whiteBalance)
-  const active = !!key && (!!gesture || held) && failed !== key
+  const active = !!key && !!desired && failed !== key
   useLayoutEffect(() => {
     const surface = canvas.current
     if (!active || !source || !surface) return
@@ -73,7 +85,9 @@ export function useFitEdit(
     let release: ReturnType<typeof editedViewOwners.register> | undefined
     let off: (() => void) | undefined
     const fail = () => {
+      next = undefined
       if (!retired) setFailed(key)
+      retired = true
     }
     const run = async () => {
       const backing = fitBacking(source)
@@ -154,13 +168,18 @@ export function useFitEdit(
         }
       }
     }
-    submit.current = (edit) => {
-      next = edit
-      work ??= run()
+    const drain = () => {
+      if (work || retired || !next) return
+      work = run()
         .catch(fail)
         .finally(() => {
           work = undefined
+          drain()
         })
+    }
+    submit.current = (edit) => {
+      next = edit
+      drain()
     }
     return () => {
       retired = true
@@ -187,8 +206,11 @@ export function useFitEdit(
     active &&
     paint &&
     paint.source.requestId === source?.requestId &&
-    paint.source.target.generation === source.target.generation &&
-    (!commit || held)
+    sameView(paint.source, source) &&
+    (!commit ||
+      (committing &&
+        paint.edit.exposureEv === exposureEv &&
+        JSON.stringify(paint.edit.whiteBalance) === wbKey))
       ? paint
       : undefined
   return { canvas, shown, available: !!live && failed !== key }

@@ -246,7 +246,8 @@ export function App() {
   const source = photo?.sourceStatus
   const writable = !source || source === 'online'
   const sourceMissing = source === 'offline' || source === 'changed'
-  const edits = useEdits(photo?.id, workspace === 'editor', writable)
+  const previewTools = usePreviewTools(photo?.id)
+  const edits = useEdits(photo?.id, workspace === 'editor', writable, previewTools.fitEditRevision)
   const checkpoints = useEditCheckpoints(photo?.id, edits, workspace === 'editor')
   const changeFolder = async (id?: string) => {
     try {
@@ -268,7 +269,6 @@ export function App() {
     void flushEdits().catch(() => undefined)
   }, [flushEdits])
   const displayTarget = useDisplayState()
-  const previewTools = usePreviewTools(photo?.id)
   const [interactivePhoto, setInteractivePhoto] = useState<string | null>(null)
   const crop = useCrop(
     edits,

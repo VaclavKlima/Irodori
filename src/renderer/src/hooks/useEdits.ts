@@ -26,7 +26,12 @@ import {
 type AdjustmentPatch = Omit<Partial<AdjustmentParameters>, 'curves'> &
   Pick<EditPatch, 'curves' | 'noiseReduction' | 'detailSharpening'>
 
-export function useEdits(photoId: string | undefined, enabled = true, writable = true) {
+export function useEdits(
+  photoId: string | undefined,
+  enabled = true,
+  writable = true,
+  fitRevision?: number,
+) {
   const { begin, pulse } = useForegroundActivity(photoId, undefined, enabled)
   const [state, setState] = useState<EditState | null>(null)
   const [draft, setDraft] = useState<AdjustmentPatch | null>(null)
@@ -45,6 +50,7 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
     patch: AdjustmentPatch
     fromEpoch: number
     scope: EditGestureScope
+    onFit: boolean
   } | null>(null)
   const busy = useRef(false)
   const pending = useRef<Promise<void>>(Promise.resolve())
@@ -117,8 +123,13 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
         settings.processing === 'display-referred-v1' &&
         !edit.patch.noiseReduction &&
         !edit.patch.detailSharpening
+      // These controls precede the ordered Texture stack, so changing one
+      // invalidates its native result but not the live pre-point linear mip.
+      const fitPoint =
+        edit.onFit &&
+        Object.keys(edit.patch).every((key) => key === 'exposureEv' || key === 'whiteBalance')
       const commit =
-        trackCommit && (!sourceChanged || rasterPoint)
+        trackCommit && (!sourceChanged || rasterPoint || fitPoint)
           ? commits.current.begin(edit.scope, edit.state, edit.fromEpoch, settings)
           : null
       syncGestureCommit()
@@ -387,6 +398,7 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
         patch,
         fromEpoch: epochRef.current,
         scope: confirmationScope,
+        onFit: current.current.revision === fitRevision,
       }
       const priorPatch = gesture.current.patch
       gesture.current.patch = { ...priorPatch, ...patch }
