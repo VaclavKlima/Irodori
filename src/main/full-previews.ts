@@ -130,6 +130,7 @@ import type {
 import type { HdrDiagnosticMask } from './native-mask-diagnostics'
 import {
   DepthParentIntegrityError,
+  FIT_EDIT_POLICY,
   FIT_REDISPLAY_RESERVE,
   textureFitsWithDisplay,
 } from './preview-types'
@@ -4089,7 +4090,7 @@ export class FullPreviews {
   /** One-shot display transfer, never an entry, source URL or persisted first surface. */
   private async acceptInteractiveFit(
     request: Request,
-    directory: string,
+    directory: string | undefined,
     options: Pick<ProcessingOptions, 'revision' | 'sourceSha256'>,
     fit: FitDisplay,
     progress: HdrFirstSurfaceProgress,
@@ -4097,20 +4098,37 @@ export class FullPreviews {
     signal = request.abort.signal,
   ) {
     if (progress.status !== 'interactive-fit') return
-    const path = join(directory, 'interactive-fit.rgba16')
+    const path = directory && join(directory, 'interactive-fit.rgba16')
     const { id, token, abort } = request
     let file: FileHandle | undefined
     let adopted = false
     try {
-      file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
-      const info = await file.stat()
-      if (!info.isFile() || info.size !== fitBackingBytes(fit)) return
-      const pixels = await file.readFile({ signal })
+      const expected = fitBackingBytes(fit)
+      if (!expected) return
+      const readStarted = performance.now()
+      let pixels: Uint8Array<ArrayBuffer>
+      if (path) {
+        if (progress.pixels !== undefined) return
+        file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+        const info = await file.stat()
+        if (!info.isFile() || info.size !== expected) return
+        pixels = await file.readFile({ signal })
+      } else {
+        // An in-memory result is a one-shot reply to the current edit.
+        // It cannot install a lease or publish an ordinary cached view.
+        if (!fit.edit || progress.lease || !(progress.pixels instanceof Uint8Array)) return
+        pixels = progress.pixels
+      }
+      const hashing = performance.now()
       if (
-        pixels.byteLength !== info.size ||
+        pixels.byteLength !== expected ||
         createHash('sha256').update(pixels).digest('hex') !== progress.sha256
       )
         return
+      if (FIT_EDIT_POLICY.diagnostics && progress.timings) {
+        progress.timings.mainReadMs = path ? hashing - readStarted : 0
+        progress.timings.mainHashMs = performance.now() - hashing
+      }
       // Publication authorizes the frozen recipe; it never consumes another
       // copy of the depth map, generated bases or resolved stroke trees.
       const current = this.fitIdentity ? this.fitIdentity(id) : await this.options?.(id, signal)
@@ -4137,14 +4155,17 @@ export class FullPreviews {
           key: fitKey(fit),
           refresh: async (current, receive = publish) => {
             if (abort.signal.aborted || this.active !== request) return
-            const release = await this.reservePreviewDiskBytes(
-              fitBackingBytes(current),
-              'Fit display',
-              request,
-            )
+            let release: PreviewDiskReservation | undefined
             let temporary: string | undefined
             try {
-              temporary = await mkdtemp(join(this.directory, '.fit-'))
+              if (!current.edit || !FIT_EDIT_POLICY.memory) {
+                release = await this.reservePreviewDiskBytes(
+                  fitBackingBytes(current),
+                  'Fit display',
+                  request,
+                )
+                temporary = await mkdtemp(join(this.directory, '.fit-'))
+              }
               abort.signal.throwIfAborted()
               if (request.fit?.lease !== lease) return
               const next = await this.processor.redisplayFit!(lease, current, temporary)
@@ -4166,7 +4187,7 @@ export class FullPreviews {
               try {
                 if (temporary) await rm(temporary, { recursive: true, force: true })
               } finally {
-                release()
+                release?.()
               }
             }
           },
@@ -4192,7 +4213,7 @@ export class FullPreviews {
       try {
         if (!adopted && progress.lease) await this.processor.releaseFit?.(progress.lease)
       } finally {
-        if (file) {
+        if (file && path) {
           await file.close()
           await rm(path, { force: true })
         }

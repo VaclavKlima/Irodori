@@ -124,6 +124,8 @@ export type HdrFirstSurfaceProgress =
       readonly editable?: boolean
       readonly histogram?: import('../shared/rgb-histogram').RgbHistogram
       readonly timings?: Record<string, number>
+      /** Only the reply to a single live edit may carry a transient plane. */
+      readonly pixels?: Uint8Array<ArrayBuffer>
     }
   | { readonly status: 'declined'; readonly reason: string }
 
@@ -138,6 +140,7 @@ const trial =
   process.env.IRODORI_TEST_UI_MODE === 'foreground' ? process.env.IRODORI_FIT_VARIANT : undefined
 export const FIT_EDIT_POLICY = {
   reuse: process.platform === 'darwin' && trial !== 'neither' && trial !== 'memory',
+  memory: process.platform === 'darwin' && trial !== 'neither' && trial !== 'reuse',
   prewarm: trial !== 'lazy',
   diagnostics: !!trial,
 }
@@ -189,7 +192,7 @@ export type PreviewWorkerRequest =
       type: 'retarget-fit'
       lease: string
       fit: import('../shared/edited-view').FitDisplay
-      output: string
+      output?: string
       id: string
     }
   | { type: 'release-fit'; lease: string }
@@ -426,7 +429,7 @@ export interface FullPreviewProcessor {
   redisplayFit?(
     lease: string,
     fit: import('../shared/edited-view').FitDisplay,
-    output: string,
+    output?: string,
   ): Promise<HdrFirstSurfaceProgress | undefined>
   releaseFit?(lease: string): Promise<void>
   prepareMaskStack?(

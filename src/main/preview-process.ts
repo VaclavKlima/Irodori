@@ -1,6 +1,6 @@
 import type { ImageStatistics } from '../shared/statistics'
 import type { HdrStatistics } from '../shared/hdr-statistics'
-import { DepthParentIntegrityError, isPreviewCancellation } from './preview-types'
+import { DepthParentIntegrityError, FIT_EDIT_POLICY, isPreviewCancellation } from './preview-types'
 import type {
   HdrStatisticsJob,
   HdrPixelJob,
@@ -83,7 +83,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
   async redisplayFit(
     lease: string,
     fit: import('../shared/edited-view').FitDisplay,
-    output: string,
+    output?: string,
   ) {
     const child = this.child
     if (!child?.connected) return
@@ -240,6 +240,9 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     const child = fork(this.workerPath, [], {
       execPath: executable.replace('app.asar/', 'app.asar.unpacked/'),
       execArgv: [],
+      // The default JSON channel expands a typed array into numeric keys.
+      // The bundled Node worker and Electron main both support binary IPC.
+      serialization: FIT_EDIT_POLICY.memory ? 'advanced' : 'json',
       env,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     })

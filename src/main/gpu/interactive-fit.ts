@@ -370,7 +370,7 @@ export function enableFitRedisplay() {
   allowRedisplay = true
 }
 
-export async function redisplayFit(id: string, fit: FitDisplay, output: string) {
+export async function redisplayFit(id: string, fit: FitDisplay, output?: string) {
   const owner = retained
   if (!owner || owner.id !== id || owner.conversion) return
   const conversion = convertFit(owner, fit, output)
@@ -382,7 +382,7 @@ export async function redisplayFit(id: string, fit: FitDisplay, output: string) 
   }
 }
 
-async function convertFit(owner: FitLease, fit: FitDisplay, output: string) {
+async function convertFit(owner: FitLease, fit: FitDisplay, output?: string) {
   const backing = fitBacking(fit)
   if (!backing) return
   const {
@@ -529,15 +529,32 @@ async function convertFit(owner: FitLease, fit: FitDisplay, output: string) {
       })
     const writing = performance.now()
     let update: HdrFirstSurfaceProgress | undefined
-    await publishInteractiveFit(
-      output,
-      result,
-      async (progress) => {
-        update = progress
-      },
-      signal,
-    )
-    timings.fileWriteMs = performance.now() - writing
+    if (output === undefined) {
+      if (!edit || !FIT_EDIT_POLICY.memory) return
+      const { bytes, sha256, histogram } = result
+      if (
+        bytes.byteLength !== backing.width * backing.height * 8 ||
+        !(bytes.buffer instanceof ArrayBuffer)
+      )
+        return
+      update = {
+        status: 'interactive-fit',
+        sha256,
+        histogram,
+        pixels: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+      }
+      timings.fileWriteMs = 0
+    } else {
+      await publishInteractiveFit(
+        output,
+        result,
+        async (progress) => {
+          update = progress
+        },
+        signal,
+      )
+      timings.fileWriteMs = performance.now() - writing
+    }
     timings.workerMs = performance.now() - start
     return update?.status === 'interactive-fit' && FIT_EDIT_POLICY.diagnostics
       ? { ...update, timings }
