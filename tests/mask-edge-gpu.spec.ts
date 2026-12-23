@@ -749,7 +749,8 @@ test('provisional Detail applies Exposure and calibrated WB exactly once with in
       {},
     )
     expect(result?.editable).toBe(true)
-    expect(result?.histogram?.visiblePixels).toBe(64 * 48)
+    // The histogram samples the retained linear grid, not the smaller canvas.
+    expect(result?.histogram?.visiblePixels).toBe((width / 2) * (height / 2))
     return result!
   }
   const active = {

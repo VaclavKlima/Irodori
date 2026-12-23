@@ -630,16 +630,16 @@ const savedWorker = workerSource.replace(
   if (message.type === 'cancel-saved-fit') {
     const job = globalThis.active
     if (!job || !job.jobId || job.jobId !== message.jobId) process.exit(42)
-    if (job.path === 'hung') return
+    if (job.path === join(job.output, 'hung')) return
     process.send({type:'saved-fit-cancelled',jobId:'stale'})
-    if (job.path === 'failure') {
+    if (job.path === join(job.output, 'failure')) {
       process.send({type:'error',jobId:job.jobId,error:'Device lost during saved Fit.'})
       return
     }
     setTimeout(async () => {
       await writeFile(join(job.output,'clean'), job.jobId)
       globalThis.active = undefined
-      if (job.path === 'crossed') process.send({type:'result',jobId:job.jobId,result:{savedFitComplete:true}})
+      if (job.path === join(job.output, 'crossed')) process.send({type:'result',jobId:job.jobId,result:{savedFitComplete:true}})
       else process.send({type:'saved-fit-cancelled',jobId:job.jobId})
     }, 60)
     return
@@ -661,7 +661,7 @@ test.describe('saved Fit interruption', () => {
       const { policy, reservation } = maskJob.admission
       const request = observe(
         worker.renderSavedFit(
-          mode,
+          join(instance.root, mode),
           instance.root,
           controller.signal,
           {
@@ -682,7 +682,8 @@ test.describe('saved Fit interruption', () => {
         ),
       )
       try {
-        await Promise.race([entered.promise, request.outcome])
+        const early = await Promise.race([entered.promise, request.outcome])
+        if (early && !early.ok) throw Error(early.error)
         const pid = await pidAt(instance.root)
         controller.abort()
         if (mode === 'shutdown') await worker.close(true)
