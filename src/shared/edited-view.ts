@@ -43,6 +43,8 @@ export interface FitViewport {
   viewport: { width: number; height: number }
   dpr: number
   target: DisplayTarget
+  /** The matching cache view is already fenced; acquire only the edit source. */
+  displayed?: true
 }
 
 /** Only these point controls can be reapplied to the resident pre-point mip.
@@ -58,15 +60,18 @@ export interface FitDisplay extends FitViewport {
   edit?: FitEdit
 }
 
-/** A reduced spatial pass must never enter either exact cache. */
-export interface InteractiveFit extends FitDisplay {
-  editable?: true
-  /** Transient monitor changes must not fill the browsing cache during an EDR ramp. */
-  redisplay?: true
+export interface FitSourceReady extends FitViewport {
   photoId: string
   sourceSha256: string
   requestId: string
   revision: number
+}
+
+/** A reduced spatial pass must never enter either exact cache. */
+export interface InteractiveFit extends FitDisplay, FitSourceReady {
+  editable?: true
+  /** Transient monitor changes must not fill the browsing cache during an EDR ramp. */
+  redisplay?: true
   pixels: Uint8Array<ArrayBuffer>
   /** Content samples only. Not a native analysis or an input to clipping. */
   histogram?: RgbHistogram

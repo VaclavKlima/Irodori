@@ -9,7 +9,7 @@ import {
 } from '../preview/edited-view'
 import { hdrDevice, configureHdrCanvas, observeHdrDeviceLoss } from '../preview/hdr-device'
 import { presentationBlit } from '../preview/hdr-pipelines'
-import { beginFitLookup, matchingFit } from '../preview/fit-lookup'
+import { beginFitLookup, matchingFit, matchingFitSource } from '../preview/fit-lookup'
 import {
   editedViewOwners,
   liveRendererImageBytes,
@@ -173,31 +173,33 @@ function useEditedCanvas(
       context?.unconfigure()
       context = null
     }
+    const expected = () => ({
+      photoId: view.photoId,
+      sourceSha256,
+      requestId: activeToken.current,
+      revision,
+      viewport: view.viewport,
+      dpr: view.dpr,
+      target,
+    })
     const matches = (offer: InteractiveFit) =>
-      active &&
-      matchingFit(
-        offer,
-        {
-          photoId: view.photoId,
-          sourceSha256,
-          requestId: activeToken.current,
-          revision,
-          viewport: view.viewport,
-          dpr: view.dpr,
-          target,
-        },
-        window.devicePixelRatio || 1,
-      )
+      active && matchingFit(offer, expected(), window.devicePixelRatio || 1)
     // Subscribe before even device acquisition. The worker has admitted the
     // viewport transfer, including its bridge copies. Charge the one retained
     // plane immediately, and re-admit the upload against the live policy.
     const lookup =
       view.fit && !replay
-        ? beginFitLookup(window.irodori.onInteractiveFit, matches, (bytes) => {
-            if (ramLimit !== undefined && liveRendererImageBytes().ramBytes + bytes > ramLimit)
-              return
-            return editedViewOwners.register(() => ({ ramBytes: bytes, vramBytes: 0 })).release
-          })
+        ? beginFitLookup(
+            window.irodori.onInteractiveFit,
+            matches,
+            (bytes) => {
+              if (ramLimit !== undefined && liveRendererImageBytes().ramBytes + bytes > ramLimit)
+                return
+              return editedViewOwners.register(() => ({ ramBytes: bytes, vramBytes: 0 })).release
+            },
+            (source) =>
+              active && matchingFitSource(source, expected(), window.devicePixelRatio || 1),
+          )
         : null
     inbox.current = lookup
     if (lookup) fitLookupRef.current = lookup.progress

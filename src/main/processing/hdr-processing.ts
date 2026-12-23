@@ -313,6 +313,7 @@ async function prepare(
             rawPreparation,
             signal,
             timings,
+            (lease) => onFirstSurface({ status: 'fit-source', lease, editable: true }),
           )
           if (!result) return
           await publishInteractiveFit(output, result, onFirstSurface, signal)

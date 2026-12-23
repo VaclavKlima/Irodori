@@ -28,8 +28,17 @@ import {
   persistEditedView,
 } from '../src/renderer/src/preview/edited-view'
 import { setTimeout as wait } from 'node:timers/promises'
-import { beginFitLookup, matchingFit } from '../src/renderer/src/preview/fit-lookup'
-import { fitBacking, fitViewportBytes, type InteractiveFit } from '../src/shared/edited-view'
+import {
+  beginFitLookup,
+  matchingFit,
+  matchingFitSource,
+} from '../src/renderer/src/preview/fit-lookup'
+import {
+  fitBacking,
+  fitViewportBytes,
+  type InteractiveFit,
+  type FitSourceReady,
+} from '../src/shared/edited-view'
 import { initialSettings, type EditState } from '../src/shared/edits'
 import type { Photo } from '../src/shared/contracts'
 import {
@@ -130,9 +139,11 @@ function lookupFixture() {
   }
   const offer = { ...expected, pixels: new Uint8Array(fitViewportBytes(expected)) }
   const listeners = new Set<(offer: InteractiveFit) => void>()
+  let ready!: (source: FitSourceReady) => void
   let bytes = 0
   const lookup = beginFitLookup(
-    (receive) => {
+    (receive, authorize) => {
+      ready = authorize
       listeners.add(receive)
       return () => listeners.delete(receive)
     },
@@ -143,9 +154,11 @@ function lookupFixture() {
         bytes -= size
       }
     },
+    (source) => matchingFitSource(source, expected, 2),
   )
   return {
     lookup,
+    ready,
     offer,
     expected,
     deliver: (value: InteractiveFit = offer) => {
@@ -212,6 +225,24 @@ test('a cached view adopts only a matching live edit token on either side of a l
       lookup.close(false)
     }
   }
+})
+
+test('only a fenced cache hit may adopt a source-only receipt with no second upload', () => {
+  const { lookup, ready, expected, retained } = lookupFixture()
+  const tokens: string[] = []
+  ready(expected)
+  lookup.hit((id) => tokens.push(id))
+  ready({ ...expected, requestId: 'stale' })
+  ready({ ...expected, sourceSha256: 'b'.repeat(64) })
+  ready({ ...expected, revision: 4 })
+  ready({ ...expected, dpr: 1 })
+  ready({ ...expected, target: { ...expected.target, generation: expected.target.generation + 1 } })
+  expect(tokens).toEqual([])
+  expect(retained()).toEqual([1, 0])
+  ready(expected)
+  ready(expected)
+  expect(tokens).toEqual(['live'])
+  expect(retained()).toEqual([0, 0])
 })
 
 test('Fit publication rejects stale authorization, expiry, unmount and device loss without leaks', async () => {

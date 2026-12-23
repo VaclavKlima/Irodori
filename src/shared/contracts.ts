@@ -401,7 +401,10 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
     rendererReservation?: import('./resource-policy').ManagedImageBytes,
     fit?: import('./edited-view').FitViewport,
   ): Promise<HdrPreview | null>
-  onInteractiveFit(listener: (offer: import('./edited-view').InteractiveFit) => void): () => void
+  onInteractiveFit(
+    listener: (offer: import('./edited-view').InteractiveFit) => void,
+    sourceReady?: (source: import('./edited-view').FitSourceReady) => void,
+  ): () => void
   updateFitViewport(
     requestId: string,
     extent: Pick<import('./edited-view').FitViewport, 'viewport' | 'dpr'>,

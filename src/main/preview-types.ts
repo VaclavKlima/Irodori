@@ -117,6 +117,7 @@ export interface HdrFirstSurfaceArtifact {
 }
 export type HdrFirstSurfaceProgress =
   | { readonly status: 'ready'; readonly artifact: HdrFirstSurfaceArtifact }
+  | { readonly status: 'fit-source'; readonly lease: string; readonly editable: true }
   | {
       readonly status: 'interactive-fit'
       readonly sha256: string

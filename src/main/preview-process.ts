@@ -859,8 +859,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
             const progress = value.progress
             publication = publication.then(() => {
               if (job && signal.aborted) {
-                if (progress.status === 'interactive-fit' && progress.lease)
-                  return this.releaseFit(progress.lease)
+                if ('lease' in progress && progress.lease) return this.releaseFit(progress.lease)
                 return
               }
               return onFirstSurface(progress)

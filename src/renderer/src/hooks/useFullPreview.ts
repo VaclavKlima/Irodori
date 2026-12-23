@@ -250,7 +250,11 @@ export function useFullPreview(
         // replies can commit. A held edit reply never blocks ordinary source work.
         // Freeze once: a later confirmation cannot upgrade or restart this job.
         const snapshot = latestFirstSurface.current,
-          fitView = hit && !acquireLinear ? undefined : latestFit.current,
+          fitView = hit
+            ? acquireLinear && latestFit.current
+              ? { ...latestFit.current, displayed: true as const }
+              : undefined
+            : latestFit.current,
           mode =
             rendition === 'raw'
               ? (fitView?.target.mode ?? admission.target?.mode ?? 'hdr')

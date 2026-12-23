@@ -943,6 +943,10 @@ app
         if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())
           mainWindow.webContents.send('preview:interactive-fit', offer)
       },
+      sourceReady: (source) => {
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())
+          mainWindow.webContents.send('preview:fit-source-ready', source)
+      },
     })
     library.fullPreviews.installCropAdmission(cropAdmission, () => {
       if (!mainWindow || mainWindow.isDestroyed()) return

@@ -25,6 +25,7 @@ import {
   type EditedViewRef,
   type FitDisplay,
   type FitEdit,
+  type FitSourceReady,
   type FitViewport,
   type InteractiveFit,
 } from '../shared/edited-view'
@@ -284,6 +285,7 @@ interface FirstSurfaceConfiguration {
   target?: () => FitViewport['target']
   publish: (offer: HdrFirstSurfaceOffer) => void
   publishFit?: (offer: InteractiveFit) => void
+  sourceReady?: (source: FitSourceReady) => void
 }
 
 /** One foreground consumer, with serialized disk changes and independent stream leases. */
@@ -1865,9 +1867,16 @@ export class FullPreviews {
     if (fit !== undefined) {
       validateFitViewport(fit)
       if (fit.target.mode !== mode) throw new Error('Interactive Fit target changed.')
-      // Only a viewport is renderer-supplied. Never inherit lease, draft
-      // or background flags from a display hint.
-      fit = { viewport: fit.viewport, dpr: fit.dpr, target: fit.target }
+      // The hint may suppress redundant output. Never inherit lease,
+      // draft or background flags from a renderer.
+      fit = {
+        viewport: fit.viewport,
+        dpr: fit.dpr,
+        target: fit.target,
+        ...(fit.displayed === true &&
+          process.platform === 'darwin' &&
+          this.firstConfiguration?.sourceReady && { displayed: true as const }),
+      }
     }
     if (rendererReservation !== undefined) {
       validateManagedImageBytes(rendererReservation)
@@ -4078,16 +4087,18 @@ export class FullPreviews {
         const viewport = { ...fit, ...request.fitExtent }
         const budget = await admission(signal)
         if (!current()) return
-        release = await this.reservePreviewDiskBytes(
-          fitBackingBytes(viewport),
-          'Reopen Fit',
-          request,
-        )
-        temp = await mkdtemp(join(this.directory, '.reopen-fit-'))
+        if (!viewport.displayed) {
+          release = await this.reservePreviewDiskBytes(
+            fitBackingBytes(viewport),
+            'Reopen Fit',
+            request,
+          )
+          temp = await mkdtemp(join(this.directory, '.reopen-fit-'))
+        }
         if (!current()) return
         const directory = temp
         await this.processor.prepareMaskStack!(
-          directory,
+          directory ?? '',
           {
             parent: {
               identity: source.sourceKey,
@@ -4121,7 +4132,7 @@ export class FullPreviews {
                 publish,
                 signal,
               )
-            else if (progress.status === 'interactive-fit' && progress.lease)
+            else if ('lease' in progress && progress.lease)
               await this.processor.releaseFit?.(progress.lease)
           },
         )
@@ -4162,7 +4173,7 @@ export class FullPreviews {
     publish: (offer: InteractiveFit) => void,
     signal = request.abort.signal,
   ) {
-    if (progress.status !== 'interactive-fit') return
+    if (progress.status !== 'interactive-fit' && progress.status !== 'fit-source') return
     const path = directory && join(directory, 'interactive-fit.rgba16')
     const { id, token, abort } = request
     let file: FileHandle | undefined
@@ -4171,8 +4182,10 @@ export class FullPreviews {
       const expected = fitBackingBytes(fit)
       if (!expected) return
       const readStarted = performance.now()
-      let pixels: Uint8Array<ArrayBuffer>
-      if (path) {
+      let pixels: Uint8Array<ArrayBuffer> | undefined
+      if (progress.status === 'fit-source') {
+        if (!fit.displayed || fit.edit || !progress.lease) return
+      } else if (path) {
         if (progress.pixels !== undefined) return
         file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
         const info = await file.stat()
@@ -4184,15 +4197,17 @@ export class FullPreviews {
         if (!fit.edit || progress.lease || !(progress.pixels instanceof Uint8Array)) return
         pixels = progress.pixels
       }
-      const hashing = performance.now()
-      if (
-        pixels.byteLength !== expected ||
-        createHash('sha256').update(pixels).digest('hex') !== progress.sha256
-      )
-        return
-      if (FIT_EDIT_POLICY.diagnostics && progress.timings) {
-        progress.timings.mainReadMs = path ? hashing - readStarted : 0
-        progress.timings.mainHashMs = performance.now() - hashing
+      if (progress.status === 'interactive-fit') {
+        const hashing = performance.now()
+        if (
+          pixels?.byteLength !== expected ||
+          createHash('sha256').update(pixels).digest('hex') !== progress.sha256
+        )
+          return
+        if (FIT_EDIT_POLICY.diagnostics && progress.timings) {
+          progress.timings.mainReadMs = path ? hashing - readStarted : 0
+          progress.timings.mainHashMs = performance.now() - hashing
+        }
       }
       // Publication authorizes the frozen recipe; it never consumes another
       // copy of the depth map, generated bases or resolved stroke trees.
@@ -4266,14 +4281,22 @@ export class FullPreviews {
       if (latest && latest.generation !== fit.target.generation) return
       if (request.fitExtent && fitKey({ ...request.fitExtent, target: fit.target }) !== fitKey(fit))
         return
-      publish({
+      const source = {
         ...fit,
-        ...(request.fit?.editable && { editable: true as const }),
-        ...(!lease && request.fit ? { redisplay: true as const } : {}),
         photoId: id,
         sourceSha256: options.sourceSha256 ?? id,
         requestId: token,
         revision: options.revision,
+      }
+      if (progress.status === 'fit-source') {
+        if (adopted) this.firstConfiguration?.sourceReady?.(source)
+        return
+      }
+      if (!pixels) return
+      publish({
+        ...source,
+        ...(request.fit?.editable && { editable: true as const }),
+        ...(!lease && request.fit ? { redisplay: true as const } : {}),
         pixels,
         histogram: progress.histogram,
       })

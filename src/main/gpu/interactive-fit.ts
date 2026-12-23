@@ -300,6 +300,7 @@ export function interactiveFitLevel(
 }
 
 type DisplayJob = Parameters<typeof displayEditedMip>[1]
+type SourceReady = (lease: string) => Promise<void>
 type FitResult = Pick<
   NonNullable<Awaited<ReturnType<typeof displayEditedMip>>>,
   'bytes' | 'sha256' | 'histogram'
@@ -652,6 +653,7 @@ export async function renderInteractiveFit(
   preparation: HdrRawPreparation,
   signal: AbortSignal,
   timings: HdrPreparationTimings,
+  sourceReady?: SourceReady,
 ) {
   signal.throwIfAborted()
   const fit = options.interactiveFit
@@ -666,6 +668,7 @@ export async function renderInteractiveFit(
     whiteBalance: hdrWhiteBalance(options.metadata.whiteBalance),
     spatial: fit,
     retainDisplay: !fit.background,
+    sourceReady,
   })
 }
 
@@ -676,6 +679,7 @@ export async function renderDetailFit(
   gpu: Pick<RawGpuRenderer, 'mergeDevice'>,
   job: DetailPreviewJob,
   signal: AbortSignal,
+  sourceReady?: SourceReady,
 ) {
   const { asset, options } = job
   const { hdr, width, height } = asset
@@ -708,6 +712,7 @@ export async function renderDetailFit(
       revision: options.revision,
       adjustments: options.adjustments ?? neutralAdjustments,
       whiteBalance: hdr.whiteBalance,
+      sourceReady,
     },
   )
 }
@@ -722,6 +727,7 @@ export async function renderMaskFit(
   signal: AbortSignal,
   session?: MaskFitSession,
   retainDisplay = false,
+  sourceReady?: SourceReady,
 ) {
   const { parent, interactiveFit: hint, adjustments } = job
   const { width, height, maskGeometry, hdr } = parent.asset
@@ -772,6 +778,7 @@ export async function renderMaskFit(
       session,
       primeOnly: hint.primeOnly,
       retainDisplay,
+      sourceReady,
     },
   )
 }
@@ -791,6 +798,7 @@ async function renderFit(
     session,
     primeOnly,
     retainDisplay = true,
+    sourceReady,
   }: {
     fit: FitViewport
     revision: number
@@ -800,6 +808,7 @@ async function renderFit(
     session?: MaskFitSession
     primeOnly?: boolean
     retainDisplay?: boolean
+    sourceReady?: SourceReady
   },
 ) {
   signal.throwIfAborted()
@@ -901,6 +910,7 @@ async function renderFit(
   let result: FitResult | undefined
   let displayJob: DisplayJob | undefined
   let layers: FitLayers | undefined
+  let sourceLease: string | undefined
   const programs: PointPrograms | undefined =
     retainDisplay && allowRedisplay && FIT_EDIT_POLICY.reuse && FIT_EDIT_POLICY.prewarm
       ? new Map()
@@ -1034,19 +1044,26 @@ async function renderFit(
         whiteBalance: roots.length ? undefined : whiteBalance,
         sourceIdentity: { interactiveFitLevel: level },
       }
-      result = await displayEditedMip(
-        {
-          device,
-          ...image,
-          texture,
-          flip: 0,
-          baseEstimatedRamBytes: ram,
-          baseEstimatedGpuBytes: vram,
-        },
-        displayJob,
-        signal,
-      )
-      timings.workerFitDisplayMs = performance.now() - composed
+      if (fit.displayed && sourceReady) {
+        // The cached canvas and histogram are already visible. Keep the
+        // reduced working texture for future monitor changes, but skip a
+        // second display transform, readback, file and renderer upload.
+        await device.queue.onSubmittedWorkDone()
+      } else {
+        result = await displayEditedMip(
+          {
+            device,
+            ...image,
+            texture,
+            flip: 0,
+            baseEstimatedRamBytes: ram,
+            baseEstimatedGpuBytes: vram,
+          },
+          displayJob,
+          signal,
+        )
+        timings.workerFitDisplayMs = performance.now() - composed
+      }
     }
   } finally {
     const errors = await Promise.all(scopes.map(() => device.popErrorScope()))
@@ -1056,7 +1073,7 @@ async function renderFit(
       !signal.aborted &&
       allowRedisplay &&
       retainDisplay &&
-      result &&
+      (result || (fit.displayed && layers && sourceReady)) &&
       displayJob &&
       texture &&
       reservation.ramBytes + FIT_REDISPLAY_RESERVE.ramBytes <= policy.ram.effectiveBytes &&
@@ -1074,12 +1091,22 @@ async function renderFit(
         controller: new AbortController(),
         expiry: setTimeout(() => releaseFit(id), 20_000).unref(),
       }
-      result.lease = id
-      result.editable = !!layers
+      if (result) {
+        result.lease = id
+        result.editable = !!layers
+      } else sourceLease = id
     } else texture?.destroy()
   }
   if (error) throw new Error(error.message)
   signal.throwIfAborted()
   if (session) session.pixels = sampledInput
+  if (sourceLease && sourceReady) {
+    try {
+      await sourceReady(sourceLease)
+    } catch (error) {
+      await releaseFit(sourceLease)
+      throw error
+    }
+  }
   return result
 }

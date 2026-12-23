@@ -49,12 +49,21 @@ function send(message: PreviewWorkerResponse) {
 
 async function offerFit(
   output: string,
-  result: Awaited<ReturnType<typeof renderDetailFit>>,
+  render: (ready: (lease: string) => Promise<void>) => ReturnType<typeof renderDetailFit>,
   signal: AbortSignal,
   jobId?: string,
 ) {
   signal.throwIfAborted()
   let retained = false
+  const result = await render(async (lease) => {
+    signal.throwIfAborted()
+    retained = true
+    send({
+      type: 'first-surface',
+      jobId,
+      progress: { status: 'fit-source', lease, editable: true },
+    })
+  })
   if (result)
     await publishInteractiveFit(
       output,
@@ -286,7 +295,7 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
           if (job.options.interactiveFit)
             await offerFit(
               data.output,
-              await renderDetailFit(gpu, job, controller.signal),
+              (ready) => renderDetailFit(gpu, job, controller.signal, ready),
               controller.signal,
             )
           return prepareDetailPreview(data.output, job, controller.signal, (options, backend) =>
@@ -315,22 +324,28 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
       const prepare = async (): Promise<MaskStackPreparationResult> => {
         if (job.interactiveFit?.fitOnly) {
           const reservation = job.admission.reservation
-          const result = await renderMaskFit(
-            gpu,
-            job,
-            undefined,
-            {
-              policy: job.admission.policy,
-              reservation: {
-                ...reservation,
-                ramBytes: reservation.ramBytes + retainedMaskBytes(scratch),
-              },
-            },
+          await offerFit(
+            data.output,
+            (ready) =>
+              renderMaskFit(
+                gpu,
+                job,
+                undefined,
+                {
+                  policy: job.admission.policy,
+                  reservation: {
+                    ...reservation,
+                    ramBytes: reservation.ramBytes + retainedMaskBytes(scratch),
+                  },
+                },
+                controller.signal,
+                scratch.fit,
+                true,
+                ready,
+              ),
             controller.signal,
-            scratch.fit,
-            true,
+            data.jobId,
           )
-          await offerFit(data.output, result, controller.signal, data.jobId)
           return { skipped: true, textureJobs: 0 }
         }
         return prepareMaskStack(
@@ -338,18 +353,23 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
           job,
           controller.signal,
           scratch,
-          async (readParent, admission, session, retainDisplay) => {
-            const result = await renderMaskFit(
-              gpu,
-              job,
-              readParent,
-              admission,
+          (readParent, admission, session, retainDisplay) =>
+            offerFit(
+              data.output,
+              (ready) =>
+                renderMaskFit(
+                  gpu,
+                  job,
+                  readParent,
+                  admission,
+                  controller.signal,
+                  session,
+                  retainDisplay,
+                  ready,
+                ),
               controller.signal,
-              session,
-              retainDisplay,
-            )
-            return offerFit(data.output, result, controller.signal, data.jobId)
-          },
+              data.jobId,
+            ),
           () => gpu.mergeDevice(),
         )
       }

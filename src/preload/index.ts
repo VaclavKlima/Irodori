@@ -582,13 +582,21 @@ const api: IrodoriApi = {
   releaseFullPreview: (token) => ipcRenderer.invoke('preview:release', token),
   updateFitViewport: (token, extent) => ipcRenderer.invoke('preview:fit-viewport', token, extent),
   editFit: (token, edit) => ipcRenderer.invoke('preview:edit-fit', token, edit),
-  onInteractiveFit: (listener) => {
+  onInteractiveFit: (listener, sourceReady) => {
     const receive = (
       _event: Electron.IpcRendererEvent,
       offer: import('../shared/edited-view').InteractiveFit,
     ) => listener(offer)
+    const ready = (
+      _event: Electron.IpcRendererEvent,
+      source: import('../shared/edited-view').FitSourceReady,
+    ) => sourceReady?.(source)
     ipcRenderer.on('preview:interactive-fit', receive)
-    return () => ipcRenderer.removeListener('preview:interactive-fit', receive)
+    if (sourceReady) ipcRenderer.on('preview:fit-source-ready', ready)
+    return () => {
+      ipcRenderer.removeListener('preview:interactive-fit', receive)
+      ipcRenderer.removeListener('preview:fit-source-ready', ready)
+    }
   },
   onHdrFirstSurface: (listener) => {
     const receive = (

@@ -1,4 +1,9 @@
-import { fitBackingBytes, type FitViewport, type InteractiveFit } from '../../../shared/edited-view'
+import {
+  fitBackingBytes,
+  type FitViewport,
+  type InteractiveFit,
+  type FitSourceReady,
+} from '../../../shared/edited-view'
 
 type Authorization = FitViewport & {
   photoId: string
@@ -8,8 +13,12 @@ type Authorization = FitViewport & {
 }
 
 export function matchingFit(offer: InteractiveFit, expected: Authorization, dpr: number) {
-  const { target, viewport } = expected
   const bytes = fitBackingBytes(expected)
+  return bytes > 0 && offer.pixels.byteLength === bytes && matchingFitSource(offer, expected, dpr)
+}
+
+export function matchingFitSource(offer: FitSourceReady, expected: Authorization, dpr: number) {
+  const { target, viewport } = expected
   return (
     !!expected.requestId &&
     offer.requestId === expected.requestId &&
@@ -28,9 +37,7 @@ export function matchingFit(offer: InteractiveFit, expected: Authorization, dpr:
     offer.target.headroom === target.headroom &&
     offer.target.requested === target.requested &&
     offer.target.compositorMode === target.compositorMode &&
-    !!offer.target.sdrCompatibility === !!target.sdrCompatibility &&
-    bytes > 0 &&
-    offer.pixels.byteLength === bytes
+    !!offer.target.sdrCompatibility === !!target.sdrCompatibility
   )
 }
 
@@ -38,9 +45,13 @@ export function matchingFit(offer: InteractiveFit, expected: Authorization, dpr:
  * miss can claim the single IPC delivery. Resolve the waiter without the
  * pixels so a cancelled promise cannot keep an uncharged plane alive. */
 export function beginFitLookup(
-  listen: (receive: (offer: InteractiveFit) => void) => () => void,
+  listen: (
+    receive: (offer: InteractiveFit) => void,
+    ready: (source: FitSourceReady) => void,
+  ) => () => void,
   matches: (offer: InteractiveFit) => boolean,
   reserve: (bytes: number) => (() => void) | undefined,
+  matchesSource?: (source: FitSourceReady) => boolean,
 ) {
   let finish!: (hit: boolean) => void
   const progress = new Promise<boolean>((resolve) => {
@@ -74,17 +85,26 @@ export function beginFitLookup(
     if (offer.editable) adopt?.(offer.requestId)
     close(true)
   }
-  const unsubscribe = listen((offer) => {
-    if (closed || !matches(offer)) return
-    if (adopt) return authorize(offer)
-    revalidate()
-    if (pending) return
-    const release = reserve(offer.pixels.byteLength)
-    if (!release) return
-    pending = { offer, release }
-    expiry = setTimeout(expire, 30_000)
-    wake?.()
-  })
+  const unsubscribe = listen(
+    (offer) => {
+      if (closed || !matches(offer)) return
+      if (adopt) return authorize(offer)
+      revalidate()
+      if (pending) return
+      const release = reserve(offer.pixels.byteLength)
+      if (!release) return
+      pending = { offer, release }
+      expiry = setTimeout(expire, 30_000)
+      wake?.()
+    },
+    (source) => {
+      // Unlike a late display offer, a source-only receipt is meaningful
+      // exclusively after a fenced cache hit has installed the adopter.
+      if (closed || !adopt || !matchesSource?.(source)) return
+      adopt(source.requestId)
+      close(true)
+    },
+  )
   return {
     progress,
     close,
