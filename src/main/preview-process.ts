@@ -88,24 +88,36 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     const child = this.child
     if (!child?.connected) return
     const id = randomBytes(16).toString('hex')
-    return new Promise<HdrFirstSurfaceProgress | undefined>((resolve) => {
+    return new Promise<HdrFirstSurfaceProgress | undefined>((resolve, reject) => {
       const finish = (progress?: HdrFirstSurfaceProgress) => {
+        clearTimeout(timer)
         child.off('message', receive)
         child.off('exit', exited)
+        child.off('disconnect', retire)
         resolve(progress)
       }
       const exited = () => finish()
       const receive = (response: PreviewWorkerResponse) => {
         if (response.type === 'retargeted-fit' && response.id === id) finish(response.progress)
       }
+      // Releasing the original texture does not acknowledge the independent
+      // conversion. A late reply cannot discharge a retiring worker's bytes.
+      const retire = () => {
+        clearTimeout(timer)
+        child.off('message', receive)
+        child.off('disconnect', retire)
+        void this.retireChild(child, true).then(exited, reject)
+      }
+      const timer = setTimeout(retire, Math.min(this.timeoutMs, 5000))
       child.on('message', receive)
       child.once('exit', exited)
+      child.once('disconnect', retire)
       try {
         child.send({ type: 'retarget-fit', lease, fit, output, id }, (error) => {
-          if (error) finish()
+          if (error) retire()
         })
       } catch {
-        finish()
+        retire()
       }
     })
   }
@@ -129,7 +141,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
       // A send callback confirms delivery, not disposal. If the owner
       // stops answering, keep its charge through actual process exit.
       const retire = () => void this.retireChild(child, true).then(finish, reject)
-      const timer = setTimeout(retire, this.timeoutMs)
+      const timer = setTimeout(retire, Math.min(this.timeoutMs, workerShutdownGraceMs))
       child.on('message', receive)
       child.once('exit', finish)
       try {
