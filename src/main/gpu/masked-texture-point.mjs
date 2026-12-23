@@ -106,11 +106,12 @@ function productionPrefix(domain, adjustments, useMasks, bases = false) {
   return { source, creative, curves, color, compiledCurves }
 }
 
-function proofControls(destination) {
+function proofControls(destination, inPlace) {
   return `
 struct ProofControl { size:vec4u }
 @group(0) @binding(7) var<uniform> proof:ProofControl;
 ${destination ? '@group(0) @binding(9) var composed:texture_storage_2d<rgba32float,write>;' : ''}
+${inPlace ? '@group(0) @binding(9) var<storage,read_write> accumulated:array<vec4f>;' : ''}
 fn proofFinite(rgb:vec3f)->bool { return all((bitcast<vec3u>(rgb)&vec3u(0x7f800000u))!=vec3u(0x7f800000u)); }
 fn proofStore(index:u32,rgb:vec3f,alpha:f32) {
  let bits=bitcast<u32>(alpha);
@@ -118,7 +119,9 @@ fn proofStore(index:u32,rgb:vec3f,alpha:f32) {
  ${
    destination
      ? 'textureStore(composed,vec2u(index%proof.size.y,index/proof.size.y),vec4f(rgb,alpha));'
-     : `result.values[index*4u]=bitcast<u32>(rgb.r);
+     : inPlace
+       ? 'accumulated[index]=vec4f(rgb,alpha);'
+       : `result.values[index*4u]=bitcast<u32>(rgb.r);
  result.values[index*4u+1u]=bitcast<u32>(rgb.g);
  result.values[index*4u+2u]=bitcast<u32>(rgb.b);
  result.values[index*4u+3u]=bitcast<u32>(alpha);`
@@ -139,7 +142,10 @@ function shaderFor(
   fit = false,
   destination = false,
 ) {
-  const controlsDeclaration = proofControls(destination)
+  // A native Texture candidate has already been filtered into a separate
+  // plane. Only projected Texture reads *neighbours* of the preceding root.
+  const inPlace = kind === 'root' && resident && !fit
+  const controlsDeclaration = proofControls(destination, inPlace)
   const scene = domain !== 'raster',
     white = scene ? '1.' : 'u.values[8].x'
   const globalExpression =
@@ -205,17 +211,17 @@ ${
 }`
   return `${prefix.source}
 ${controlsDeclaration}
-${fit ? fitTextureWgsl : '@group(0) @binding(5) var<storage,read> candidate:array<vec4u>;'}
+${fit ? fitTextureWgsl : inPlace && !textured ? '' : '@group(0) @binding(5) var<storage,read> candidate:array<vec4u>;'}
 @group(0) @binding(6) var<storage,read_write> coverageResult:array<f32>;
 ${numeric ? numericDeclaration : ''}
 @compute @workgroup_size(64) fn proofRoot(@builtin(global_invocation_id) gid:vec3u){
  let i=gid.x+gid.y*16384u;if(i>=proof.size.x){return;}
- let previous=input[i];let index=proof.size.w;let offset=6u+index*12u;
+ let previous=${inPlace ? 'accumulated' : 'input'}[i];let index=proof.size.w;let offset=6u+index*12u;
  let descriptor=maskData[offset];
  var amount=0.;if(descriptor.z!=0.){amount=${numeric ? 'numericCoverage[i]' : 'maskCoverage(index,maskCanonical(vec2f(f32(i%proof.size.y)+.5,f32(i/proof.size.y)+.5)))'};}
  ${!resident ? 'coverageResult[i]=amount;' : textured ? 'coverageResult[i]=max(coverageResult[i],amount);' : ''}
  if(amount==0.){proofStore(i,previous.rgb,previous.a);return;}
- var changed=${fit ? 'fitCandidate(i,previous)' : 'bitcast<vec4f>(candidate[i]).rgb'};
+ var changed=${fit ? 'fitCandidate(i,previous)' : inPlace && !textured ? 'previous.rgb' : 'bitcast<vec4f>(candidate[i]).rgb'};
  // Texture alone bypasses hidden RGB; legacy local point edits still execute.
  if(previous.a==0.){changed=previous.rgb;}
  changed=maskPointEdits(changed,offset,${white},${scene});
@@ -528,10 +534,17 @@ export async function createOrderedPointGpu(borrowed) {
       kind === 'root' ? job.numericCoverage !== undefined : job.numericCoverages !== undefined
     const values = parameters({ ...job, adjustments }, pixels),
       control = new Uint32Array([pixels, job.width, job.height, job.maskIndex ?? 0])
-    const inputs = [
-      resident && root ? { binding: 1, buffer: resident.previous } : { binding: 1, data: input },
-      { binding: 7, data: control, uniform: true },
-    ]
+    const fit = !!(
+      root &&
+      resident?.fitLevel &&
+      packed.parameters.localMasks[job.maskIndex].texture
+    )
+    const inPlace = resident && root && !fit
+    const inputs = [{ binding: 7, data: control, uniform: true }]
+    if (!inPlace)
+      inputs.push(
+        resident && root ? { binding: 1, buffer: resident.previous } : { binding: 1, data: input },
+      )
     if (kind !== 'root' || domain === 'raster')
       inputs.push({ binding: 0, data: values, uniform: true })
     if (domain === 'scene-linear')
@@ -576,32 +589,29 @@ export async function createOrderedPointGpu(borrowed) {
     const outputs = [
       {
         binding: 2,
-        // The output texture is caller-owned and already admitted by Fit.
-        // Retain the status word and minimum array element of the proof.
-        bytes: destination ? 8 : 4 + pixels * 16,
-        copyTo: kind === 'legacy' ? undefined : resident?.previous,
+        // When the destination is already resident, retain the status
+        // word and minimum array element but no second full RGBA plane.
+        bytes: destination || inPlace ? 8 : 4 + pixels * 16,
+        copyTo: kind === 'legacy' || inPlace ? undefined : resident?.previous,
       },
     ]
-    const fit = !!(
-      root &&
-      resident?.fitLevel &&
-      packed.parameters.localMasks[job.maskIndex].texture
-    )
     if (root) {
-      inputs.push(
-        fit
-          ? {
-              binding: 5,
-              data: fitTextureControls(
-                packed.parameters.localMasks[job.maskIndex].texture,
-                resident.fitLevel,
-              ),
-              uniform: true,
-            }
-          : resident
-            ? { binding: 5, buffer: resident.candidate ?? resident.previous }
-            : { binding: 5, data: job.candidate },
-      )
+      if (inPlace) outputs.push({ binding: 9, bytes: pixels * 16, buffer: resident.previous })
+      if (!inPlace || resident.candidate)
+        inputs.push(
+          fit
+            ? {
+                binding: 5,
+                data: fitTextureControls(
+                  packed.parameters.localMasks[job.maskIndex].texture,
+                  resident.fitLevel,
+                ),
+                uniform: true,
+              }
+            : resident
+              ? { binding: 5, buffer: resident.candidate }
+              : { binding: 5, data: job.candidate },
+        )
       outputs.push({ binding: 6, bytes: pixels * 4, buffer: resident?.union })
     } else if (resident && kind === 'legacy') {
       inputs.push({ binding: 5, buffer: resident.previous }, { binding: 6, buffer: resident.union })
