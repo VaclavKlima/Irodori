@@ -123,7 +123,9 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
       }
       const read = (part: Buffer) => {
         if (received + part.length > expected) return retire()
-        pixels ??= new Uint8Array(expected)
+        // A standalone backing cannot expose neighbouring IPC messages.
+        // It is never published before every byte and the receipt arrive.
+        pixels ??= Buffer.allocUnsafeSlow(expected)
         pixels.set(part, received)
         received += part.length
         joinFrame()

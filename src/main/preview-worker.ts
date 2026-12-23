@@ -1,4 +1,5 @@
-import { Socket } from 'node:net'
+import { write } from 'node:fs'
+import { promisify } from 'node:util'
 import { PreviewEngine } from './preview-engine'
 import { isFirstSurfaceInterruption, RawGpuRenderer } from './gpu/raw-renderer'
 import {
@@ -83,15 +84,17 @@ const nativeRaw = new NativeRawSourceClient((message) => {
   })
 })
 let closing = false
-let fitPipe: Socket | undefined
+const writePipe = promisify(write)
 async function writeFit(pixels: Uint8Array) {
-  if (!fitPipe) {
-    fitPipe = new Socket({ fd: 4, readable: false, writable: true })
-    fitPipe.on('error', () => void close())
+  // The inherited descriptor is blocking. Lend the immutable plane to
+  // libuv rather than servicing socket backpressure on the same thread
+  // that is decoding, hashing and submitting native preview work.
+  let offset = 0
+  while (offset < pixels.byteLength) {
+    const { bytesWritten } = await writePipe(4, pixels, offset, pixels.byteLength - offset, null)
+    if (!bytesWritten) throw new Error('Incomplete edit frame transfer.')
+    offset += bytesWritten
   }
-  await new Promise<void>((resolve, reject) => {
-    fitPipe!.write(pixels, (error) => (error ? reject(error) : resolve()))
-  })
 }
 let detailWork:
   | {
