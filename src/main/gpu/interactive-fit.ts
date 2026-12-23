@@ -303,6 +303,7 @@ interface FitLayers {
   data: Float32Array<ArrayBuffer>
   parameters: AdjustmentParameters
   whiteBalance: HdrWorkingAsset['whiteBalance']
+  ordered: boolean
   edges?: MaskFitSession['edges']
 }
 
@@ -377,7 +378,7 @@ export async function redisplayFit(id: string, fit: FitDisplay, output: string) 
     const next = await renderer.mergeDevice()
     queue = next.device.queue
     signal.throwIfAborted()
-    const masked = !!(edit && layers?.parameters.localMasks?.length)
+    const masked = !!(edit && layers?.ordered)
     uploaded = next.device.createTexture({
       size: [width, height],
       format: 'rgba32float',
@@ -834,7 +835,11 @@ async function renderFit(
     const filtered = performance.now()
     timings.workerFitDetailMs = filtered - sampled
     const data = detail?.frame.data ?? sample.data
-    let projected: AdjustmentParameters = adjustments
+    // The presence of saved descriptors doesn't imply a point pass. Keep
+    // the same composition decision for the initial display and every draft.
+    let projected: AdjustmentParameters = roots.length
+      ? adjustments
+      : { ...adjustments, localMasks: undefined }
     if (!primeOnly) {
       texture = device.createTexture({
         size: [width, height],
@@ -897,7 +902,13 @@ async function renderFit(
         data.buffer.byteLength <= 32 * 1024 ** 2 &&
         Buffer.byteLength(JSON.stringify(projected)) * 4 <= 16 * 1024 ** 2
       )
-        layers = { data, parameters: projected, whiteBalance, edges: edgeCache }
+        layers = {
+          data,
+          parameters: projected,
+          whiteBalance,
+          ordered: roots.length > 0,
+          edges: edgeCache,
+        }
       if (!roots.length)
         device.queue.writeTexture({ texture }, data, { bytesPerRow: width * 16 }, [width, height])
       const image = { width: crop.width, height: crop.height }
@@ -919,7 +930,7 @@ async function renderFit(
         hdrRanges: false,
         kernel: 'linear64',
         // Ordered composition already includes the global point pass and WB.
-        parameters: roots.length ? neutralAdjustments : adjustments,
+        parameters: roots.length ? neutralAdjustments : projected,
         whiteBalance: roots.length ? undefined : whiteBalance,
         sourceIdentity: { interactiveFitLevel: level },
       }
