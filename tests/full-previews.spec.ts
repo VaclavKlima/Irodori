@@ -1978,6 +1978,99 @@ test('a cold Fit offer is bounded, valid only for its active revision and never 
   }
 })
 
+test('transient Fit edits authenticate in-memory pixels and drain without publishing or writing them', async () => {
+  test.skip(process.platform !== 'darwin', 'The live RAW edit transport is used on Mac only.')
+  const root = test.info().outputPath('live-fit')
+  const directory = join(root, 'offer')
+  const id = ids[0],
+    token = randomUUID(),
+    lease = randomUUID()
+  const fit = { viewport: { width: 32, height: 24 }, dpr: 2, target: SDR_TARGET }
+  const request = { id, token, abort: new AbortController(), fitExtent: fit }
+  const pixels = new Uint8Array(64 * 48 * 8).fill(24)
+  const sha256 = createHash('sha256').update(pixels).digest('hex')
+  const conversion = cpuLeaseGate(),
+    finish = cpuLeaseGate()
+  let revision = 2,
+    offers = 0,
+    releases = 0
+  const cache = new FullPreviews(
+    root,
+    original,
+    {
+      renderFull: (_, directory) => writeFrame(directory),
+      close: async () => {},
+      releaseFit: async (key) => {
+        expect(key).toBe(lease)
+        releases++
+      },
+      redisplayFit: async (key, current) => {
+        expect(key).toBe(lease)
+        const serial = current.edit!.serial
+        if (serial === 5) {
+          conversion.resolve()
+          await finish.promise
+        }
+        return {
+          status: 'interactive-fit' as const,
+          sha256: serial === 2 ? ids[2] : sha256,
+          pixels: serial === 3 ? pixels.subarray(8) : pixels,
+        }
+      },
+    },
+    undefined,
+    async () => ({ ...nativePreparationOptions(), revision, sourceSha256: id }),
+  )
+  cache.installFirstSurface({
+    policy: async () => nativePreparationPolicy(4096, 1),
+    target: () => SDR_TARGET,
+    publish: () => {
+      throw Error('A draft is not an exact surface')
+    },
+  })
+  const edit = (serial: number) =>
+    cache.editFit(token, { revision: 2, serial, exposureEv: 1, whiteBalance: { mode: 'as-shot' } })
+  try {
+    await cache.open()
+    Object.assign(cache, { active: request })
+    await mkdir(directory)
+    await writeFile(join(directory, 'interactive-fit.rgba16'), pixels)
+    await cache['acceptInteractiveFit'](
+      request,
+      directory,
+      { revision, sourceSha256: id },
+      fit,
+      { status: 'interactive-fit', sha256, lease, editable: true },
+      () => {
+        offers++
+      },
+    )
+    expect(offers).toBe(1)
+    expect((await edit(1))?.pixels).toEqual(pixels)
+    expect(await edit(2)).toBeNull()
+    expect(await edit(3)).toBeNull()
+    revision++
+    expect(await edit(4)).toBeNull()
+    revision--
+    const late = edit(5)
+    await Promise.race([conversion.promise, late])
+    const drained = cache.releaseDisplayFit(token)
+    expect(cache.redisplayReservation).toBeDefined()
+    finish.resolve()
+    expect(await late).toBeNull()
+    await drained
+    expect(cache.redisplayReservation).toBeUndefined()
+    expect(releases).toBe(1)
+    expect(offers).toBe(1)
+    expect(await readdir(directory)).toEqual([])
+    expect(await readdir(join(root, PREVIEW_VERSION))).toEqual([])
+    expect(await readdir(join(root, 'edited-views'))).toEqual([])
+  } finally {
+    finish.resolve()
+    await cache.close()
+  }
+})
+
 test('an HDR source miss freezes native admission without an optional surface and cached revisits do no preparation', async () => {
   const root = test.info().outputPath('native-admission-snapshot'),
     selected = nativePreparationOptions()
