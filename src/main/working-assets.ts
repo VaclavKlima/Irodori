@@ -195,12 +195,13 @@ export async function validateWorkingAsset(
       // destination. Overlap one file read with both hashes of this band,
       // draining the read even if verification fails or the job is cancelled.
       let position = 0
-      await read(0, hdr.strips[0].byteLength)
-      for (const [index, strip] of hdr.strips.entries()) {
+      const readBand = (start: number) =>
+        read(start, Math.min(start + 64 * asset.width * 16, asset.byteLength))
+      await readBand(0)
+      for (const strip of hdr.strips) {
         const end = position + strip.byteLength
         const bytes = destination.subarray(position, end)
-        const next = hdr.strips[index + 1]
-        const pending = next && read(end, end + next.byteLength)
+        const pending = end < asset.byteLength ? readBand(end) : undefined
         try {
           if (createHash('sha256').update(bytes).digest('hex') !== strip.sha256)
             throw new WorkingAssetIntegrityError('Damaged HDR working strip.')
