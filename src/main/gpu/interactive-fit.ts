@@ -911,15 +911,11 @@ async function renderFit(
   let displayJob: DisplayJob | undefined
   let layers: FitLayers | undefined
   let sourceLease: string | undefined
-  // A new mask combination on a prepared parent often gets reversed
-  // immediately. Keep its edit capability but compile on the first input.
-  // Cold RAW and verified cache hits still warm while native work runs.
+  // Warm during RAW/Detail work. When only the masks changed, even a
+  // display cache hit can be immediately reversed. Keep the linear source
+  // but defer creating a second device until an actual edit needs it.
   const programs: PointPrograms | undefined =
-    (spatial || fit.displayed) &&
-    retainDisplay &&
-    allowRedisplay &&
-    FIT_EDIT_POLICY.reuse &&
-    FIT_EDIT_POLICY.prewarm
+    spatial && retainDisplay && allowRedisplay && FIT_EDIT_POLICY.reuse && FIT_EDIT_POLICY.prewarm
       ? new Map()
       : undefined
   let error: GPUError | undefined
