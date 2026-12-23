@@ -14,10 +14,11 @@ import { createHash } from 'node:crypto'
 import { foregroundTest } from './foreground'
 import { measureDepthControl } from './masked-controls.helpers'
 import { photoVisibility, workingSet } from './photo-feedback.helpers'
-import { rapidRaw } from './rapid-raw.helpers'
+import { interruptSavedFit, rapidRaw } from './rapid-raw.helpers'
 import { rawTimeline } from './raw-timeline.helpers'
 import { selectColdFit } from './fit-paint.helpers'
 import { earlyEdit, holdNative } from './early-edit.helpers'
+import { provisionalEdit, type ProvisionalScenario } from './provisional-raw.helpers'
 
 test(
   'live Depth Blur focus and radius on the saved eight-mask RAW',
@@ -224,6 +225,68 @@ for (const scenario of ['held', 'ordinary', 'cancel', 'temperature'] as const)
       await earlyEdit(irodori, raw, revision, scenario, info)
     },
   )
+
+test.describe('provisional RAW', () => {
+  test.skip(process.platform !== 'darwin', 'The live linear Fit is a Mac capability.')
+  for (const action of ['cancel', 'held'] as const) {
+    test(
+      `inactive mask Exposure ${action}`,
+      foregroundTest('Commit or escape a real RAW change with saved non-neutral globals.'),
+      async ({ irodori }, info) => {
+        test.setTimeout(120000)
+        const { raw, saved } = await prepareEightMasks(irodori, false)
+        const revision = await irodori.page.evaluate(
+          async ({ id, revision, roots }) => {
+            await window.irodori.mutateMasks(id, revision, {
+              operations: roots.map((id) => ({ kind: 'update', id, enabled: false })),
+            })
+            const current = await window.irodori.updateEdits(
+              id,
+              { exposureEv: 1, whiteBalance: { mode: 'custom', kelvin: 4800, tint: -5 } },
+              revision + 1,
+            )
+            return current.revision
+          },
+          {
+            id: raw.id,
+            revision: saved.revision,
+            roots: saved.settings.maskStack.map((m) => m.id),
+          },
+        )
+        await earlyEdit(irodori, raw, String(revision), action, info)
+      },
+    )
+  }
+  const scenarios: ProvisionalScenario[] = [
+    { preparation: 'cold', duration: 0 },
+    { preparation: 'cold', duration: 50 },
+    { preparation: 'cold', duration: 100 },
+    { preparation: 'cold', duration: 250 },
+    { preparation: 'cold', duration: 3000 },
+    { preparation: 'cold', duration: 50, cancel: true },
+    { preparation: 'cold', duration: 0, order: 'ack-first' },
+    { preparation: 'cold', duration: 0, order: 'paint-first' },
+    { preparation: 'cold', duration: 100, temperature: true },
+  ]
+  for (const preparation of ['automatic', 'disk', 'gpu', 'late'] as const)
+    for (const temperature of [false, true])
+      scenarios.push({ preparation, duration: 100, temperature })
+  for (const interrupt of ['resize', 'switch', 'external', 'device-loss'] as const)
+    scenarios.push({ preparation: 'cold', duration: 0, order: 'ack-first', interrupt })
+  for (const scenario of scenarios) {
+    const { preparation, duration, temperature, order, cancel, interrupt } = scenario
+    test(
+      `${preparation} ${temperature ? 'WB' : 'Exposure'} ${duration ? `${duration}ms` : 'click'} ${interrupt ?? order ?? (cancel ? 'cancel' : 'release')}`,
+      foregroundTest('Observe a trusted pointer release on a real cached or cold edited RAW.'),
+      async ({ irodori }, info) => {
+        test.setTimeout(120000)
+        await setEditorContentSize(irodori.app, irodori.page, 1440, 900)
+        const { raw, saved } = await prepareEightMasks(irodori, false)
+        await provisionalEdit(irodori, raw, saved.revision, scenario, info)
+      },
+    )
+  }
+})
 
 test('cold Fit shows the saved eight-mask RAW before native detail without caching the draft', async ({
   irodori,
@@ -493,6 +556,16 @@ test.describe(() => {
     foregroundTest('Compare idle generation with never-prepared real 100–300 ms dwell.'),
     async ({ irodori }, info) => checkNavigation(irodori, info, true, true),
   )
+  for (const delay of [600, 1100, 12000]) {
+    test(
+      `saved Fit foreground selection ${delay}ms after six RAW edits`,
+      foregroundTest('Trace the real worker handoff before, during and after idle processing.'),
+      async ({ irodori }, info) => {
+        test.skip(process.platform !== 'darwin', 'Saved Fit generation is enabled on Mac only.')
+        await checkNavigation(irodori, info, true, true, delay)
+      },
+    )
+  }
 })
 
 async function checkNavigation(
@@ -500,6 +573,7 @@ async function checkNavigation(
   info: TestInfo,
   rapid = false,
   automatic = false,
+  interrupt?: number,
 ) {
   test.setTimeout(180000)
   let { page } = irodori
@@ -577,6 +651,7 @@ async function checkNavigation(
     return raw.map(({ id, filename }) => ({ id, filename }))
   }, identityCrop)
   expect(photos).toHaveLength(6)
+  if (interrupt !== undefined) return interruptSavedFit(irodori, photos[5], info, interrupt)
   if (automatic) return rapidRaw(irodori, photos, info, irodori.userDataDir)
   const initialWindow = await irodori.restart(true)
   page = initialWindow.page
