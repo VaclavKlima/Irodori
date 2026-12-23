@@ -7,6 +7,7 @@ import { setEditorContentSize } from './editor-window-size.helpers'
 import { focusPreviewWindow } from './preview-pan.helpers'
 import { openInspectorTool } from './inspector.helpers'
 import { fitPaint } from './fit-paint.helpers'
+import { rawTimeline } from './raw-timeline.helpers'
 import type { InteractiveFit } from '../src/shared/edited-view'
 
 type DesktopWindow = Pick<DesktopSession, 'app' | 'page'>
@@ -56,56 +57,6 @@ async function intercept({ app }: DesktopWindow, id: string, scenario: Provision
         writes = 0,
         diskHit = false
       const frames: { serial: number; bytes: number; ms: number; bins?: number[][] }[] = []
-      // Observe the actual child-process boundary, including the time spent
-      // delivering the frame. Never serialize or retain the pixel plane here.
-      type Child = import('node:child_process').ChildProcess
-      const prototype = process.getBuiltinModule('child_process')!.ChildProcess.prototype
-      const send = prototype.send
-      const watching = new Set<Child>()
-      const pending = new Map<string, { serial: number; start: number; file: boolean }>()
-      const conversions: {
-        serial: number
-        file: boolean
-        ms: number
-        memoryBytes: number
-        hash?: string
-        stages?: Record<string, number>
-      }[] = []
-      const received = (e: {
-        type: string
-        id: string
-        progress?: { sha256?: string; pixels?: Uint8Array; timings?: Record<string, number> }
-      }) => {
-        if (e.type !== 'retargeted-fit') return
-        const job = pending.get(e.id)
-        if (!job) return
-        pending.delete(e.id)
-        conversions.push({
-          serial: job.serial,
-          file: job.file,
-          ms: performance.now() - job.start,
-          memoryBytes: e.progress?.pixels?.byteLength ?? 0,
-          hash: e.progress?.sha256,
-          stages: e.progress?.timings,
-        })
-      }
-      prototype.send = new Proxy(send, {
-        apply(target, child: Child, args) {
-          const message = args[0]
-          if (message?.type === 'retarget-fit' && message.fit.edit) {
-            if (!watching.has(child)) {
-              watching.add(child)
-              child.on('message', received)
-            }
-            pending.set(message.id, {
-              serial: message.fit.edit.serial,
-              start: performance.now(),
-              file: !!message.output,
-            })
-          }
-          return Reflect.apply(target, child, args)
-        },
-      })
       let peakKiB = 0
       const sample = setInterval(() => {
         peakKiB = Math.max(
@@ -157,11 +108,9 @@ async function intercept({ app }: DesktopWindow, id: string, scenario: Provision
         save: save.open,
         native: native.open,
         accepted: () => accepted,
-        read: () => ({ frames, requests, writes, diskHit, conversions, peakKiB }),
+        read: () => ({ frames, requests, writes, diskHit, peakKiB }),
         close() {
           clearInterval(sample)
-          prototype.send = send
-          for (const child of watching) child.off('message', received)
           for (const g of [native, disk, converted, delivery, save]) g.open()
           for (const [name, handler] of restore) handlers.set(name, handler)
         },
@@ -445,6 +394,7 @@ export async function provisionalEdit(
   const prior = await history()
   expect(prior.revision).toBe(revision)
   const ipc = await intercept(win, photo.id, scenario)
+  const jobs = await rawTimeline(app, photo.id, true)
   const { trace, slider } = await traceSelection(win, photo, revision, !!scenario.temperature)
   const until = async (field: 'offered' | 'confirmed' | 'enabled' | 'feedback', timeout = 4000) => {
     try {
@@ -553,12 +503,15 @@ export async function provisionalEdit(
     const { curvePaths, start, ...timing } = await trace.evaluate((t) => t.read())
     const native = await main.evaluate((c, t) => Number(c.dataset.nativeEditingReadyAt) - t, start)
     const { frames, ...transport } = await ipc.evaluate((o) => o.read())
+    const { conversions, timeline } = await jobs.evaluate((read) => read(false))
     info.annotations.push({
       type: 'provisional',
       description: JSON.stringify({
         scenario,
         ...timing,
         ...transport,
+        conversions,
+        timeline,
         native,
         feedback,
         frames: frames.map(({ serial, bytes, ms }) => ({ serial, bytes, ms })),
@@ -613,6 +566,8 @@ export async function provisionalEdit(
   } finally {
     await trace.evaluate((t) => t.close())
     await trace.dispose()
+    await jobs.evaluate((stop) => stop())
+    await jobs.dispose()
     await ipc.evaluate((o) => o.close())
     await ipc.dispose()
   }

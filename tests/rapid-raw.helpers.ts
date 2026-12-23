@@ -2,6 +2,7 @@ import { expect, type TestInfo } from '@playwright/test'
 import type { DesktopSession } from './electron.fixture'
 import { setEditorContentSize } from './editor-window-size.helpers'
 import { fitPaint } from './fit-paint.helpers'
+import { rawTimeline } from './raw-timeline.helpers'
 import { setTimeout as wait } from 'node:timers/promises'
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -16,50 +17,7 @@ export async function interruptSavedFit(
   info: TestInfo,
   delay: number,
 ) {
-  const probe = await app.evaluateHandle(({ ipcMain }, id) => {
-    type Child = import('node:child_process').ChildProcess
-    type Handler = (...args: unknown[]) => Promise<unknown>
-    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })
-      ._invokeHandlers
-    const hdr = handlers.get('preview:hdr')!
-    const prototype = process.getBuiltinModule('child_process')!.ChildProcess.prototype
-    const send = prototype.send
-    const cleanup = new Map<Child, () => void>()
-    const timeline: { child: number; kind: string; at: number }[] = []
-    let foreground = 0
-    handlers.set('preview:hdr', (...args) => {
-      if (args[1] === id && !foreground) foreground = performance.now()
-      return hdr(...args)
-    })
-    const index = new Map<Child, number>()
-    const note = (child: Child, kind: string) =>
-      timeline.push({ child: index.get(child)!, kind, at: performance.now() })
-    prototype.send = new Proxy(send, {
-      apply(target, child: Child, args) {
-        if (child.spawnargs?.some((a) => a.endsWith('preview-worker.js'))) {
-          if (!cleanup.has(child)) {
-            index.set(child, index.size + 1)
-            const receive = (message: { type: string }) => note(child, message.type)
-            const exit = () => note(child, 'exit')
-            child.on('message', receive)
-            child.once('exit', exit)
-            cleanup.set(child, () => {
-              child.off('message', receive)
-              child.off('exit', exit)
-            })
-          }
-          note(child, args[0].type)
-        }
-        return Reflect.apply(target, child, args)
-      },
-    })
-    return () => {
-      prototype.send = send
-      handlers.set('preview:hdr', hdr)
-      for (const remove of cleanup.values()) remove()
-      return { foreground, timeline: timeline.map((e) => ({ ...e, at: e.at - foreground })) }
-    }
-  }, photo.id)
+  const probe = await rawTimeline(app, photo.id, true)
   const witness = await page.evaluateHandle(fitPaint)
   let display: { first: number; via: string | undefined; start: number } | undefined
   let native: number | undefined
