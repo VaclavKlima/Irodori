@@ -182,10 +182,7 @@ export async function validateWorkingAsset(
     if (hdr && destination) {
       // The admitted native frame is already the read buffer. Hash its actual
       // strips in place, without a second 300 MiB stream of temporary chunks.
-      let position = 0
-      for (const strip of hdr.strips) {
-        const end = position + strip.byteLength
-        const bytes = destination.subarray(position, end)
+      const read = async (position: number, end: number) => {
         while (position < end) {
           signal.throwIfAborted()
           const { bytesRead } = await file.read(destination, position, end - position, position)
@@ -193,9 +190,25 @@ export async function validateWorkingAsset(
           if (!bytesRead) throw new WorkingAssetIntegrityError('Incomplete HDR working strip.')
           position += bytesRead
         }
-        if (createHash('sha256').update(bytes).digest('hex') !== strip.sha256)
-          throw new WorkingAssetIntegrityError('Damaged HDR working strip.')
-        digest.update(bytes)
+      }
+      // The next band owns a disjoint range of the already admitted
+      // destination. Overlap one file read with both hashes of this band,
+      // draining the read even if verification fails or the job is cancelled.
+      let position = 0
+      await read(0, hdr.strips[0].byteLength)
+      for (const [index, strip] of hdr.strips.entries()) {
+        const end = position + strip.byteLength
+        const bytes = destination.subarray(position, end)
+        const next = hdr.strips[index + 1]
+        const pending = next && read(end, end + next.byteLength)
+        try {
+          if (createHash('sha256').update(bytes).digest('hex') !== strip.sha256)
+            throw new WorkingAssetIntegrityError('Damaged HDR working strip.')
+          digest.update(bytes)
+        } finally {
+          await pending
+        }
+        position = end
       }
       if (position !== asset.byteLength || digest.digest('hex') !== asset.sha256)
         throw new WorkingAssetIntegrityError('Damaged HDR working asset.')
