@@ -1,6 +1,6 @@
 import type { ImageStatistics } from '../shared/statistics'
 import type { HdrStatistics } from '../shared/hdr-statistics'
-import { DepthParentIntegrityError, isMaskCancellation } from './preview-types'
+import { DepthParentIntegrityError, isPreviewCancellation } from './preview-types'
 import type {
   HdrStatisticsJob,
   HdrPixelJob,
@@ -72,7 +72,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
   private warming?: Promise<PreviewWarmResult>
   private lifecycle = 0
   private busy = false
-  private maskJob?: { jobId: string; releaseFrame: boolean }
+  private cooperativeJob?: { jobId: string; releaseFrame: boolean }
   private scratchBytes = 0
   get retainedMaskBytes() {
     return this.scratchBytes
@@ -504,7 +504,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
 
   releaseFrame(): void {
     // A photo switch can request release just before aborting the current refinement.
-    if (this.maskJob) this.maskJob.releaseFrame = true
+    if (this.cooperativeJob) this.cooperativeJob.releaseFrame = true
     else if (!this.busy && this.child?.connected) this.child.send({ type: 'release' }, () => {})
   }
 
@@ -702,11 +702,11 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     if (this.busy || (this.captureSession && mode !== 'capture-metadata-session'))
       throw new Error('The preview worker is busy.')
     const rawRequest = mode === 'full' || mode === 'saved-fit'
-    const maskJob =
-      mode === 'mask-stack-working'
+    const job =
+      mode === 'mask-stack-working' || mode === 'saved-fit'
         ? { jobId: randomBytes(16).toString('hex'), releaseFrame: false }
         : undefined
-    this.maskJob = maskJob
+    this.cooperativeJob = job
     this.busy = true
     const lifecycle = this.lifecycle
     let child: ChildProcess | undefined
@@ -759,7 +759,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
         }
         const failed = (error: Error) => fail(error)
         const disconnected = () => failed(new Error('The preview worker disconnected. Try again.'))
-        const sendMask = (request: Extract<PreviewWorkerRequest, { jobId: string }>) => {
+        const sendJob = (request: Extract<PreviewWorkerRequest, { jobId: string }>) => {
           try {
             worker.send(request, (error) => {
               if (error) failed(error)
@@ -783,13 +783,17 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
             terminal ||
             value?.type === 'mask-scratch' ||
             value?.type === 'retargeted-fit' ||
-            value?.type === 'released-fit' ||
-            value?.jobId !== maskJob?.jobId
+            value?.type === 'released-fit'
           )
             return
-          if (value.type === 'raw-source-request' || value.type === 'raw-source-reader-ready') {
+          // Source messages are authenticated by the RAW owner's nonce, not
+          // by the cancellation ID of the surrounding saved-preview job.
+          if (
+            rawRequest &&
+            (value.type === 'raw-source-request' || value.type === 'raw-source-reader-ready')
+          ) {
             try {
-              if (!rawRequest || !nativeOwner) throw new Error('Unexpected native RAW request.')
+              if (!nativeOwner) throw new Error('Unexpected native RAW request.')
               if (value.type === 'raw-source-request') nativeOwner.request(value.nonce)
               else nativeOwner.readerReady(value.nonce)
             } catch (error) {
@@ -797,6 +801,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
             }
             return
           }
+          if (value?.jobId !== job?.jobId) return
           if (value.type === 'stage') {
             if (process.env.IRODORI_PREVIEW_DIAGNOSTICS) console.info('Preview stage', value.stage)
             return
@@ -808,32 +813,33 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
             }
             const progress = value.progress
             publication = publication.then(() => {
-              if (maskJob && signal.aborted) {
+              if (job && signal.aborted) {
                 if (progress.status === 'interactive-fit' && progress.lease)
                   return this.releaseFit(progress.lease)
                 return
               }
               return onFirstSurface(progress)
             })
-            if (maskJob)
+            if (job)
               publication = publication.catch((error: unknown) => {
-                if (!isMaskCancellation(signal, error)) throw error
+                if (!isPreviewCancellation(signal, error)) throw error
               })
             void publication.catch(failed)
             return
           }
-          if (maskJob) {
+          if (job) {
             const result = value.result
-            const cancelled = value.type === 'mask-stack-cancelled' && signal.aborted
+            const receipt = mode === 'saved-fit' ? 'saved-fit-cancelled' : 'mask-stack-cancelled'
+            const cancelled = value.type === receipt && signal.aborted
             if (!cancelled && (value.type !== 'result' || !result)) {
-              failed(new Error(value.error ?? 'Unexpected mask preparation response.'))
+              failed(new Error(value.error ?? 'Unexpected preview preparation response.'))
               return
             }
             // Either the job stopped or its result crossed the cancel in flight. Both
             // prove cleanup finished; neither permits reusing files still being offered.
             terminal = true
             clearTimeout(cancelTimer)
-            void publication.then(() => {
+            void Promise.all([publication, nativeOwner?.finish()]).then(() => {
               if (finishing || completed) return
               if (!worker.connected || this.child !== worker) return disconnected()
               cleanup()
@@ -916,20 +922,23 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
           importMode === 'fallback'
         const aborted = () => {
           const error = new Error('Preview generation cancelled.')
-          if (!maskJob || this.child !== worker || !worker.connected)
+          if (!job || this.child !== worker || !worker.connected)
             return fail(error, forceCancellation)
           if (terminal) return
           // Give a cooperative refinement the same grace as worker shutdown, never
           // extending the original deadline. A hung native call must still be reaped.
           cancelTimer = setTimeout(() => fail(error), workerShutdownGraceMs)
-          sendMask({ type: 'cancel-mask-stack', jobId: maskJob.jobId })
+          sendJob({
+            type: mode === 'saved-fit' ? 'cancel-saved-fit' : 'cancel-mask-stack',
+            jobId: job.jobId,
+          })
         }
         const timer = setTimeout(() => {
           fail(new Error('Preview generation timed out.'), forceCancellation)
         }, this.timeoutMs)
         worker.on('message', message)
         worker.once('exit', exited)
-        if (maskJob) worker.once('disconnect', disconnected)
+        if (job) worker.once('disconnect', disconnected)
         worker.once('error', failed)
         signal.addEventListener('abort', aborted, { once: true })
         if (preparation) {
@@ -953,10 +962,22 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
             return
           }
         }
-        if (maskJob) {
-          sendMask({
+        if (job && mode === 'saved-fit') {
+          if (!nativeOwner || !options) return failed(new Error('Missing saved Fit preparation.'))
+          sendJob({
+            type: mode,
+            jobId: job.jobId,
+            path,
+            output,
+            options,
+            nativeRaw: nativeOwner.context,
+          })
+          return
+        }
+        if (job) {
+          sendJob({
             type: 'mask-stack-working',
-            jobId: maskJob.jobId,
+            jobId: job.jobId,
             path,
             output,
             frame: frame!,
@@ -984,8 +1005,8 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     } finally {
       child?.stderr?.off('data', diagnostic)
       this.busy = false
-      this.maskJob = undefined
-      if (maskJob?.releaseFrame) this.releaseFrame()
+      this.cooperativeJob = undefined
+      if (job?.releaseFrame) this.releaseFrame()
     }
   }
 

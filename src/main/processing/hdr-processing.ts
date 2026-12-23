@@ -236,6 +236,7 @@ export async function prepareSavedFit(
   publish: (progress: HdrFirstSurfaceProgress) => Promise<void>,
   rawSource: HdrRawSourceFactory,
   preparation: HdrRawPreparation,
+  signal: AbortSignal,
 ) {
   if (
     !options.interactiveFit?.background ||
@@ -257,6 +258,7 @@ export async function prepareSavedFit(
     rawSource,
     preparation,
     'fit',
+    signal,
   )
 }
 
@@ -271,7 +273,9 @@ async function prepare(
   rawSource?: HdrRawSourceFactory,
   rawPreparation?: HdrRawPreparation,
   destination: 'native' | 'fit' = 'native',
+  signal = new AbortController().signal,
 ) {
+  signal.throwIfAborted()
   if (!['auto', 'gpu'].includes(backend))
     throw new Error('The CPU RAW preparation override was retired.')
   const started = performance.now()
@@ -320,7 +324,6 @@ async function prepare(
   const finish = async (input: Float32Array<ArrayBuffer>, asset: HdrWorkingAsset) => {
     const { width, height, maskGeometry } = asset
     const started = performance.now()
-    const signal = new AbortController().signal
     const data = await depthPixels(
       { data: input, width, height, maskGeometry },
       options.depthBlur,
@@ -383,6 +386,7 @@ async function prepare(
   }
   try {
     const native = rawSource ? await rawSource() : null
+    signal.throwIfAborted()
     let source: RawSource | null
     if (native) {
       source = native.source
@@ -396,6 +400,7 @@ async function prepare(
       timings.workerSensorSourceMs = native.timings.validateMs
     } else {
       const active = await wasmSession()
+      signal.throwIfAborted()
       profile = cameraProfile(active.metadata.make, active.metadata.model)
       const unpacking = performance.now()
       active.unpack()
@@ -441,7 +446,6 @@ async function prepare(
           !options.depthBlur
         ) {
           const preparation = options.firstSurface
-          const signal = new AbortController().signal
           firstConsumer = {
             signal,
             // Copied sensor source, decoder source/upload allowance, full F32 destination and readback strip.
@@ -530,11 +534,11 @@ async function prepare(
             },
           }
         } else if (captureFit && !options.depthBlur) {
-          const signal = new AbortController().signal
           const geometry = maskGeometry
           firstConsumer = {
             signal,
             baseEstimatedRamBytes,
+            captureOnly: destination === 'fit',
             capture: (borrow) => captureFit(borrow, geometry, signal),
           }
         } else if (options.firstSurface) firstSurfaceDecline = 'first-surface-callback-unavailable'
@@ -550,6 +554,8 @@ async function prepare(
           firstConsumer,
           rawPreparation ? { ...rawPreparation, baseEstimatedRamBytes } : undefined,
         )
+        signal.throwIfAborted()
+        if (firstConsumer?.captureOnly) return
         timings.workerGpuTotalMs = performance.now() - gpuStarted
         for (const [sourceKey, outputKey] of gpuPreparationTimingFields) {
           const value = rendered.timings?.[sourceKey]

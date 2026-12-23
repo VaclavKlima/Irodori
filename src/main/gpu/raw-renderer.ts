@@ -87,6 +87,8 @@ export interface FirstSurfaceBorrow {
 export interface FirstSurfaceConsumer {
   readonly signal: AbortSignal
   readonly baseEstimatedRamBytes: number
+  /** An off-screen Fit without Depth never consumes a full-size CPU plane. */
+  readonly captureOnly?: boolean
   readonly capture: (borrow: FirstSurfaceBorrow) => Promise<void>
 }
 function firstSurfaceErrorMessage(error: unknown): string {
@@ -900,6 +902,15 @@ export class RawGpuRenderer {
           }
           timings.firstSurfaceCaptureMs = performance.now() - capturing
           checkFirstSurface()
+          if (firstSurface.captureOnly) {
+            return {
+              data: Buffer.alloc(0),
+              width: source.flip & 4 ? correction.height : correction.width,
+              height: source.flip & 4 ? correction.width : correction.height,
+              adapter: this.adapter,
+              timings,
+            }
+          }
           pushScopes()
         }
       }

@@ -21,7 +21,7 @@ import {
 import { prepareDetailPreview } from './processing/detail-preview'
 import {
   DepthParentIntegrityError,
-  isMaskCancellation,
+  isPreviewCancellation,
   type FullPreviewResult,
   type PreviewWorkerRequest,
   type PreviewWorkerResponse,
@@ -86,7 +86,9 @@ let detailWork:
   | {
       jobId?: string
       controller: AbortController
-      pending: Promise<DetailPreparationResult | FullPreviewResult | MaskStackPreparationResult>
+      pending: Promise<
+        DetailPreparationResult | FullPreviewResult | MaskStackPreparationResult | void
+      >
     }
   | undefined
 async function close() {
@@ -120,7 +122,7 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
     if (!closing) send({ type: 'retargeted-fit', id: data.id, progress })
     return
   }
-  if (data.type === 'cancel-mask-stack') {
+  if (data.type === 'cancel-mask-stack' || data.type === 'cancel-saved-fit') {
     // A result may already be in flight. Only the original job sends a terminal response.
     if (data.jobId && detailWork?.jobId === data.jobId) detailWork.controller.abort()
     return
@@ -185,19 +187,34 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
   }
   try {
     if (data.type === 'saved-fit') {
-      if (closing || !data.nativeRaw || !data.options)
+      if (closing || detailWork || !data.jobId || !data.nativeRaw || !data.options)
         throw new Error('Missing saved Fit preparation.')
       engine.releaseFrame()
-      await prepareSavedFit(
+      const { jobId } = data
+      const controller = new AbortController()
+      const pending = prepareSavedFit(
         data.path,
         data.output,
         data.options,
         gpu,
-        async (progress) => send({ type: 'first-surface', progress }),
-        () => nativeRaw.prepare(data.nativeRaw!),
+        async (progress) => send({ type: 'first-surface', jobId, progress }),
+        () => nativeRaw.prepare(data.nativeRaw),
         data.nativeRaw,
+        controller.signal,
       )
-      if (!closing) send({ type: 'result', result: { savedFitComplete: true } })
+      const owned = { controller, pending, jobId }
+      detailWork = owned
+      try {
+        await pending
+        if (!closing) send({ type: 'result', jobId, result: { savedFitComplete: true } })
+      } catch (error) {
+        if (closing) return
+        const cause = isFirstSurfaceInterruption(error) ? error.cause : error
+        if (gpu.failure || !isPreviewCancellation(controller.signal, cause)) throw error
+        send({ type: 'saved-fit-cancelled', jobId })
+      } finally {
+        if (detailWork === owned) detailWork = undefined
+      }
       return
     }
     if (data.type === 'output-proof') {
@@ -296,7 +313,7 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
         // The shared display pass wraps its caller's cancellation, unlike
         // the native path. Only that exact reason permits worker reuse.
         const cause = isFirstSurfaceInterruption(error) ? error.cause : error
-        if (!isMaskCancellation(controller.signal, cause)) throw error
+        if (!isPreviewCancellation(controller.signal, cause)) throw error
         send({ type: 'mask-stack-cancelled', jobId: data.jobId })
       } finally {
         if (detailWork === owned) detailWork = undefined
@@ -415,7 +432,8 @@ process.on('message', async (data: PreviewWorkerRequest, handle) => {
   } catch (error) {
     send({
       type: 'error',
-      jobId: data.type === 'mask-stack-working' ? data.jobId : undefined,
+      jobId:
+        data.type === 'mask-stack-working' || data.type === 'saved-fit' ? data.jobId : undefined,
       damagedDepthParent: error instanceof DepthParentIntegrityError ? error.parentKey : undefined,
       missingDepthParent: error instanceof DepthParentIntegrityError && error.missing,
       error: error instanceof Error ? error.message : String(error),

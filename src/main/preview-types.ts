@@ -164,7 +164,7 @@ export interface PreviewWarmResult {
 }
 
 /** throwIfAborted throws the reason; Node file reads wrap it in an AbortError. */
-export function isMaskCancellation(signal: AbortSignal, error: unknown): boolean {
+export function isPreviewCancellation(signal: AbortSignal, error: unknown): boolean {
   return (
     signal.aborted &&
     (error === signal.reason ||
@@ -184,6 +184,15 @@ export type PreviewWorkerRequest =
   | { type: 'release-fit'; lease: string }
   | { type: 'release' }
   | { type: 'cancel-mask-stack'; jobId: string }
+  | { type: 'cancel-saved-fit'; jobId: string }
+  | {
+      type: 'saved-fit'
+      jobId: string
+      path: string
+      output: string
+      options: ProcessingOptions
+      nativeRaw: NativeRawWorkerContext
+    }
   | {
       type: 'mask-stack-working'
       jobId: string
@@ -198,7 +207,6 @@ export type PreviewWorkerRequest =
         | 'thumbnail'
         | 'thumbnail-fallback'
         | 'full'
-        | 'saved-fit'
         | 'metadata'
         | 'capture-metadata'
         | 'capture-metadata-session'
@@ -231,7 +239,7 @@ export type PreviewWorkerResponse =
   | { type: 'stage'; stage: PreviewStage }
   | { type: 'first-surface'; jobId?: string; progress: HdrFirstSurfaceProgress }
   /** A terminal response from the job after cleanup, never from the cancel handler. */
-  | { type: 'mask-stack-cancelled'; jobId: string }
+  | { type: 'mask-stack-cancelled' | 'saved-fit-cancelled'; jobId: string }
   | {
       type: 'result'
       jobId?: string
