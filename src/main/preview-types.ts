@@ -123,6 +123,7 @@ export type HdrFirstSurfaceProgress =
       readonly lease?: string
       readonly editable?: boolean
       readonly histogram?: import('../shared/rgb-histogram').RgbHistogram
+      readonly timings?: Record<string, number>
     }
   | { readonly status: 'declined'; readonly reason: string }
 
@@ -130,6 +131,16 @@ export type PreviewStage = 'unpack' | 'gpu' | 'cpu' | 'cache'
 /** Upper bound for an optional live display re-conversion, including
  * the original reduced texture, staging, window and bridge copies. */
 export const FIT_REDISPLAY_RESERVE = { ramBytes: 768 * 1024 ** 2, vramBytes: 512 * 1024 ** 2 }
+
+// Only isolated foreground tests vary these choices. None changes the
+// working grid, rendering precision, masks, admissions or native output.
+const trial =
+  process.env.IRODORI_TEST_UI_MODE === 'foreground' ? process.env.IRODORI_FIT_VARIANT : undefined
+export const FIT_EDIT_POLICY = {
+  reuse: process.platform === 'darwin' && trial !== 'neither' && trial !== 'memory',
+  prewarm: trial !== 'lazy',
+  diagnostics: !!trial,
+}
 
 /** Leave space for the full-size parent, native point pass and coverage
  * atlas before keeping an optional display lease. This only governs

@@ -35,7 +35,8 @@ import { activeNativeMaskEdges, prepareNativeMaskEdges } from '../mask-edges/nat
 import { mapMaskCoverage, maskCoverageNodes } from '../../shared/masks-gpu'
 import { verifiedMaskBaseBytes } from '../mask-store'
 import { validateWorkingAsset, type WorkingAsset } from '../working-assets'
-import { FIT_REDISPLAY_RESERVE } from '../preview-types'
+import { FIT_EDIT_POLICY, FIT_REDISPLAY_RESERVE } from '../preview-types'
+import { prepareHdrPipelines } from '../../renderer/src/preview/hdr-pipelines'
 import type {
   HdrFirstSurfaceProgress,
   HdrPreparationTimings,
@@ -295,7 +296,10 @@ export function interactiveFitLevel(
 }
 
 type DisplayJob = Parameters<typeof displayEditedMip>[1]
-type FitResult = NonNullable<Awaited<ReturnType<typeof displayEditedMip>>> & {
+type FitResult = Pick<
+  NonNullable<Awaited<ReturnType<typeof displayEditedMip>>>,
+  'bytes' | 'sha256' | 'histogram'
+> & {
   lease?: string
   editable?: boolean
 }
@@ -307,31 +311,55 @@ interface FitLayers {
   edges?: MaskFitSession['edges']
 }
 
+interface FitLease {
+  id: string
+  job: DisplayJob
+  device: GPUDevice
+  texture: GPUTexture
+  layers?: FitLayers
+  controller: AbortController
+  expiry: ReturnType<typeof setTimeout>
+  editor?: ReturnType<typeof createEditor>
+  conversion?: Promise<HdrFirstSurfaceProgress | undefined>
+}
+
+// Keep draft submissions off the native Detail queue. Compiled point
+// programs and reference pipelines are already cached by device.
+function createEditor(prewarm: boolean) {
+  const renderer = new RawGpuRenderer()
+  const start = performance.now()
+  const ready = renderer.mergeDevice().then(async (gpu) => {
+    const initialized = performance.now()
+    if (prewarm) await prepareHdrPipelines(gpu.device, { interactive: false }).pipelines
+    return { ...gpu, initializeMs: initialized - start, prewarmMs: performance.now() - initialized }
+  })
+  // An unused warm-up can fail before the first edit. Later consumers
+  // must still observe the rejection, not silently choose another device.
+  void ready.catch(() => renderer.close())
+  return { renderer, ready, texture: undefined as GPUTexture | undefined }
+}
+
 // The lease holds only reduced data, never the full source or RAW loan.
-// Reapply point edits before the ordered mask pass, not to encoded pixels.
-let retained:
-  | {
-      id: string
-      job: DisplayJob
-      device: GPUDevice
-      texture: GPUTexture
-      layers?: FitLayers
-      controller: AbortController
-      expiry: ReturnType<typeof setTimeout>
-    }
-  | undefined
+let retained: FitLease | undefined
 
 let fitDrain = Promise.resolve()
 export function releaseFit(id?: string) {
   // The expiry timer and the parent's revocation can cross. A receipt
   // must wait for the real fence even if expiry has removed the handle.
   if (!retained || (id && id !== retained.id)) return fitDrain
-  const { device } = retained
-  clearTimeout(retained.expiry)
-  retained.controller.abort()
-  retained.texture.destroy()
+  const owner = retained
   retained = undefined
-  fitDrain = device.queue.onSubmittedWorkDone().catch(() => undefined)
+  clearTimeout(owner.expiry)
+  owner.controller.abort()
+  fitDrain = Promise.allSettled([
+    owner.device.queue.onSubmittedWorkDone(),
+    owner.conversion,
+    owner.editor?.ready,
+  ]).then(() => {
+    owner.texture.destroy()
+    owner.editor?.texture?.destroy()
+    owner.editor?.renderer.close()
+  })
   return fitDrain
 }
 
@@ -344,8 +372,19 @@ export function enableFitRedisplay() {
 
 export async function redisplayFit(id: string, fit: FitDisplay, output: string) {
   const owner = retained
+  if (!owner || owner.id !== id || owner.conversion) return
+  const conversion = convertFit(owner, fit, output)
+  owner.conversion = conversion
+  try {
+    return await conversion
+  } finally {
+    owner.conversion = undefined
+  }
+}
+
+async function convertFit(owner: FitLease, fit: FitDisplay, output: string) {
   const backing = fitBacking(fit)
-  if (!owner || owner.id !== id || !backing) return
+  if (!backing) return
   const {
     job,
     texture,
@@ -370,20 +409,32 @@ export async function redisplayFit(id: string, fit: FitDisplay, output: string) 
     (layers ? layers.data.byteLength + 16 * 1024 ** 2 : 0) +
     (layers?.edges ? 128 * 1024 ** 2 : 0)
   const baseEstimatedGpuBytes = size * 3
-  const renderer = new RawGpuRenderer()
+  const start = performance.now()
+  const reusable = FIT_EDIT_POLICY.reuse && !!owner.layers
+  const reused = !!owner.editor?.texture
+  const editor = reusable ? (owner.editor ??= createEditor(false)) : createEditor(false)
+  const { renderer } = editor
+  const timings: Record<string, number> = {}
   let queue: GPUQueue | undefined
   let staging: GPUBuffer | undefined
   let uploaded: GPUTexture | undefined
   try {
-    const next = await renderer.mergeDevice()
+    const next = await editor.ready
+    const ready = performance.now()
+    timings.deviceWaitMs = ready - start
+    timings.initializeMs = reused ? 0 : next.initializeMs
+    timings.prewarmMs = reused ? 0 : next.prewarmMs
+    timings.reused = Number(reused)
     queue = next.device.queue
     signal.throwIfAborted()
+    if (renderer.failure) throw new Error(renderer.failure)
     const masked = !!(edit && layers?.ordered)
-    uploaded = next.device.createTexture({
+    uploaded = editor.texture ??= next.device.createTexture({
       size: [width, height],
       format: 'rgba32float',
       usage:
-        (masked ? GPUTextureUsage.STORAGE_BINDING : GPUTextureUsage.COPY_DST) |
+        GPUTextureUsage.STORAGE_BINDING |
+        GPUTextureUsage.COPY_DST |
         GPUTextureUsage.TEXTURE_BINDING,
     })
     let parameters = job.parameters
@@ -405,6 +456,7 @@ export async function redisplayFit(id: string, fit: FitDisplay, output: string) 
               adjustments,
               maskParameters: adjustments,
               domain: 'scene-linear',
+              timings: FIT_EDIT_POLICY.diagnostics ? timings : undefined,
               admission: {
                 policy,
                 reservation: { ramBytes: baseEstimatedRamBytes, vramBytes: baseEstimatedGpuBytes },
@@ -448,6 +500,7 @@ export async function redisplayFit(id: string, fit: FitDisplay, output: string) 
       )
       staging.unmap()
     }
+    timings.composeMs = performance.now() - ready
     const result = await displayEditedMip(
       {
         device: next.device,
@@ -469,6 +522,12 @@ export async function redisplayFit(id: string, fit: FitDisplay, output: string) 
       signal,
     )
     if (!result || renderer.failure || owner !== retained) return
+    if (FIT_EDIT_POLICY.diagnostics)
+      Object.assign(timings, result.timings, {
+        displayRamBytes: result.peakBytes.ramBytes,
+        displayGpuBytes: result.peakBytes.vramBytes,
+      })
+    const writing = performance.now()
     let update: HdrFirstSurfaceProgress | undefined
     await publishInteractiveFit(
       output,
@@ -478,12 +537,18 @@ export async function redisplayFit(id: string, fit: FitDisplay, output: string) 
       },
       signal,
     )
-    return update
+    timings.fileWriteMs = performance.now() - writing
+    timings.workerMs = performance.now() - start
+    return update?.status === 'interactive-fit' && FIT_EDIT_POLICY.diagnostics
+      ? { ...update, timings }
+      : update
   } finally {
     staging?.destroy()
-    uploaded?.destroy()
     await queue?.onSubmittedWorkDone().catch(() => undefined)
-    renderer.close()
+    if (!reusable) {
+      uploaded?.destroy()
+      renderer.close()
+    }
   }
 }
 
@@ -972,6 +1037,10 @@ async function renderFit(
         texture,
         job: displayJob,
         layers,
+        editor:
+          layers && FIT_EDIT_POLICY.reuse && FIT_EDIT_POLICY.prewarm
+            ? createEditor(true)
+            : undefined,
         controller: new AbortController(),
         expiry: setTimeout(() => releaseFit(id), 20_000).unref(),
       }

@@ -379,8 +379,10 @@ export async function createOrderedPointGpu(borrowed) {
           'duplicate proof binding',
         )
         const pipelineKey = `${spec.entry}\n${spec.shader}\n${JSON.stringify(layoutEntries)}`
+        const compiling = job.timings && performance.now()
         let pending = pipelines.get(pipelineKey)
         if (!pending) {
+          if (job.timings) job.timings.pointCompiles = (job.timings.pointCompiles ?? 0) + 1
           pending = (async () => {
             const module = device.createShaderModule({ code: spec.shader })
             const errors = (await module.getCompilationInfo()).messages.filter(
@@ -405,6 +407,9 @@ export async function createOrderedPointGpu(borrowed) {
         const pipeline = await pending,
           entries = [],
           reads = []
+        if (job.timings)
+          job.timings.pointPipelineMs =
+            (job.timings.pointPipelineMs ?? 0) + performance.now() - compiling
         for (const input of spec.inputs) {
           const parts = partsOf(input)
           const buffer =
@@ -454,7 +459,10 @@ export async function createOrderedPointGpu(borrowed) {
           if (copyTo) encoder.copyBufferToBuffer(buffer, 4, copyTo, 0, copyTo.size)
         }
         device.queue.submit([encoder.finish()])
+        const submitted = job.timings && performance.now()
         await device.queue.onSubmittedWorkDone()
+        if (job.timings)
+          job.timings.pointFenceMs = (job.timings.pointFenceMs ?? 0) + performance.now() - submitted
         const errors = await popScopes()
         check(errors.length === 0, `GPU ${spec.entry} failed: ${errors.join('; ')}`)
         signal.throwIfAborted()

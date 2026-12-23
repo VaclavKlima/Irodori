@@ -178,7 +178,13 @@ export async function displayEditedMip(
   if (!Number.isInteger(level) || level < 1 || level > 4) throw new Error('Invalid Fit mip level.')
   const result = await renderViewport(borrow, input, signal, level)
   return result.status === 'ready'
-    ? { bytes: result.bytes, sha256: result.sha256, histogram: result.histogram }
+    ? {
+        bytes: result.bytes,
+        sha256: result.sha256,
+        histogram: result.histogram,
+        timings: result.timings,
+        peakBytes: result.peakBytes,
+      }
     : undefined
 }
 

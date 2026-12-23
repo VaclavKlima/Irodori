@@ -15,6 +15,7 @@ export interface TexturePointJob {
   transform?: DisplayTransform
   whiteBalance?: readonly number[]
   admission: DetailAdmission
+  timings?: Record<string, number>
   edgeCache?: Map<string, PreparedMaskCoverage>
 }
 export interface TexturePointResult {
