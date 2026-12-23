@@ -1645,6 +1645,10 @@ export class FullPreviews {
           entry.sourceKey !== key
         )
           continue
+        // A geometry admission is a real use of the corrected parent.
+        // Otherwise new mask combinations evict the grid they all need,
+        // forcing another RAW job before the next eye change can commit.
+        entry.usedAt = Date.now()
         return {
           source: { width: hdr.width, height: hdr.height },
           maskGeometry:
