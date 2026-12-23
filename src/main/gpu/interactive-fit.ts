@@ -331,7 +331,11 @@ function createEditor(prewarm: boolean) {
   const ready = renderer.mergeDevice().then(async (gpu) => {
     const initialized = performance.now()
     if (prewarm) await prepareHdrPipelines(gpu.device, { interactive: false }).pipelines
-    return { ...gpu, initializeMs: initialized - start, prewarmMs: performance.now() - initialized }
+    return {
+      ...gpu,
+      initializeMs: initialized - start,
+      prewarmMs: prewarm ? performance.now() - initialized : 0,
+    }
   })
   // An unused warm-up can fail before the first edit. Later consumers
   // must still observe the rejection, not silently choose another device.
