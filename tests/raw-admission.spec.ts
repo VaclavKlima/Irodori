@@ -1,8 +1,13 @@
 import { expect, test } from '@playwright/test'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { GpuResourceBudgetError, RawGpuRenderer } from '../src/main/gpu/raw-renderer'
 import type { RawSource } from '../src/main/gpu/raw-source'
+import { renderHdr } from '../src/main/processing/hdr-processing'
 import { correctionPlan } from '../src/main/processing/lens-correction'
 import { unavailableProfile } from '../src/main/processing/metadata'
+import { preparedMaskStackContext } from '../src/main/processing/prepared-mask-stack'
+import { neutralAdjustments, srgbTransform } from '../src/shared/adjustments'
 import { automaticLensSettings } from '../src/shared/lens'
 import { DEFAULT_RESOURCE_SETTINGS, resolveResourcePolicy } from '../src/shared/resource-policy'
 
@@ -44,30 +49,7 @@ async function admit(
       }
     },
   })
-  const source: RawSource = {
-    width,
-    height,
-    rawWidth: width,
-    left: 0,
-    top: 0,
-    flip: 0,
-    pixels: Object.defineProperty(new Uint16Array(0), 'byteLength', { value: width * height * 2 }),
-    cfa: [0, 1, 3, 2],
-    black: [0, 0, 0, 0],
-    scale: [1, 1, 1, 1],
-    matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
-    normalization:
-      path === 'full'
-        ? undefined
-        : {
-            black: [0, 0, 0, 0],
-            maximum: 4095,
-            gains: [1, 1, 1, 1],
-            restoreGain: 1,
-            referenceWhite: 1,
-            sourceSaturation: null,
-          },
-  }
+  const source = sensor(width, height, path !== 'full')
   const plan = correctionPlan(width, height, unavailableProfile, automaticLensSettings)
   try {
     await renderer.render(
@@ -110,6 +92,32 @@ async function admit(
   }
 }
 
+function sensor(width: number, height: number, normalized = true): RawSource {
+  return {
+    width,
+    height,
+    rawWidth: width,
+    left: 0,
+    top: 0,
+    flip: 0,
+    pixels: Object.defineProperty(new Uint16Array(0), 'byteLength', { value: width * height * 2 }),
+    cfa: [0, 1, 3, 2],
+    black: [0, 0, 0, 0],
+    scale: [1, 1, 1, 1],
+    matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
+    normalization: !normalized
+      ? undefined
+      : {
+          black: [0, 0, 0, 0],
+          maximum: 4095,
+          gains: [1, 1, 1, 1],
+          restoreGain: 1,
+          referenceWhite: 1,
+          sourceSaturation: null,
+        },
+  }
+}
+
 for (const [width, height] of [
   [5472, 3648],
   [6000, 4000],
@@ -146,4 +154,74 @@ test('normalized RAW admission keeps the one GiB and individual adapter limits',
   expect(await admit(5472, 3648, 'normalized', cap, pixels * 16, pixels * 4, 5472)).toBe('admitted')
   expect(await admit(5472, 3648, 'normalized', cap, cap, cap, 16384, 128 * 1024)).toBe('admitted')
   expect(await admit(5472, 3648, 'normalized', cap, cap, cap, 16384, 128 * 1024 - 1)).toBe('policy')
+})
+
+test('native HDR and ordered Texture still apply their separate downstream limits', async () => {
+  const output = test.info().outputPath()
+  // An exclusive-create collision proves the HDR guard passed without
+  // writing any synthetic image data or allocating a native pixel array.
+  await writeFile(join(output, 'linear.f32'), 'owned')
+  const render = (width: number, height: number) =>
+    renderHdr(
+      'dimension-only.ARW',
+      output,
+      {
+        metadata: { version: 1, lensProfile: unavailableProfile },
+        settings: automaticLensSettings,
+        processing: 'hdr-v1',
+        revision: 1,
+        workingOnly: true,
+      },
+      {
+        releaseFrame() {},
+        render: async () => ({
+          width,
+          height,
+          data: Buffer.alloc(0),
+          adapter: 'test',
+          timings: {},
+          hdrPrepared: true,
+          working: {
+            width,
+            height,
+            transform: srgbTransform,
+            data: Object.defineProperty(new Float32Array(), 'byteLength', {
+              value: width * height * 16,
+            }),
+          },
+        }),
+      },
+      'gpu',
+      undefined,
+      async () => ({
+        source: sensor(width, height),
+        make: 'Sony',
+        model: 'ZV-1A',
+        inputBytes: 0,
+        timings: { sourceMs: 0, validateMs: 0, receiveMs: 0, openMs: 0, unpackMs: 0 },
+      }),
+    )
+  await expect(render(6000, 4000)).rejects.toMatchObject({ code: 'EEXIST' })
+  await expect(render(6240, 4160)).rejects.toThrow(/HDR processing memory limit/)
+  await expect(render(8192, 3008)).rejects.toMatchObject({ code: 'EEXIST' })
+  await expect(render(8192, 3009)).rejects.toThrow(/HDR processing memory limit/)
+  // The same parent-grid gate applies to all three processing domains.
+  const texture = (width: number, height: number) =>
+    preparedMaskStackContext({
+      domain: 'raster',
+      adjustments: neutralAdjustments,
+      parent: {
+        identity: 'b'.repeat(64),
+        asset: {
+          width,
+          height,
+          path: join(output, 'parent.f32'),
+          sha256: 'c'.repeat(64),
+          byteLength: width * height * 16,
+          transform: srgbTransform,
+        },
+      },
+    })
+  expect(texture(6000, 4000)).toMatch(/^[a-f0-9]{64}$/)
+  expect(() => texture(6000, 4001)).toThrow(/Invalid prepared mask stack parent/)
 })
