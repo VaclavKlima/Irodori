@@ -16,6 +16,8 @@ export interface TexturePointJob {
   whiteBalance?: readonly number[]
   admission: DetailAdmission
   timings?: Record<string, number>
+  groupFitRoots?: boolean
+  retainFitAtlas?: boolean
   edgeCache?: Map<string, PreparedMaskCoverage>
 }
 export interface TexturePointResult {
@@ -39,6 +41,7 @@ export function createOrderedPointGpu(
   programs?: PointPrograms,
 ): Promise<{
   adapter: string
+  readonly retainedFit: { ramBytes: number; vramBytes: number }
   composeFit(
     job: TexturePointJob,
     level: number,

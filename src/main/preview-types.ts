@@ -139,10 +139,14 @@ export const FIT_REDISPLAY_RESERVE = { ramBytes: 768 * 1024 ** 2, vramBytes: 512
 // working grid, rendering precision, masks, admissions or native output.
 const trial =
   process.env.IRODORI_TEST_UI_MODE === 'foreground' ? process.env.IRODORI_FIT_VARIANT : undefined
+const composition = process.platform === 'darwin' ? (trial ?? 'combined') : undefined
 export const FIT_EDIT_POLICY = {
   reuse: process.platform === 'darwin' && trial !== 'neither' && trial !== 'memory',
   memory: process.platform === 'darwin' && trial !== 'neither' && trial !== 'reuse',
   prewarm: trial !== 'lazy',
+  maskReuse: composition === 'packet' || composition === 'atlas' || composition === 'combined',
+  atlas: composition === 'atlas' || composition === 'combined',
+  grouped: composition === 'grouped' || composition === 'combined',
   diagnostics: !!trial,
 }
 

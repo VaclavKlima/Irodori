@@ -14,6 +14,9 @@ import {
 import { PreviewProcess } from '../src/main/preview-process'
 import { processingMetadata } from '../src/main/processing/metadata'
 import { publishInteractiveFit } from '../src/main/gpu/interactive-fit'
+import { RawGpuRenderer } from '../src/main/gpu/raw-renderer'
+import { createOrderedPointGpu } from '../src/main/gpu/masked-texture-point.mjs'
+import { generatedMask } from './helpers/generated-mask'
 import {
   neutralAdjustments,
   srgbTransform,
@@ -64,6 +67,118 @@ interface Vector {
   crop?: { sourceWidth: number; sourceHeight: number; settings: CropSettings }
 }
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+
+test('ordered Fit reuse keeps every numerical check and retires the exact atlas', async () => {
+  const width = 64,
+    height = 48
+  const renderer = new RawGpuRenderer()
+  const gpu = await renderer.mergeDevice()
+  const { device } = gpu
+  const owner = await createOrderedPointGpu(gpu)
+  const output = device.createTexture({
+    size: [width, height],
+    format: 'rgba32float',
+    usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.STORAGE_BINDING,
+  })
+  const read = device.createBuffer({
+    size: width * height * 16,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  })
+  const data = new Float32Array(width * height * 4)
+  for (let i = 0; i < width * height; i++)
+    data.set([(i % 23) * 0.1, 0.2, -0.01, i % 19 ? 1 : 0], i * 4)
+  const root = (id: string, amount: number): ResolvedMask => ({
+    id,
+    name: 'Region',
+    enabled: true,
+    inverted: false,
+    head: null,
+    strokes: [],
+    edge: neutralMaskEdge,
+    texture: amount,
+    base: generatedMask(width, height, (x) => (x < 32 ? 255 : 0)),
+    color: neutralMaskColor,
+    light: { ...neutralMaskLight, exposureEv: 1.5 },
+  })
+  const masks = [
+    root('00000000-0000-0000-0000-000000000001', 21),
+    root('00000000-0000-0000-0000-000000000002', 0),
+  ]
+  const parameters = {
+    ...neutralAdjustments,
+    localMasks: masks,
+    maskGeometry: identityMaskGeometry(width, height),
+  }
+  const admission = detailFrameJob().admission!
+  const draw = async (
+    maskParameters: typeof parameters,
+    grouped: boolean,
+    signal = new AbortController().signal,
+  ) => {
+    const timings: Record<string, number> = {}
+    await owner.composeFit(
+      {
+        width,
+        height,
+        data,
+        adjustments: maskParameters,
+        maskParameters,
+        domain: 'scene-linear',
+        timings,
+        admission,
+        retainFitAtlas: grouped,
+        groupFitRoots: grouped,
+      },
+      2,
+      signal,
+      output,
+    )
+    const encoder = device.createCommandEncoder()
+    encoder.copyTextureToBuffer({ texture: output }, { buffer: read, bytesPerRow: width * 16 }, [
+      width,
+      height,
+    ])
+    device.queue.submit([encoder.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    try {
+      return { hash: digest(new Uint8Array(read.getMappedRange())), timings }
+    } finally {
+      read.unmap()
+    }
+  }
+  try {
+    const ordinary = await draw(parameters, false)
+    const first = await draw(parameters, true)
+    const repeat = await draw(parameters, true)
+    expect(first.hash).toBe(ordinary.hash)
+    expect(repeat.hash).toBe(ordinary.hash)
+    expect(first.timings.atlasHit).toBe(0)
+    expect(repeat.timings.atlasHit).toBe(1)
+    expect(repeat.timings.groupWaitMs).toBeGreaterThanOrEqual(0)
+    expect(owner.retainedFit.vramBytes).toBe(width * height)
+    const changed = { ...parameters, localMasks: masks.map((m) => ({ ...m, inverted: true })) }
+    const next = await draw(changed, true)
+    expect(next.timings.atlasHit).toBe(0)
+    expect(next.hash).not.toBe(ordinary.hash)
+    expect(next.hash).toBe((await draw(changed, false)).hash)
+    const cancelled = new AbortController()
+    cancelled.abort()
+    await expect(draw(parameters, true, cancelled.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    // The global RGB is finite; the lower point root alone overflows.
+    // A later composite must not conceal that stage's numerical status.
+    data[4] = 3e38
+    await expect(draw(parameters, true)).rejects.toThrow(/nonfinite point/)
+  } finally {
+    await owner.close()
+    read.destroy()
+    output.destroy()
+    renderer.close()
+  }
+  expect(owner.retainedFit).toEqual({ ramBytes: 0, vramBytes: 0 })
+})
+
 const reference = JSON.parse(
   await readFile('assets/tests/references/masked-texture/order-reference-v2.json', 'utf8'),
 ) as { cases: Vector[]; tolerance: { absolute: number; relative: number } }

@@ -349,7 +349,12 @@ function createEditor(programs?: PointPrograms) {
   // An unused warm-up can fail before the first edit. Later consumers
   // must still observe the rejection, not silently choose another device.
   void ready.catch(() => renderer.close())
-  return { renderer, ready, texture: undefined as GPUTexture | undefined }
+  return {
+    renderer,
+    ready,
+    texture: undefined as GPUTexture | undefined,
+    point: undefined as Awaited<ReturnType<typeof createOrderedPointGpu>> | undefined,
+  }
 }
 
 // The lease holds only reduced data, never the full source or RAW loan.
@@ -368,9 +373,10 @@ export function releaseFit(id?: string) {
     owner.device.queue.onSubmittedWorkDone(),
     owner.conversion,
     owner.editor?.ready,
-  ]).then(() => {
+  ]).then(async () => {
     owner.texture.destroy()
     owner.editor?.texture?.destroy()
+    await owner.editor?.point?.close()
     owner.editor?.renderer.close()
   })
   return fitDrain
@@ -442,6 +448,13 @@ async function convertFit(owner: FitLease, fit: FitDisplay, output?: string) {
     signal.throwIfAborted()
     if (renderer.failure) throw new Error(renderer.failure)
     const masked = !!(edit && layers?.ordered)
+    if (!masked && editor.point) {
+      // Retargeting can need another full staging allocation. Release
+      // optional edit resources before borrowing the display-only path.
+      await editor.point.close()
+      editor.point = undefined
+      signal.throwIfAborted()
+    }
     uploaded = editor.texture ??= next.device.createTexture({
       size: [width, height],
       format: 'rgba32float',
@@ -458,7 +471,11 @@ async function convertFit(owner: FitLease, fit: FitDisplay, output?: string) {
         whiteBalance: edit.whiteBalance,
       }
       if (masked) {
-        const point = await createOrderedPointGpu(next)
+        const keep = reusable && FIT_EDIT_POLICY.maskReuse
+        const point = keep
+          ? (editor.point ??= await createOrderedPointGpu(next))
+          : await createOrderedPointGpu(next)
+        let success = false
         try {
           await point.composeFit(
             {
@@ -467,7 +484,11 @@ async function convertFit(owner: FitLease, fit: FitDisplay, output?: string) {
               data: layers.data,
               edgeCache: layers.edges,
               adjustments,
-              maskParameters: adjustments,
+              // Only EV and WB vary on this lease. Never snapshot mutable
+              // globals into its geometry, texture order or atlas identity.
+              maskParameters: layers.parameters,
+              retainFitAtlas: keep && FIT_EDIT_POLICY.atlas,
+              groupFitRoots: FIT_EDIT_POLICY.grouped,
               domain: 'scene-linear',
               timings: FIT_EDIT_POLICY.diagnostics ? timings : undefined,
               admission: {
@@ -480,8 +501,20 @@ async function convertFit(owner: FitLease, fit: FitDisplay, output?: string) {
             signal,
             uploaded,
           )
+          success = true
         } finally {
-          await point.close()
+          // Retain at most one packet and one atlas, inside the existing
+          // redisplay reservation. A large stack can still draw uncached.
+          const bytes = point.retainedFit
+          if (
+            !success ||
+            !keep ||
+            bytes.ramBytes > 16 * 1024 ** 2 ||
+            bytes.vramBytes > 32 * 1024 ** 2
+          ) {
+            editor.point = undefined
+            await point.close()
+          }
         }
       } else {
         parameters = adjustments
@@ -514,14 +547,18 @@ async function convertFit(owner: FitLease, fit: FitDisplay, output?: string) {
       staging.unmap()
     }
     timings.composeMs = performance.now() - ready
+    const retainedMasks = editor.point?.retainedFit
+    const maskRamBytes = retainedMasks?.ramBytes ?? 0
+    const atlasBytes = retainedMasks?.vramBytes ?? 0
+    if (FIT_EDIT_POLICY.diagnostics) Object.assign(timings, { maskRamBytes, atlasBytes })
     const result = await displayEditedMip(
       {
         device: next.device,
         texture: uploaded,
         ...job.image,
         flip: 0,
-        baseEstimatedRamBytes,
-        baseEstimatedGpuBytes,
+        baseEstimatedRamBytes: baseEstimatedRamBytes + maskRamBytes,
+        baseEstimatedGpuBytes: baseEstimatedGpuBytes + atlasBytes,
       },
       {
         ...job,

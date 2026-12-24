@@ -231,7 +231,7 @@ ${numeric ? numericDeclaration : ''}
 }
 
 // Compiled programs depend on device, WGSL and bindings, not on photo data.
-// The per-call owner still releases all masks, uploads and data buffers.
+// Neither the pipeline cache nor its keys retain image or mask resources.
 const devicePipelines = new WeakMap()
 
 function compilePoint(device, key, { shader, entry, layoutEntries }, timings) {
@@ -264,7 +264,8 @@ function compilePoint(device, key, { shader, entry, layoutEntries }, timings) {
   return pending
 }
 
-/** Existing isolated device; every call owns admitted disposable buffers. No CPU pixel work. */
+/** Only an editable Fit holds this owner between calls. It supplies the
+ * same immutable projected mask packet, never the changing EV/WB values. */
 export async function createOrderedPointGpu(borrowed, programs) {
   check(!process.versions.electron, 'requires isolated Node')
   const renderer = borrowed ? undefined : new RawGpuRenderer()
@@ -282,7 +283,14 @@ export async function createOrderedPointGpu(borrowed, programs) {
   async function masks(job, signal) {
     const input = job.maskParameters ?? { localMasks: [] }
     check(Array.isArray(input.localMasks), 'missing resolved mask roots')
-    if (retainedMasks?.input === input) return retainedMasks
+    if (
+      retainedMasks?.input === input &&
+      retainedMasks.width === job.width &&
+      retainedMasks.height === job.height
+    )
+      return retainedMasks
+    retainedMasks?.texture?.destroy()
+    retainedMasks = undefined
     const size = input.maskGeometry
       ? { width: input.maskGeometry.canonicalWidth, height: input.maskGeometry.canonicalHeight }
       : { width: job.width, height: job.height }
@@ -301,10 +309,15 @@ export async function createOrderedPointGpu(borrowed, programs) {
     const plan = maskBaseAtlasPlan(parameters, true)
     retainedMasks = {
       input,
+      width: job.width,
+      height: job.height,
       parameters,
       plan,
       packed: packLocalMasks(parameters, { width: job.width, height: job.height }, true),
     }
+    if (job.retainFitAtlas || job.groupFitRoots || job.timings)
+      retainedMasks.ramBytes =
+        retainedMasks.packed.byteLength + JSON.stringify(parameters).length * 2
     return retainedMasks
   }
 
@@ -313,16 +326,23 @@ export async function createOrderedPointGpu(borrowed, programs) {
     signal ??= new AbortController().signal
     signal.throwIfAborted()
     validateExportAdmission(job.admission)
+    const batch = spec.group
     const buffers = [],
-      make = (size, flags) => {
+      make = (size, flags, binding) => {
         size = Math.max(4, size)
         check(
           size <= device.limits.maxBufferSize &&
             (!(flags & usage.STORAGE) || size <= device.limits.maxStorageBufferBindingSize),
           'actual device buffer limit exceeded',
         )
+        const owned = batch?.inputs.get(binding)
+        if (owned) {
+          check(owned.size === size && owned.usage === flags, 'inconsistent projected root binding')
+          return owned
+        }
         const value = device.createBuffer({ size, usage: flags })
-        buffers.push(value)
+        if (batch) batch.inputs.set(binding, value)
+        else buffers.push(value)
         return value
       }
     const storage = usage.STORAGE | usage.COPY_DST | usage.COPY_SRC
@@ -349,7 +369,7 @@ export async function createOrderedPointGpu(borrowed, programs) {
       (spec.maskAtlas
         ? spec.maskAtlas.plan.decodeBytes +
           spec.maskAtlas.plan.uploadBytes +
-          JSON.stringify(spec.maskAtlas.parameters).length * 2
+          (spec.maskAtlas.ramBytes ?? JSON.stringify(spec.maskAtlas.parameters).length * 2)
         : 0)
     check(
       gpuBytes + job.admission.reservation.vramBytes <= job.admission.policy.vram.effectiveBytes &&
@@ -427,18 +447,20 @@ export async function createOrderedPointGpu(borrowed, programs) {
             make(
               parts.reduce((n, part) => n + part.byteLength, 0),
               input.uniform ? usage.UNIFORM | usage.COPY_DST : storage,
+              input.binding,
             )
           let offset = 0
           for (const part of parts) {
+            if (batch && input.binding === 16 && batch.count > 0) continue
             device.queue.writeBuffer(buffer, offset, part.buffer, part.byteOffset, part.byteLength)
             offset += part.byteLength
           }
           entries.push({ binding: input.binding, resource: { buffer } })
         }
         for (const output of spec.outputs) {
-          const buffer = output.buffer ?? make(output.bytes, storage)
+          const buffer = output.buffer ?? batch?.scratch ?? make(output.bytes, storage)
           entries.push({ binding: output.binding, resource: { buffer } })
-          if (!output.buffer) {
+          if (!output.buffer && !batch) {
             const read = make(output.copyTo ? 4 : output.bytes, usage.MAP_READ | usage.COPY_DST)
             reads.push({ buffer, read, copyTo: output.copyTo })
           }
@@ -453,8 +475,20 @@ export async function createOrderedPointGpu(borrowed, programs) {
         }
         if (spec.destination) entries.push({ binding: 9, resource: spec.destination.createView() })
         const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }),
-          encoder = device.createCommandEncoder(),
-          pass = encoder.beginComputePass()
+          encoder = device.createCommandEncoder()
+        if (batch) encoder.clearBuffer(batch.scratch, 0, 4)
+        const timer = spec.timer
+        const pass = encoder.beginComputePass(
+          timer
+            ? {
+                timestampWrites: {
+                  querySet: timer.queries,
+                  beginningOfPassWriteIndex: timer.index++,
+                  endOfPassWriteIndex: timer.index++,
+                },
+              }
+            : undefined,
+        )
         pass.setPipeline(pipeline)
         pass.setBindGroup(0, group)
         pass.dispatchWorkgroups(
@@ -463,6 +497,13 @@ export async function createOrderedPointGpu(borrowed, programs) {
           spec.layers ?? 1,
         )
         pass.end()
+        if (batch) {
+          // Keep the exact copy and dispatch order, including Texture's
+          // neighbours. Each stage has its own numerical status word.
+          encoder.copyBufferToBuffer(batch.scratch, 0, batch.read, 4 * batch.count++, 4)
+          const previous = spec.outputs[0].copyTo
+          if (previous) encoder.copyBufferToBuffer(batch.scratch, 4, previous, 0, previous.size)
+        }
         for (const { buffer, read, copyTo } of reads) {
           encoder.copyBufferToBuffer(buffer, 0, read, 0, read.size)
           // Keep the ordered plane on device. Only the leading numerical-status word returns.
@@ -470,8 +511,8 @@ export async function createOrderedPointGpu(borrowed, programs) {
         }
         device.queue.submit([encoder.finish()])
         const submitted = job.timings && performance.now()
-        await device.queue.onSubmittedWorkDone()
-        if (job.timings)
+        if (!batch) await device.queue.onSubmittedWorkDone()
+        if (job.timings && !batch)
           job.timings.pointFenceMs = (job.timings.pointFenceMs ?? 0) + performance.now() - submitted
         const errors = await popScopes()
         check(errors.length === 0, `GPU ${spec.entry} failed: ${errors.join('; ')}`)
@@ -503,7 +544,7 @@ export async function createOrderedPointGpu(borrowed, programs) {
         }
       } finally {
         try {
-          await device.queue.onSubmittedWorkDone().catch(() => undefined)
+          if (!batch) await device.queue.onSubmittedWorkDone().catch(() => undefined)
           await popScopes()
         } finally {
           for (const b of buffers) b.destroy()
@@ -622,6 +663,8 @@ export async function createOrderedPointGpu(borrowed, programs) {
     }
     const result = await execute(job, signal, {
       point: true,
+      group: root ? resident?.group : undefined,
+      timer: resident?.timer,
       shader: shaderFor(
         kind,
         domain,
@@ -641,7 +684,7 @@ export async function createOrderedPointGpu(borrowed, programs) {
     })
     return {
       ...result,
-      data: destination ? undefined : new Float32Array(result.results[0].buffer),
+      data: destination || resident?.group ? undefined : new Float32Array(result.results[0].buffer),
       ...(root && !resident
         ? { coverage: new Float32Array(copyWords(result.results[1]).buffer) }
         : {}),
@@ -660,7 +703,9 @@ export async function createOrderedPointGpu(borrowed, programs) {
     check(indices.length, 'missing Texture root')
     const admission = job.admission
     const plane = pixels * 16
-    const residentBytes = plane + pixels * 4 + packed.plan.bytes
+    const measure = fitLevel && job.timings && device.features.has('timestamp-query')
+    const residentBytes =
+      plane + pixels * 4 + packed.plan.bytes + (measure ? 48 * (roots.length + 2) : 0)
     const peak = { gpuBytes: 0, ramBytes: 0 }
     const charge = (gpuBytes, ramBytes = 0) => {
       const reservation = {
@@ -686,6 +731,13 @@ export async function createOrderedPointGpu(borrowed, programs) {
       'actual device buffer limit exceeded',
     )
     const resident = { fitLevel }
+    const releaseGroup = () => {
+      if (!resident.group) return
+      for (const buffer of resident.group.inputs.values()) buffer.destroy()
+      resident.group.scratch?.destroy()
+      resident.group.read?.destroy()
+      resident.group = undefined
+    }
     let texture,
       reconstructed,
       evaluatedAnchors = 0,
@@ -723,7 +775,8 @@ export async function createOrderedPointGpu(borrowed, programs) {
         device.pushErrorScope(filter)
         scopes++
       }
-      if (packed.plan.bases.length)
+      if (job.timings) job.timings.atlasHit = Number(!!packed.texture)
+      if (packed.plan.bases.length && !packed.texture)
         packed.texture = await createMaskBaseAtlas(device, packed.parameters, true)
       // At projected Fit the root kernel checks coverage before computing
       // its band. An empty root writes its input unchanged, so there is no
@@ -764,6 +817,21 @@ export async function createOrderedPointGpu(borrowed, programs) {
       }
       resident.previous = device.createBuffer({ size: plane, usage: storage })
       resident.union = device.createBuffer({ size: pixels * 4, usage: storage })
+      if (measure) {
+        // Diagnostic build only. Resolve after the last ordered dispatch,
+        // never measure a CPU fence as if it were GPU execution.
+        const count = 2 * (roots.length + 2)
+        const timer = (resident.timer = { index: 0 })
+        timer.queries = device.createQuerySet({ type: 'timestamp', count })
+        timer.resolve = device.createBuffer({
+          size: count * 8,
+          usage: usage.QUERY_RESOLVE | usage.COPY_SRC,
+        })
+        timer.read = device.createBuffer({
+          size: count * 8,
+          usage: usage.COPY_DST | usage.MAP_READ,
+        })
+      }
       let start = roots.length - 1
       if (checkpoint?.saved) {
         device.queue.writeBuffer(resident.previous, 0, checkpoint.saved.data)
@@ -771,6 +839,23 @@ export async function createOrderedPointGpu(borrowed, programs) {
         start = checkpoint.index - 1
       } else {
         remember(await point('global', pass, signal, resident))
+      }
+      if (fitLevel && destination && job.groupFitRoots && roots.length > 1) {
+        // Only projected scene-linear roots: bindings 7/3/5/16 are the
+        // control, precision, Texture and immutable mask packet. Binding 1
+        // and in-place output 9 alias the already charged rolling prefix.
+        const words = roots.length * 4
+        const bytes =
+          plane + 4 + words + 16 + exportPrecisionData.byteLength + 16 + packed.packed.byteLength
+        if (
+          residentBytes + bytes + admission.reservation.vramBytes <=
+          admission.policy.vram.effectiveBytes
+        ) {
+          charge(residentBytes + bytes, words * 3)
+          const group = (resident.group = { count: 0, inputs: new Map() })
+          group.scratch = device.createBuffer({ size: plane + 4, usage: storage })
+          group.read = device.createBuffer({ size: words, usage: usage.MAP_READ | usage.COPY_DST })
+        }
       }
       let saved = checkpoint?.saved
       for (let index = start; index >= 0; index--) {
@@ -833,10 +918,46 @@ export async function createOrderedPointGpu(borrowed, programs) {
           }
         }
       }
+      if (resident.group) {
+        const { count, read } = resident.group
+        check(count === roots.length, 'incomplete projected root dispatch')
+        const start = performance.now()
+        await read.mapAsync(mapMode.READ)
+        try {
+          if (job.timings) job.timings.groupWaitMs = performance.now() - start
+          check(
+            new Uint32Array(read.getMappedRange()).every((n) => n === 0),
+            'nonfinite point/composite output; no precision repair',
+          )
+        } finally {
+          read.unmap()
+        }
+        signal.throwIfAborted()
+        releaseGroup()
+      }
       // Preserve the exact ordinary point result outside the Texture union,
       // including hidden RGB. Selection happens before the only final readback.
       const final = await point('legacy', pass, signal, resident, destination)
       remember(final)
+      if (resident.timer) {
+        const { index, queries, resolve, read } = resident.timer
+        const encoder = device.createCommandEncoder()
+        encoder.resolveQuerySet(queries, 0, index, resolve, 0)
+        encoder.copyBufferToBuffer(resolve, 0, read, 0, index * 8)
+        device.queue.submit([encoder.finish()])
+        await read.mapAsync(mapMode.READ)
+        try {
+          const times = new BigUint64Array(read.getMappedRange())
+          let elapsed = 0
+          for (let i = 0; i < index; i += 2) {
+            check(times[i + 1] >= times[i], 'invalid point timestamps')
+            elapsed += Number(times[i + 1] - times[i]) / 1e6
+          }
+          job.timings.pointGpuMs = elapsed
+        } finally {
+          read.unmap()
+        }
+      }
       const union = destination ? undefined : await readPlane(resident.union)
       await checkScopes()
       return {
@@ -860,12 +981,24 @@ export async function createOrderedPointGpu(borrowed, programs) {
       resident.previous?.destroy()
       resident.union?.destroy()
       resident.candidate?.destroy()
-      packed.texture?.destroy()
-      packed.texture = undefined
+      resident.timer?.queries?.destroy()
+      resident.timer?.resolve?.destroy()
+      resident.timer?.read?.destroy()
+      releaseGroup()
+      if (!destination || !job.retainFitAtlas || signal.aborted) {
+        packed.texture?.destroy()
+        packed.texture = undefined
+      }
     }
   }
   return {
     adapter,
+    get retainedFit() {
+      return {
+        ramBytes: retainedMasks?.ramBytes ?? 0,
+        vramBytes: retainedMasks?.texture ? retainedMasks.plan.bytes : 0,
+      }
+    },
     compose: (job, signal, checkpoint, field) =>
       compose(job, signal, checkpoint, undefined, undefined, field),
     async composeFit(job, level, signal, destination) {
@@ -973,6 +1106,8 @@ export async function createOrderedPointGpu(borrowed, programs) {
       closed = true
       await active?.catch(() => undefined)
       await device.queue.onSubmittedWorkDone().catch(() => undefined)
+      retainedMasks?.texture?.destroy()
+      retainedMasks = undefined
       await renderer?.close()
     },
   }
