@@ -141,7 +141,7 @@ export function photoVisibility() {
   const sample = (viewport: Element, photoId: string) => {
     const surfaces = Array.from(
       viewport.querySelectorAll<HTMLElement>(
-        '[data-testid="bitmap-handoff"],[data-testid="main-preview"],[data-testid="edited-view"],[data-testid="retained-preview"],[data-testid="preview-placeholder"]',
+        '[data-testid="bitmap-handoff"],[data-testid="main-preview"],[data-testid="edited-view"],[data-testid="retained-preview"],[data-testid="preview-placeholder"],[data-fit-edit]',
       ),
     ).filter(visible)
     if (!surfaces.length) return 'blank'
@@ -149,6 +149,7 @@ export function photoVisibility() {
       const d = c.dataset
       const url = d.src ?? d.presentedSourceIdentity
       if (
+        (d.fitEdit && JSON.parse(d.fitEdit).photoId !== photoId) ||
         (d.photoId && d.photoId !== photoId) ||
         (url?.startsWith('irodori-photo://library/') &&
           !url.startsWith(`irodori-photo://library/${photoId}/`))

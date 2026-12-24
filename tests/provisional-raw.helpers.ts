@@ -10,6 +10,7 @@ import { fitPaint } from './fit-paint.helpers'
 import {
   nativeDelivery,
   provisionalFeedback,
+  type Destination,
   type TrustedPoint,
 } from './provisional-feedback.helpers'
 import { observeFitDraftPixels } from './fit-draft-pixels.helpers'
@@ -314,13 +315,19 @@ async function traceSelection(
       window.addEventListener('pointerdown', pressed, true)
       window.addEventListener('pointerup', released, true)
       let interrupted = false
-      let switchTo: string | undefined,
+      let destination: Destination | undefined,
         external = false
       let device: GPUDevice | undefined
       const tick = () => {
         const at = now()
         const frames = witness.surfaces()
         for (const f of frames) {
+          // WebGL photos use a fixed sRGB surface without a target stamp.
+          // The driver separately verifies its live workspace generation.
+          if (f.element.dataset.backend === 'webgl2' && !f.generation) {
+            f.generation = generation
+            f.completed = f.element.dataset.editing === 'ready'
+          }
           if (!f.source && f.element.dataset.testid === 'bitmap-handoff')
             f.source = bitmapSources.get(f.element) ?? ''
           if (!f.source && f.element instanceof HTMLImageElement)
@@ -371,7 +378,10 @@ async function traceSelection(
         if (first !== undefined && ready === undefined && range()?.disabled === false) ready = at
         if (first !== undefined) {
           for (const f of frames)
-            if (f.source !== switchTo && (f.source !== id || f.generation !== generation)) {
+            if (
+              f.source !== destination?.source &&
+              (f.source !== id || f.generation !== generation)
+            ) {
               unexpected.add(
                 [
                   f.element.dataset.testid,
@@ -401,7 +411,7 @@ async function traceSelection(
               released: up !== undefined,
               cancelled: !!cancel,
               interrupted,
-              switchTo,
+              destination,
               external,
             },
             witness.same,
@@ -423,10 +433,28 @@ async function traceSelection(
         markIntent: () => {
           intent = now()
         },
-        interrupt: (next?: string, otherEdit = false) => {
+        interrupt: (next?: { id: string; revision: number }, otherEdit = false) => {
           interrupted = true
-          switchTo = next
           external = otherEdit
+          if (next)
+            destination = {
+              source: next.id,
+              revision: next.revision,
+              generation,
+              geometry: receipt!.geometry,
+            }
+        },
+        settle: (source: string, expected: number) => {
+          const viewport = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
+          const { clientWidth: w, clientHeight: h } = viewport
+          const geometry = [
+            w,
+            h,
+            Math.round(w * devicePixelRatio),
+            Math.round(h * devicePixelRatio),
+            devicePixelRatio,
+          ].join(':')
+          destination = { source, revision: expected, generation, geometry }
         },
         loseDevice: async () => {
           if (!device) throw Error('No active Fit device')
@@ -632,12 +660,12 @@ export async function provisionalEdit(
           expect(frames.at(-1)?.bytes).toBeGreaterThan(0)
           const other =
             scenario.interrupt === 'switch'
-              ? await page.evaluate(
-                  async () =>
-                    (await window.irodori.listPhotos()).photos.find(
-                      (p) => p.filename === 'alpine-lake.jpg',
-                    )!.id,
-                )
+              ? await page.evaluate(async () => {
+                  const id = (await window.irodori.listPhotos()).photos.find(
+                    (p) => p.filename === 'alpine-lake.jpg',
+                  )!.id
+                  return { id, revision: (await window.irodori.getEdits(id)).revision }
+                })
               : undefined
           await trace.evaluate((t, [id, external]) => t.interrupt(id, external), [
             other,
@@ -651,11 +679,6 @@ export async function provisionalEdit(
               { id: photo.id, rev: saved.revision },
             )
           if (scenario.interrupt === 'device-loss') await trace.evaluate((t) => t.loseDevice())
-          await page.evaluate(
-            () =>
-              new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-          )
-          await ipc.evaluate((o) => o.deliver())
           await page.evaluate(
             () =>
               new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
@@ -686,6 +709,51 @@ export async function provisionalEdit(
               await expect(main).toHaveAttribute('data-backend', 'webgpu-hdr')
             }
           } else await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
+          const recoveryError =
+            scenario.interrupt === 'device-loss' &&
+            (await page.getByTestId('preview-gpu-error').isVisible())
+          if (!recoveryError) {
+            const destination = other ?? {
+              id: photo.id,
+              revision: saved.revision + Number(scenario.interrupt === 'external'),
+            }
+            await expect(main).toHaveAttribute(
+              'data-frame-geometry-revision',
+              String(destination.revision),
+              { timeout: 60000 },
+            )
+            if (!other)
+              await expect(main).toHaveAttribute(
+                'data-presented-settings-revision',
+                String(destination.revision),
+                { timeout: 60000 },
+              )
+            if (scenario.interrupt === 'resize')
+              expect(await page.evaluate(() => [innerWidth, innerHeight])).toEqual([1260, 810])
+            const confirmed = await page.evaluate(async ({ id, revision }) => {
+              const context = await window.irodori.getPhotoPresentationContext({
+                photoId: id,
+                expectedRevision: revision,
+              })
+              return (
+                context.frame.status === 'presented' &&
+                context.workspaceTarget.targetGeneration ===
+                  (await window.irodori.getDisplayState()).generation
+              )
+            }, destination)
+            expect(confirmed).toBe(true)
+            await trace.evaluate((t, d) => t.settle(d.id, d.revision), destination)
+            await expect
+              .poll(() => trace.evaluate(async (t) => (await t.read()).arrived))
+              .toBe(true)
+          }
+          // The delayed conversion must arrive *after* the new owner has
+          // painted, not while the transition is still allowed to be blank.
+          const gaps = await trace.evaluate(async (t) => (await t.read()).blank)
+          await ipc.evaluate((o) => o.deliver())
+          await page.evaluate(async () => {
+            for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame)
+          })
           await expect(page.locator('[data-fit-edit]')).toHaveCount(0)
           const { stale, rollback, blank, unexpected, generations } = await trace.evaluate((t) =>
             t.read(),
@@ -702,6 +770,8 @@ export async function provisionalEdit(
             }),
           })
           expect(stale, JSON.stringify(unexpected)).toBe(0)
+          expect(rollback).toBe(0)
+          expect(blank).toBe(gaps)
           const current = await history()
           expect(current.cursor).toBe(prior.cursor + (scenario.interrupt === 'external' ? 2 : 1))
           return

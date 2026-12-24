@@ -56,6 +56,13 @@ export interface DraftReceipt {
   value?: number
 }
 
+export interface Destination {
+  source: string
+  revision: number
+  generation: string
+  geometry: string
+}
+
 /** Match a completed draft by its input occurrence, never by a search for
  * the first/last equal value. One fresh selection per trusted gesture. */
 export function provisionalFeedback() {
@@ -65,6 +72,7 @@ export function provisionalFeedback() {
   let rollback = 0
   let stale = 0
   let blank = 0
+  let arrived = false
   let previous: Receipt | undefined
   let gap: number | undefined
   let blankMs = 0
@@ -88,7 +96,7 @@ export function provisionalFeedback() {
       released: boolean
       cancelled: boolean
       interrupted: boolean
-      switchTo?: string
+      destination?: Destination
       external?: boolean
     },
     same: (a: Receipt, b: Receipt) => boolean,
@@ -101,10 +109,41 @@ export function provisionalFeedback() {
     let wrong = false
     let reverted = false
     let current: Receipt | undefined
+    // A switch may briefly show the outgoing frame or no frame, but
+    // that exception ends on the first *completed* destination draw.
+    // A destination layer never bypasses revision/target/grid checks.
+    const destination = phase.destination
+    if (destination) {
+      const matches = (f: Receipt) =>
+        f.source === destination.source &&
+        f.revision === String(destination.revision) &&
+        f.generation === destination.generation &&
+        f.geometry === destination.geometry &&
+        f.completed &&
+        Number(f.serial) > 0
+      const incoming = frames.some(matches)
+      const switched = destination.source !== photo
+      if (arrived && !frames.length && !draft) {
+        blank++
+        gap ??= at
+      } else closeGap(at)
+      if (
+        draft ||
+        frames.some((f) =>
+          incoming || arrived || (switched && f.source === destination.source)
+            ? !matches(f)
+            : f.source !== photo ||
+              f.generation !== generation ||
+              ![revision, revision + 1].includes(Number(f.revision)),
+        )
+      )
+        stale++
+      arrived ||= incoming
+      return
+    }
     // Sample *all* layers. Even one wrong frame behind a correct receipt
     // is an unauthorized presentation, not an ordinary cache hit or gap.
     for (const f of frames) {
-      if (phase.switchTo && f.source === phase.switchTo) continue
       if (f.source !== photo || f.generation !== generation) {
         wrong = true
       } else if (f.revision === String(revision)) {
@@ -169,7 +208,7 @@ export function provisionalFeedback() {
       Number.isFinite(events.at(-1)?.paint),
     read: (at: number) => {
       closeGap(at)
-      return { stale, rollback, blank, blankMs, maxBlankMs, replacement, normal }
+      return { stale, rollback, blank, blankMs, maxBlankMs, replacement, normal, arrived }
     },
   }
 }

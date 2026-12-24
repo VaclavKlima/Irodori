@@ -262,13 +262,17 @@ if (process.env.IRODORI_RAW_TILE_PROBE === '1') {
         test.setTimeout(240000)
         const { page } = irodori
         const { photo } = await prepareFixture(irodori, `raw-${kind}`, fitSize)
-        for (const hz of [60, 120] as const) {
+        const cadences =
+          process.env.IRODORI_REVERSE_CADENCE === '1' ? ([120, 60] as const) : ([60, 120] as const)
+        const temperature = kind === 'prepared' && process.env.IRODORI_RAW_TEMPERATURE === '1'
+        for (const hz of cadences) {
           const history = await page.evaluate((id) => window.irodori.getEditHistory(id), photo.id)
           const result = await measureMaskedExposure(
             irodori,
             history,
             kind === 'prepared' ? 'prepared' : false,
             hz,
+            temperature,
           )
           const graph = page.locator(
             '#histogram svg[role="slider"][data-animating="false"] path[d]',
@@ -280,7 +284,7 @@ if (process.env.IRODORI_RAW_TILE_PROBE === '1') {
             ),
           )
           info.annotations.push({
-            type: 'masked-exposure',
+            type: temperature ? 'masked-temperature' : 'masked-exposure',
             description: JSON.stringify({ id: `${kind}-${hz}`, kind, hz, histogram, ...result }),
           })
           for (const d of result.drags) expect.soft(d.staleFrames).toBe(0)

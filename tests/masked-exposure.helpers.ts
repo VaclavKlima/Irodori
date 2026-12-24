@@ -13,6 +13,7 @@ import {
 import { focusPreviewWindow } from './preview-pan.helpers'
 import { writeReading } from './masked-controls.helpers'
 import { photoVisibility } from './photo-feedback.helpers'
+import { directionalResponses, preparedFeedback } from './prepared-feedback.helpers'
 
 // Even pixels out, odd pixels back: each delivered EV identifies just one input,
 // even on reversal. Mirror the path after Undo. Never pace on preview completion.
@@ -35,9 +36,10 @@ async function observeDrag(
   control: Awaited<ReturnType<typeof navigationObserver>>,
   photoId: string,
   revision: number,
+  temperature: boolean,
 ) {
   return slider.evaluateHandle(
-    (element, { control, photoId, revision, target, visibility }) => {
+    (element, { control, photoId, revision, target, visibility, temperature, feedback }) => {
       const range = element as HTMLInputElement
       const viewport = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
       const canvas = () =>
@@ -80,10 +82,49 @@ async function observeDrag(
       let releaseDraft: string | undefined
       let releaseSerial: string | undefined
       let ticking = 0
+      const requestId = initial.dataset.previewRequestId
+      const geometry = [
+        initial.clientWidth,
+        initial.clientHeight,
+        initial.width,
+        initial.height,
+        devicePixelRatio,
+      ].join(':')
       const sampleVisibility = () => {
         const c = canvas()
         const state = visibility.sample(viewport, photoId)
         const now = performance.now()
+        const draft = viewport.querySelector<HTMLCanvasElement>('[data-fit-edit]')
+        if (draft && visibility.visible(draft)) {
+          const edit = JSON.parse(draft.dataset.fitEdit!)
+          const graph = document.querySelector<SVGSVGElement>(
+            '[data-preview-samples] svg[data-animating="false"]',
+          )
+          const paths =
+            graph && visibility.visible(graph) ? graph.querySelectorAll('path[d]') : undefined
+          feedback.sample(inputs, now, !!up, {
+            serial: edit.serial,
+            value: temperature ? edit.whiteBalance?.kelvin : edit.exposureEv,
+            image: edit.sha256,
+            graphSerial: Number(graph?.dataset.fitEditSerial),
+            graph:
+              paths?.length === 3 ? Array.from(paths, (p) => p.getAttribute('d')).join(';') : '',
+            authorized:
+              edit.photoId === photoId &&
+              edit.revision === revision - 1 &&
+              edit.requestId === requestId &&
+              draft.dataset.targetGeneration === targetGeneration &&
+              [
+                draft.clientWidth,
+                draft.clientHeight,
+                draft.width,
+                draft.height,
+                devicePixelRatio,
+              ].join(':') === geometry &&
+              viewport.dataset.mode === 'fit' &&
+              state !== 'stale',
+          })
+        }
         if (state === 'blank') {
           hiddenFrames++
           blankStart ||= now
@@ -172,7 +213,14 @@ async function observeDrag(
         const serial = d.textureDraft || d.presentationSerial
         const baseSerial = d.presentationSerial
         const active = !up
-        const ev = draft ? draft.exposure : Number(d.exposure)
+        const ev = temperature
+          ? JSON.parse(d.whiteBalance ?? '{}').kelvin
+          : draft
+            ? draft.exposure
+            : Number(d.exposure)
+        // Never credit the baked main canvas on a prepared RAW as an
+        // interactive response, even if an old value happens to match.
+        if (active && hdr && maskedTextureKey) return
         const sample = active ? inputs.find((i) => i.ev === ev) : inputs.at(-1)
         if (!sample || sample.ev !== ev || !serial || d.backend !== backend) return
         if (draft) {
@@ -324,6 +372,7 @@ async function observeDrag(
             staleTextureDraws,
             handoffFrames,
             heldFrames,
+            feedback: feedback.read(),
           }
         },
         close: () => {
@@ -341,6 +390,8 @@ async function observeDrag(
     },
     {
       control,
+      feedback: await slider.page().evaluateHandle(preparedFeedback),
+      temperature,
       visibility: await slider.page().evaluateHandle(photoVisibility),
       photoId,
       revision,
@@ -357,10 +408,14 @@ async function drag(
   revision: number,
   direction: number,
   cadence?: 60 | 120,
+  temperature = false,
 ) {
-  const slider = page.getByRole('slider', { name: 'Exposure', exact: true })
+  const slider = page.getByRole('slider', {
+    name: temperature ? 'Temperature' : 'Exposure',
+    exact: true,
+  })
   await expect(slider).toBeEnabled()
-  await expect(slider).toHaveValue('0')
+  if (!temperature) await expect(slider).toHaveValue('0')
   await slider.scrollIntoViewIfNeeded()
   await focusPreviewWindow(app, page)
   const box = await slider.boundingBox()
@@ -382,7 +437,7 @@ async function drag(
   const control = await navigationObserver(page)
   try {
     await control.evaluate((o) => o.settle('fit'))
-    const trace = await observeDrag(slider, control, photoId, revision)
+    const trace = await observeDrag(slider, control, photoId, revision, temperature)
     try {
       await page.mouse.down()
       try {
@@ -401,16 +456,19 @@ async function drag(
       await writeReading(result)
       const { inputs, down, up } = result
       expect(up).toBeGreaterThan(down)
-      expect(inputs.some((i) => i.ev * direction > 0)).toBe(true)
-      expect(inputs.at(-1)!.ev * direction).toBeLessThan(0)
-      expect(new Set(inputs.map((i) => i.ev)).size, 'Unambiguous Exposure values').toBe(
-        inputs.length,
-      )
+      if (!temperature) {
+        expect(inputs.some((i) => i.ev * direction > 0)).toBe(true)
+        expect(inputs.at(-1)!.ev * direction).toBeLessThan(0)
+        expect(new Set(inputs.map((i) => i.ev)).size, 'Unambiguous Exposure values').toBe(
+          inputs.length,
+        )
+      }
       await navigationReady(page, photoId, revision)
-      await expect(page.getByTestId('main-preview')).toHaveAttribute(
-        'data-exposure',
-        String(inputs.at(-1)!.ev),
-      )
+      if (!temperature)
+        await expect(page.getByTestId('main-preview')).toHaveAttribute(
+          'data-exposure',
+          String(inputs.at(-1)!.ev),
+        )
       return result
     } finally {
       await trace.evaluate((o) => o.close())
@@ -467,11 +525,12 @@ export async function measureMaskedExposure(
   initial: EditHistory,
   texture: boolean | 'prepared',
   cadence?: 60 | 120,
+  temperature = false,
 ) {
   const { page } = session
   const { photoId, settings, cursor } = initial
   const canvas = page.getByTestId('main-preview')
-  await openInspectorTool(page, 'Light')
+  await openInspectorTool(page, temperature ? 'Color' : 'Light')
   await expect(canvas).toHaveAttribute('data-exposure', '0')
   await expect(canvas).toHaveAttribute('data-comparison', 'after')
   const geometry = await canvas.evaluate((el) => {
@@ -554,7 +613,7 @@ export async function measureMaskedExposure(
     const spans = await observeRelease(session)
     let result, release
     try {
-      result = await drag(session, photoId, ++revision, direction, cadence)
+      result = await drag(session, photoId, ++revision, direction, cadence, temperature)
     } finally {
       release = await spans.evaluate((read) => read())
       await spans.dispose()
@@ -581,7 +640,16 @@ export async function measureMaskedExposure(
     expect(saved.revision).toBe(revision)
     expect(saved.cursor).toBe(cursor + 1)
     expect(saved.snapshots).toHaveLength(cursor + 2)
-    expect(saved.settings).toEqual({ ...settings, exposureEv: last.ev })
+    if (temperature) {
+      expect(saved.settings).toEqual({
+        ...settings,
+        whiteBalance: {
+          mode: 'custom',
+          kelvin: last.ev,
+          tint: initial.whiteBalanceProfile!.estimate.tint,
+        },
+      })
+    } else expect(saved.settings).toEqual({ ...settings, exposureEv: last.ev })
     expect(saved.snapshots[saved.cursor].settings).toEqual(saved.settings)
     expect(history).toBeGreaterThanOrEqual(up)
     expect(probe?.clones).toBe(0)
@@ -592,7 +660,17 @@ export async function measureMaskedExposure(
       if (texture === true) {
         expect(hiddenFrames).toBe(0)
         expect(heldFrames).toBeGreaterThan(0)
-      } else expect.soft(heldFrames).toBeGreaterThan(0)
+      } else {
+        const segments = directionalResponses(inputs, up)
+        expect.soft(segments.length).toBeGreaterThanOrEqual(3)
+        expect
+          .soft(
+            segments.every((s) => s.count > 0),
+            JSON.stringify(segments),
+          )
+          .toBe(true)
+        expect.soft(result.feedback.stale).toBe(0)
+      }
       expect(staleTextureDraws).toBe(0)
       await expect(canvas).not.toHaveAttribute('data-texture-draft', /.+/)
       await expect(canvas).not.toHaveAttribute('data-masked-texture-key', key!)
@@ -613,6 +691,10 @@ export async function measureMaskedExposure(
     const reversed =
       reverse >= 0 ? inputs.slice(reverse).find((i) => i.observed)?.observed : undefined
     drags.push({
+      control: temperature ? 'temperature' : 'exposure',
+      segments: directionalResponses(inputs, up),
+      feedback: result.feedback,
+      deliveredHz: ms(((inputs.length - 1) * 1000) / (last.at - inputs[0].at)),
       release,
       moves,
       inputs: inputs.length,
