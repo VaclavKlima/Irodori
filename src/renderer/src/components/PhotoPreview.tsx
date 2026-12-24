@@ -1112,9 +1112,28 @@ function CurrentPhotoPreview({
   const confirmedEye =
     !!eye && confirmedEdits?.revision === eye.revision && requestedView?.key === eye.key
 
-  const hdrReady = nativeDrawn && (!eye || (confirmedEye && presentedRevision === eye.revision))
+  // A GPU cache restore and the native upload can finish while a slider
+  // already owns the linear Fit. Neither draw of its base revision can
+  // disable that control mid-drag or replace the accepted draft on release.
+  const point = fitIntent ?? localGestureCommit?.fit
+  const pointBase =
+    point &&
+    point.sourceSha256 === (photo?.sourceSha256 ?? photo?.id) &&
+    point.generation === displayTarget.generation &&
+    point.dpr === dpr &&
+    point.viewport.width === model.viewport.width &&
+    point.viewport.height === model.viewport.height &&
+    (point.requestId === full.requestId || localGestureCommit?.fit === point)
+      ? point.revision
+      : undefined
+  const hdrReady =
+    nativeDrawn &&
+    presentedRevision !== pointBase &&
+    (!eye || (confirmedEye && presentedRevision === eye.revision))
   const cachedDisplayReady =
-    cachedDrawn && (!eye || (confirmedEye && cachedOwner.revision === eye.revision))
+    cachedDrawn &&
+    cachedOwner.revision !== pointBase &&
+    (!eye || (confirmedEye && cachedOwner.revision === eye.revision))
   const firstSurfaceReady =
     firstSurfaceFenced &&
     (!eye || (confirmedEye && firstSurface?.identity.settingsRevision === eye.revision))
@@ -1233,7 +1252,8 @@ function CurrentPhotoPreview({
   const fitRequestId = fitAvailable ? editableFit?.requestId : undefined
   const fitRevision = editableFit?.revision
   const fitSourceSha = editableFit?.sourceSha256
-  const interruptedFit = !!editableFit && !fitAvailable && gesturing
+  const interruptedFit =
+    !!fitIntent && !localGestureCommit && !fitAvailable && !hdrReady && gesturing
   useLayoutEffect(() => {
     // A pressure revocation or a lost draft device must not strand an
     // accepted input when its disabled range stops receiving pointer-up.
@@ -1789,6 +1809,27 @@ function CurrentPhotoPreview({
     !!rasterFrame.texture &&
     (!textureParametersReady || !rasterReady || !sourceReady) &&
     rasterFrame.fitAfter === fitAfter
+  // The prepared RAW overlay has already consumed the point controls.
+  // Keep the last authenticated native draw while the pointer is down,
+  // not a blank canvas or a double-adjusted version of the old overlay.
+  // This is a hold, never feedback for the new parameters or a later save.
+  const holdingPrepared =
+    !!fitAfter &&
+    previewPolicy.editableFit &&
+    gesturing &&
+    !masks?.gesturing &&
+    !textureParametersReady &&
+    !earlyVisible &&
+    hdrReady &&
+    readyHdrOwner.after &&
+    readyHdrOwner.target === String(displayTarget.generation) &&
+    !!full.preview?.preparedMaskStack &&
+    full.preview.photoId === photo?.id &&
+    full.preview.settingsRevision === presentedRevision &&
+    confirmedEdits?.revision === presentedRevision &&
+    maskPresentation?.view.fit &&
+    maskPresentation.viewport.width === model.viewport.width &&
+    maskPresentation.viewport.height === model.viewport.height
   const releasingTexture =
     !!masks?.committingNumeric ||
     (localGestureCommit?.phase === 'pending' &&
@@ -1876,6 +1917,7 @@ function CurrentPhotoPreview({
       cachedDisplayReady ||
       firstSurfaceReady ||
       holdingMain ||
+      holdingPrepared ||
       holdingRaster)
   const bitmapHandoff =
     recoveringRaster ||
@@ -1892,6 +1934,7 @@ function CurrentPhotoPreview({
     !earlyVisible
   const updating =
     holdingRaster ||
+    holdingPrepared ||
     recoveringRaster ||
     (!!held && (holdingMain || retainedVisible || earlyVisible))
   const depthGeometryReady =
