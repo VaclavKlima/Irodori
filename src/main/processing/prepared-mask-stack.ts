@@ -14,7 +14,7 @@ import {
   type MaskGeometry,
 } from '../../shared/mask-geometry'
 import { frameByteLength, MAX_FRAME_BYTES } from '../../shared/preview-frame'
-import { textureGridFits } from '../../shared/texture-grid'
+import { textureGridFits } from './texture-grid'
 import type { DetailAdmission } from '../../shared/detail-resources'
 import type { WorkingAsset } from '../working-assets'
 import { validateDetailTransform } from './detail-identity'

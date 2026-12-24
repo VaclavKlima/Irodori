@@ -3,7 +3,7 @@
 import { RawGpuRenderer } from './raw-renderer.ts'
 import { detailLuminance } from '../../shared/spatial-detail.ts'
 import { localMasksWgsl, packLocalMasks } from '../../shared/masks-gpu.ts'
-import { textureGridFits } from '../../shared/texture-grid.ts'
+import { textureGridFits } from '../processing/texture-grid.ts'
 
 const shader = `
 struct Params { inputSize:vec4u, outputSize:vec4u, controls:vec4f, luminance:vec4f }

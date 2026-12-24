@@ -10,7 +10,7 @@ import { preparedMaskStackContext } from '../src/main/processing/prepared-mask-s
 import { neutralAdjustments, srgbTransform } from '../src/shared/adjustments'
 import { automaticLensSettings } from '../src/shared/lens'
 import { DEFAULT_RESOURCE_SETTINGS, resolveResourcePolicy } from '../src/shared/resource-policy'
-import { textureGridFits } from '../src/shared/texture-grid'
+import { textureGridFits } from '../src/main/processing/texture-grid'
 import { textureFitsWithDisplay } from '../src/main/preview-types'
 
 // Probe the real admission branch without allocating camera data or creating
