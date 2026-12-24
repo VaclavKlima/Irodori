@@ -7,7 +7,7 @@ import { PreviewEngine } from '../src/main/preview-engine'
 import { initializeLibRaw, ownedRawBytes } from '../src/main/processing/decoders/libraw'
 import { readHdrStrips } from '../src/main/processing/hdr-processing'
 import { automaticLensSettings, noLensSettings } from '../src/shared/lens'
-import fixture from '../assets/tests/images/raw/sony-dslr-a900/manifest.json'
+import fixture from '../assets/tests/images/raw/sony-dslr-a900/manifest.json' with { type: 'json' }
 
 const path = resolve('assets/tests/images/raw/sony-dslr-a900', fixture.filename)
 

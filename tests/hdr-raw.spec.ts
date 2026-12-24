@@ -56,6 +56,7 @@ const test = base.extend<
 
 const samples: string[] = [
   'tests/fixtures/sony-zv1.ARW',
+  'assets/tests/images/raw/sony-dslr-a900/_DSC7969.ARW',
   ...JSON.parse(process.env.IRODORI_RAW_TEST_FILES ?? '[]'),
 ]
 for (const sample of samples)
