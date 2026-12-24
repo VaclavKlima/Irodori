@@ -863,6 +863,7 @@ const definitions: Suite[] = [
   { file: 'confirmed-adjustments', group: 'node', scopes: ['preview', 'adjustments'] },
   { file: 'hdr-navigation-snapshot', group: 'node', scopes: ['preview', 'adjustments'] },
   { file: 'provisional-feedback', group: 'node', scopes: ['preview', 'adjustments'] },
+  { file: 'sony-a900', group: 'raw-gpu', scopes: [], exclusive: true, explicitOnly: true },
   { file: 'sony-fit-replay', group: 'raw-gpu', scopes: [], exclusive: true, explicitOnly: true },
   { file: 'sony-native-stages', group: 'raw-gpu', scopes: [], exclusive: true, explicitOnly: true },
   { file: 'edited-raw-session', group: 'raw-gpu', scopes: [], exclusive: true, explicitOnly: true },
