@@ -34,17 +34,11 @@ const empty: State = {
   firstSurface: null,
 }
 
-// One browsing deadline, including the lookup time. A stationary pointer
-// or existing focus is as meaningful as moving into the inspector now.
-function settleCachedSelection(signal: AbortSignal, started: number) {
+// Give a display-only hit one browsing interval before starting a decode.
+// Existing hover or focus signals edit intent just like moving into the panel.
+function settleCachedSelection(signal: AbortSignal) {
   const panel = '[data-testid="adjustments-panel"]'
-  const remaining = 300 - (performance.now() - started)
-  if (
-    signal.aborted ||
-    remaining <= 0 ||
-    document.querySelector(`${panel}:hover,${panel}:focus-within`)
-  )
-    return
+  if (signal.aborted || document.querySelector(`${panel}:hover,${panel}:focus-within`)) return
   return new Promise<void>((resolve) => {
     const intent = (event: Event) => {
       if (event.target instanceof Element && event.target.closest(panel)) resume()
@@ -58,7 +52,7 @@ function settleCachedSelection(signal: AbortSignal, started: number) {
       document.removeEventListener('focusin', intent, true)
       resolve()
     }
-    const timer = setTimeout(resume, remaining)
+    const timer = setTimeout(resume, 300)
     signal.addEventListener('abort', resume, { once: true })
     document.addEventListener('pointerover', intent, true)
     document.addEventListener('pointerdown', intent, true)
@@ -249,8 +243,15 @@ export function useFullPreview(
           sameFitDisplay(initialFit, latestFit.current) &&
           initialFit.dpr === (window.devicePixelRatio || 1)
         const acquireLinear = editableFit && rendition === 'raw'
-        if (stillDisplayed() && acquireLinear && dispatchedPhoto.current !== photoId) {
-          await settleCachedSelection(abort.signal, started)
+        // A completed source can be reopened immediately. This is only a
+        // scheduling hint; dispatch still checks the current owners and view.
+        if (
+          stillDisplayed() &&
+          acquireLinear &&
+          dispatchedPhoto.current !== photoId &&
+          !hdrHasCompletedPhoto(photoId)
+        ) {
+          await settleCachedSelection(abort.signal)
           if (cancelled) return
         }
         dispatchedPhoto.current = photoId
