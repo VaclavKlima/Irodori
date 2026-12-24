@@ -21,10 +21,12 @@ import { editedView, diskViewRef, type EditedRecipe } from '../shared/edited-rec
 import {
   editedViewBytes,
   fitBackingBytes,
+  sameFitDisplay,
   validateFitViewport,
   type EditedViewRef,
   type FitDisplay,
   type FitEdit,
+  type FitEditIntent,
   type FitSourceReady,
   type FitViewport,
   type InteractiveFit,
@@ -223,14 +225,16 @@ interface Request {
   fit?: {
     lease: string
     key: string
+    sourceSha256: string
     revision: number
     editable: boolean
     refresh: (fit: FitDisplay, receive?: (offer: InteractiveFit) => void) => Promise<void>
     expiry: ReturnType<typeof setTimeout>
   }
 }
-const sameFitPoint = (edit: FitEdit, point: Omit<FitEdit, 'serial'>) =>
-  edit.revision + 1 === point.revision &&
+const sameFitPoint = (edit: FitEdit, point: FitEdit) =>
+  edit.serial === point.serial &&
+  edit.revision === point.revision &&
   edit.exposureEv === point.exposureEv &&
   JSON.stringify(edit.whiteBalance ?? { mode: 'as-shot' }) ===
     JSON.stringify(point.whiteBalance ?? { mode: 'as-shot' })
@@ -370,7 +374,7 @@ export class FullPreviews {
   private retiringFit?: Promise<void>
   private finalFit?: {
     request: Request
-    point: Omit<FitEdit, 'serial'>
+    point: FitEdit
     done: Promise<void>
     finish: () => void
   }
@@ -391,6 +395,12 @@ export class FullPreviews {
     if (this.closed || !tokenPattern.test(token)) return
     const extent = { viewport: { width: viewport.width, height: viewport.height }, dpr }
     if (!fitBackingBytes(extent)) return
+    const final = this.finalFit
+    if (final?.request.token === token) {
+      const target = this.firstConfiguration?.target?.()
+      if (!target || fitKey({ ...extent, target }) !== final.request.fit?.key) final.finish()
+      return
+    }
     if (request?.token !== token && this.editingParent?.token !== token) return
     this.lastExtent = extent
     if (!request?.fitExtent || request.token !== token) return
@@ -399,9 +409,13 @@ export class FullPreviews {
   }
   private acceptedPoint(request: Request, edit?: FitEdit) {
     const final = this.finalFit
-    return final?.request === request && edit && sameFitPoint(edit, final.point)
-      ? final.point
-      : undefined
+    if (final?.request !== request || !edit || !sameFitPoint(edit, final.point)) return false
+    const target = this.firstConfiguration?.target?.()
+    return (
+      !!target &&
+      !!request.fitExtent &&
+      request.fit?.key === fitKey({ ...request.fitExtent, target })
+    )
   }
 
   /** One side-band conversion at a time. The editor keeps a single
@@ -427,6 +441,7 @@ export class FullPreviews {
       !target ||
       !request.fitExtent ||
       request.fit !== fit ||
+      serial <= (request.lastFitEdit?.serial ?? 0) ||
       (request !== this.active && !this.acceptedPoint(request, edit)) ||
       request.abort.signal.aborted ||
       this.redisplaying
@@ -461,6 +476,8 @@ export class FullPreviews {
   /** One conversion in flight and only the newest target pending. In
    * particular, changing monitor primaries doesn't enqueue a second RAW. */
   displayChanged() {
+    const final = this.finalFit
+    if (final && !this.acceptedPoint(final.request, final.point)) final.finish()
     const fit = this.active?.fit,
       extent = this.active?.fitExtent
     const target = this.firstConfiguration?.target?.()
@@ -963,8 +980,25 @@ export class FullPreviews {
     this.savedFits.delete(id)
     this.savedFits.set(id, { revision, recipe })
     if (this.savedFits.size > 8) this.savedFits.delete(this.savedFits.keys().next().value!)
+    this.scheduleSavedFits()
+  }
+
+  private scheduleSavedFits() {
+    // Neither the initial timer nor a retry may inherit the interactive
+    // mutation's AsyncLocalStorage owner and bypass the scheduler checkpoint.
     clearTimeout(this.savedTimer)
-    this.savedTimer = setTimeout(() => this.generateNextFit(), 1000).unref()
+    this.savedTimer = this.scheduler?.detached(() =>
+      setTimeout(() => this.generateNextFit(), 1000).unref(),
+    )
+  }
+
+  private savedFitBusy() {
+    return !!(
+      this.scheduler?.waitingReason ||
+      this.running ||
+      this.idle ||
+      this.redisplayReservation
+    )
   }
 
   private generateNextFit() {
@@ -975,46 +1009,55 @@ export class FullPreviews {
     const run = async () => {
       while (this.savedFits.size && !this.closed && !controller.signal.aborted) {
         await scheduler.checkpoint(controller.signal)
+        if (controller.signal.aborted || !this.savedFits.size || this.savedFitBusy()) return
         const [id, task] = this.savedFits.entries().next().value!
-        this.savedFits.delete(id)
-        if (this.active?.id === id || this.idle || !this.lastExtent || this.blocked.has(id))
-          continue
-        const target = this.firstConfiguration?.target?.()
-        const recipe = task.recipe()
-        if (!target || !recipe) continue
-        const fit = { ...this.lastExtent, target }
-        const view = editedView(
-          recipe,
-          fit.viewport,
-          { fit: true, scale: 1, x: 0, y: 0 },
-          target,
-          fit.dpr,
-        )
-        if (!view) continue
-        const ref = await diskViewRef(view)
-        if (this.editedViews.has(ref)) continue
-        // Resolve metadata before entering the background scheduler: an
-        // old catalog may itself need foreground metadata refresh.
-        const options = await this.options?.(id, controller.signal)
-        if (
-          !options ||
-          options.revision !== task.revision ||
-          options.processing !== 'hdr-v1' ||
-          !options.metadata.hdrEligible ||
-          options.workingAsset ||
-          options.retouch?.length ||
-          isUpscaled(options.upscaling) ||
-          authoredGainMap(options.metadata) ||
-          options.adjustments?.localMasks?.some((mask) =>
-            maskCoverageNodes(mask).some((node) => node.range),
+        // Keep the task in its bounded slot through every await. A newer
+        // save may replace it or evict it; never put the old one back.
+        let defer = false
+        try {
+          if (this.active?.id === id || !this.lastExtent || this.blocked.has(id)) continue
+          const target = this.firstConfiguration?.target?.()
+          const recipe = task.recipe()
+          if (!target || !recipe) continue
+          const fit = { ...this.lastExtent, target }
+          const view = editedView(
+            recipe,
+            fit.viewport,
+            { fit: true, scale: 1, x: 0, y: 0 },
+            target,
+            fit.dpr,
           )
-        )
-          continue
-        await scheduler.background(
-          (signal) => this.enqueue(() => this.generateSavedFit(ref, fit, options, signal)),
-          controller.signal,
-          true,
-        )
+          if (!view) continue
+          const ref = await diskViewRef(view)
+          if (this.editedViews.has(ref)) continue
+          // Resolve metadata before entering the background scheduler: an
+          // old catalog may itself need foreground metadata refresh.
+          const options = await this.options?.(id, controller.signal)
+          if (
+            !options ||
+            options.revision !== task.revision ||
+            options.processing !== 'hdr-v1' ||
+            !options.metadata.hdrEligible ||
+            options.workingAsset ||
+            options.retouch?.length ||
+            isUpscaled(options.upscaling) ||
+            authoredGainMap(options.metadata) ||
+            options.adjustments?.localMasks?.some((mask) =>
+              maskCoverageNodes(mask).some((node) => node.range),
+            )
+          )
+            continue
+          defer =
+            (await scheduler.background(
+              (signal) => this.enqueue(() => this.generateSavedFit(ref, fit, options, signal)),
+              controller.signal,
+              true,
+            )) === 'busy'
+          if (defer) return
+        } finally {
+          if (!defer && !controller.signal.aborted && this.savedFits.get(id) === task)
+            this.savedFits.delete(id)
+        }
       }
     }
     const off = scheduler.onChange(() => {
@@ -1028,10 +1071,7 @@ export class FullPreviews {
       .finally(() => {
         off()
         this.generating = undefined
-        if (!this.closed && this.savedFits.size) {
-          clearTimeout(this.savedTimer)
-          this.savedTimer = setTimeout(() => this.generateNextFit(), 1000).unref()
-        }
+        if (!this.closed && this.savedFits.size) this.scheduleSavedFits()
       })
   }
 
@@ -1055,23 +1095,20 @@ export class FullPreviews {
         !!this.original(id)
       )
     }
-    if (
-      !current() ||
-      this.running ||
-      this.redisplayReservation ||
-      !this.detailAdmission ||
-      !this.processor.renderSavedFit
-    )
-      return
+    if (!current() || !this.detailAdmission || !this.processor.renderSavedFit) return
+    if (this.savedFitBusy()) return 'busy'
     const admission = await this.detailAdmission(signal)
+    if (!current()) return
+    if (this.savedFitBusy()) return 'busy'
     const detail = resolveDetailSettings(options)
     // Both temporary and destination pixels coexist during atomic save.
     // Use the ordinary LRU; the active native source remains pinned.
     const release = await this.reservePreviewDiskBytes(fitBackingBytes(fit), 'Saved Fit')
     let temp: string | undefined
     try {
-      if (!current()) return
       const directory = (temp = await mkdtemp(join(this.directory, '.saved-fit-')))
+      if (!current()) return
+      if (this.savedFitBusy()) return 'busy'
       const input: ProcessingOptions = {
         ...options,
         crop: undefined,
@@ -3542,7 +3579,7 @@ export class FullPreviews {
     }, external)
   }
 
-  settingsChanged(id: string, point?: Omit<FitEdit, 'serial'>): void {
+  settingsChanged(id: string, saved?: Omit<FitEdit, 'serial'> & { intent?: FitEditIntent }): void {
     this.generating?.abort()
     this.savedFits.delete(id)
     this.idle?.abort.abort()
@@ -3557,13 +3594,39 @@ export class FullPreviews {
     if (this.finalFit?.request.id === id) this.finalFit.finish()
     const request = this.active
     if (request?.id !== id) return
+    // Nothing supplied over IPC can change the committed recipe. Retain
+    // only the original editable lease, even if dispatch is still waiting
+    // for a policy reply or a previous viewport conversion.
+    const intent = saved?.intent
+    const target = this.firstConfiguration?.target?.()
     if (
-      !point ||
-      !request.lastFitEdit ||
-      (!this.redisplaying && sameFitPoint(request.lastFitEdit, point)) ||
+      !intent ||
       !request.fit?.editable ||
-      point.revision !== request.fit.revision + 1
+      !request.fitExtent ||
+      !target ||
+      request.abort.signal.aborted ||
+      intent.requestId !== request.token ||
+      intent.sourceSha256 !== request.fit.sourceSha256 ||
+      intent.revision !== request.fit.revision ||
+      saved.revision !== intent.revision + 1 ||
+      !Number.isSafeInteger(intent.serial) ||
+      intent.serial < 1 ||
+      intent.generation !== target.generation ||
+      intent.dpr !== request.fitExtent.dpr ||
+      intent.viewport?.width !== request.fitExtent.viewport.width ||
+      intent.viewport.height !== request.fitExtent.viewport.height ||
+      request.fit.key !== fitKey({ ...request.fitExtent, target })
     )
+      return this.detach(false)
+
+    const point: FitEdit = {
+      revision: intent.revision,
+      serial: intent.serial,
+      exposureEv: saved.exposureEv,
+      whiteBalance: saved.whiteBalance,
+    }
+    const last = request.lastFitEdit
+    if (last && last.serial >= point.serial && (!this.redisplaying || !sameFitPoint(last, point)))
       return this.detach(false)
 
     // Saving is never blocked on GPU work. Move this one token out of
@@ -4088,16 +4151,27 @@ export class FullPreviews {
       let temp: string | undefined
       let release: PreviewDiskReservation | undefined
       try {
-        const viewport = { ...fit, ...request.fitExtent }
         const budget = await admission(signal)
         if (!current()) return
+        const latest = (): FitViewport => ({
+          viewport: request.fitExtent!.viewport,
+          dpr: request.fitExtent!.dpr,
+          target: this.firstConfiguration?.target?.() ?? fit.target,
+        })
+        let viewport = latest()
+        if (fit.displayed && sameFitDisplay(fit, viewport)) viewport.displayed = true
         if (!viewport.displayed) {
-          release = await this.reservePreviewDiskBytes(
-            fitBackingBytes(viewport),
-            'Reopen Fit',
-            request,
-          )
           temp = await mkdtemp(join(this.directory, '.reopen-fit-'))
+          do {
+            release?.()
+            if (!current()) return
+            viewport = latest()
+            release = await this.reservePreviewDiskBytes(
+              fitBackingBytes(viewport),
+              'Reopen Fit',
+              request,
+            )
+          } while (!sameFitDisplay(viewport, latest()))
         }
         if (!current()) return
         const directory = temp
@@ -4149,7 +4223,9 @@ export class FullPreviews {
         }
       }
     }
-    const timer = setTimeout(() => {
+    // The renderer already settled the cached selection or observed edit
+    // intent. Yield the native reply, but don't start another dwell timer.
+    const timer = setImmediate(() => {
       if (!current()) return
       void this.enqueue(reopen)
         .catch((error) => {
@@ -4159,9 +4235,9 @@ export class FullPreviews {
         .finally(() => {
           request.cancelReopen = undefined
         })
-    }, 300).unref()
+    }).unref()
     request.cancelReopen = () => {
-      clearTimeout(timer)
+      clearImmediate(timer)
       controller.abort()
       request.cancelReopen = undefined
     }
@@ -4222,7 +4298,7 @@ export class FullPreviews {
         (this.active !== request && !accepted) ||
         this.closed ||
         !current ||
-        current.revision !== (accepted?.revision ?? options.revision) ||
+        current.revision !== (accepted ? options.revision + 1 : options.revision) ||
         current.sourceSha256 !== options.sourceSha256 ||
         !this.original(id) ||
         this.blocked.has(id)
@@ -4235,6 +4311,7 @@ export class FullPreviews {
         request.fit = {
           lease,
           revision,
+          sourceSha256: sourceSha256 ?? id,
           editable: !!progress.editable,
           expiry: setTimeout(() => this.releaseDisplayFit(token), 20_000).unref(),
           key: fitKey(fit),

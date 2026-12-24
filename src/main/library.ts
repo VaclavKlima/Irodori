@@ -1,6 +1,7 @@
 import { exportResizeGpuAllocation, requireExportAllocation } from '../shared/export-resources'
 import { isUpscaled } from '../shared/upscaling'
 import { editedRecipe } from '../shared/edited-recipe'
+import type { FitEditIntent } from '../shared/edited-view'
 import { DepthBlurService } from './depth-blur/service'
 import { activeDepth, type DepthEdit } from '../shared/depth-blur'
 import { readDepthBase } from './depth-blur/store'
@@ -2420,7 +2421,7 @@ export class PhotoLibrary {
   private async publishEdit(
     history: EditHistory,
     expectedRevision: number,
-    change?: { application?: ApplicationCommit; pointOnly: boolean },
+    change?: { application?: ApplicationCommit; fit?: FitEditIntent },
     maskChunks?: MaskStrokeChunk[],
     maskBases?: MaskBaseContent[],
     checkpointRestore?: EditCheckpointRevisionRequest,
@@ -2453,8 +2454,13 @@ export class PhotoLibrary {
       const { photoId, revision, settings } = confirmed.history
       this.fullPreviews.settingsChanged(
         photoId,
-        change?.pointOnly
-          ? { revision, exposureEv: settings.exposureEv, whiteBalance: settings.whiteBalance }
+        change?.fit
+          ? {
+              revision,
+              exposureEv: settings.exposureEv,
+              whiteBalance: settings.whiteBalance,
+              intent: change.fit,
+            }
           : undefined,
       )
       if (process.platform === 'darwin' && settings.processing === 'hdr-v1')
@@ -2850,9 +2856,12 @@ export class PhotoLibrary {
     patch: EditPatch,
     expectedRevision: number,
     token?: string,
+    fit?: FitEditIntent,
   ): Promise<EditState> {
     if (token === undefined)
-      return this.admission.run(() => this.updateConfirmedEdits(id, patch, expectedRevision))
+      return this.admission.run(() =>
+        this.updateConfirmedEdits(id, patch, expectedRevision, undefined, undefined, fit),
+      )
     if (
       typeof token !== 'string' ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(token) ||
@@ -2933,6 +2942,7 @@ export class PhotoLibrary {
     expectedRevision: number,
     application?: ApplicationCommit,
     signal?: AbortSignal,
+    fit?: FitEditIntent,
   ): Promise<EditState> {
     patch = structuredClone(patch)
     validatePatch(patch)
@@ -2985,7 +2995,10 @@ export class PhotoLibrary {
         const pointOnly =
           !application &&
           Object.keys(patch).every((key) => key === 'exposureEv' || key === 'whiteBalance')
-        return this.publishEdit(history, expectedRevision, { application, pointOnly })
+        return this.publishEdit(history, expectedRevision, {
+          application,
+          fit: pointOnly ? fit : undefined,
+        })
       }),
     )
   }

@@ -1,5 +1,6 @@
 import {
   fitBackingBytes,
+  sameFitDisplay,
   type FitViewport,
   type InteractiveFit,
   type FitSourceReady,
@@ -18,7 +19,6 @@ export function matchingFit(offer: InteractiveFit, expected: Authorization, dpr:
 }
 
 export function matchingFitSource(offer: FitSourceReady, expected: Authorization, dpr: number) {
-  const { target, viewport } = expected
   return (
     !!expected.requestId &&
     offer.requestId === expected.requestId &&
@@ -26,18 +26,7 @@ export function matchingFitSource(offer: FitSourceReady, expected: Authorization
     offer.sourceSha256 === expected.sourceSha256 &&
     offer.revision === expected.revision &&
     offer.dpr === dpr &&
-    offer.dpr === expected.dpr &&
-    offer.viewport.width === viewport.width &&
-    offer.viewport.height === viewport.height &&
-    offer.target.generation === target.generation &&
-    offer.target.mode === target.mode &&
-    offer.target.peak === target.peak &&
-    offer.target.colorSpace === target.colorSpace &&
-    offer.target.outputVersion === target.outputVersion &&
-    offer.target.headroom === target.headroom &&
-    offer.target.requested === target.requested &&
-    offer.target.compositorMode === target.compositorMode &&
-    !!offer.target.sdrCompatibility === !!target.sdrCompatibility
+    sameFitDisplay(offer, expected)
   )
 }
 

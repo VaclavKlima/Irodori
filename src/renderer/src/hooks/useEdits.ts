@@ -14,6 +14,7 @@ import {
   type EditGestureScope,
 } from './edit-gesture-commit'
 import { EditFlushes } from './edit-flush'
+import type { FitEditIntent } from '../../../shared/edited-view'
 import type { MaskOperation } from '../../../shared/masks'
 import { confirmedMasks, snapshotPreviewEditState } from '../preview/preview-adjustments'
 
@@ -30,11 +31,12 @@ export function useEdits(
   photoId: string | undefined,
   enabled = true,
   writable = true,
-  fitRevision?: number,
+  fitSource?: Omit<FitEditIntent, 'serial'>,
 ) {
   const { begin, pulse } = useForegroundActivity(photoId, undefined, enabled)
   const [state, setState] = useState<EditState | null>(null)
-  const [draft, setDraft] = useState<AdjustmentPatch | null>(null)
+  const [draft, setDraft] = useState<{ patch: AdjustmentPatch; fit?: FitEditIntent } | null>(null)
+  const fitSerial = useRef(0)
   const [error, setError] = useState<{ photoId: string; message: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [epoch, setEpoch] = useState(0)
@@ -50,7 +52,7 @@ export function useEdits(
     patch: AdjustmentPatch
     fromEpoch: number
     scope: EditGestureScope
-    onFit: boolean
+    fit?: FitEditIntent
   } | null>(null)
   const busy = useRef(false)
   const pending = useRef<Promise<void>>(Promise.resolve())
@@ -125,12 +127,9 @@ export function useEdits(
         !edit.patch.detailSharpening
       // These controls precede the ordered Texture stack, so changing one
       // invalidates its native result but not the live pre-point linear mip.
-      const fitPoint =
-        edit.onFit &&
-        Object.keys(edit.patch).every((key) => key === 'exposureEv' || key === 'whiteBalance')
       const commit =
-        trackCommit && (!sourceChanged || rasterPoint || fitPoint)
-          ? commits.current.begin(edit.scope, edit.state, edit.fromEpoch, settings)
+        trackCommit && (!sourceChanged || rasterPoint || edit.fit)
+          ? commits.current.begin(edit.scope, edit.state, edit.fromEpoch, settings, edit.fit)
           : null
       syncGestureCommit()
       busy.current = true
@@ -141,6 +140,8 @@ export function useEdits(
             edit.state.photoId,
             edit.patch,
             edit.state.revision,
+            undefined,
+            commit?.fit,
           )
           if (current.current?.photoId === next.photoId) accept(next)
           if (commit) {
@@ -398,7 +399,6 @@ export function useEdits(
         patch,
         fromEpoch: epochRef.current,
         scope: confirmationScope,
-        onFit: current.current.revision === fitRevision,
       }
       const priorPatch = gesture.current.patch
       gesture.current.patch = { ...priorPatch, ...patch }
@@ -413,7 +413,15 @@ export function useEdits(
           ...patch.detailSharpening,
         }
       if (patch.curves) gesture.current.patch.curves = { ...priorPatch.curves, ...patch.curves }
-      setDraft(gesture.current.patch)
+      // Allocate before React schedules the canvas or the write. A returned
+      // value after a reversal is a new occurrence even when the EV is equal.
+      const currentPatch = gesture.current.patch
+      gesture.current.fit =
+        fitSource?.revision === current.current.revision &&
+        Object.keys(currentPatch).every((key) => key === 'exposureEv' || key === 'whiteBalance')
+          ? { ...fitSource, serial: ++fitSerial.current }
+          : undefined
+      setDraft({ patch: currentPatch, fit: gesture.current.fit })
     } catch (error) {
       if (commits.current.isActive(confirmationScope) && current.current?.photoId === photo)
         setError({ photoId: photo, message: String(error) })
@@ -478,7 +486,7 @@ export function useEdits(
   const authored = useMemo(
     () =>
       visible && draft
-        ? mergeEditPatch({ ...visible.settings, maskStack: [] }, draft)
+        ? mergeEditPatch({ ...visible.settings, maskStack: [] }, draft.patch)
         : visible?.settings,
     [visible, draft],
   )
@@ -504,6 +512,7 @@ export function useEdits(
     dismissError: () => setError(null),
     saving,
     gesturing: !!draft,
+    fitIntent: draft?.fit,
     epoch,
     change,
     commitPatch,

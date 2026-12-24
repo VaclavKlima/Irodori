@@ -47,6 +47,26 @@ export interface FitViewport {
   displayed?: true
 }
 
+/** A fenced presentation is reusable only at its original physical
+ * extent and live display target, even if the cached recipe is unchanged. */
+export function sameFitDisplay(a: FitViewport, b: FitViewport) {
+  const { target } = b
+  return (
+    a.dpr === b.dpr &&
+    a.viewport.width === b.viewport.width &&
+    a.viewport.height === b.viewport.height &&
+    a.target.generation === target.generation &&
+    a.target.mode === target.mode &&
+    a.target.peak === target.peak &&
+    a.target.colorSpace === target.colorSpace &&
+    a.target.outputVersion === target.outputVersion &&
+    a.target.headroom === target.headroom &&
+    a.target.requested === target.requested &&
+    a.target.compositorMode === target.compositorMode &&
+    !!a.target.sdrCompatibility === !!target.sdrCompatibility
+  )
+}
+
 /** Only these point controls can be reapplied to the resident pre-point mip.
  * The worker owns the source, ordering, mask coverage and WB calibration. */
 export interface FitEdit {
@@ -54,6 +74,16 @@ export interface FitEdit {
   serial: number
   exposureEv: number
   whiteBalance: import('./adjustments').AdjustmentParameters['whiteBalance']
+}
+
+/** A local input occurrence, not a saved setting. The write supplies the
+ * photo and the authoritative parameters; this only binds its final preview. */
+export interface FitEditIntent extends Pick<FitViewport, 'viewport' | 'dpr'> {
+  requestId: string
+  sourceSha256: string
+  generation: number
+  revision: number
+  serial: number
 }
 
 export interface FitDisplay extends FitViewport {

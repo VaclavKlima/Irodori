@@ -247,7 +247,7 @@ export function App() {
   const writable = !source || source === 'online'
   const sourceMissing = source === 'offline' || source === 'changed'
   const previewTools = usePreviewTools(photo?.id)
-  const edits = useEdits(photo?.id, workspace === 'editor', writable, previewTools.fitEditRevision)
+  const edits = useEdits(photo?.id, workspace === 'editor', writable, previewTools.fitSource)
   const checkpoints = useEditCheckpoints(photo?.id, edits, workspace === 'editor')
   const changeFolder = async (id?: string) => {
     try {
@@ -1827,6 +1827,7 @@ export function App() {
               }
               tools={previewPresentationTools}
               gesturing={edits.gesturing || masks.gesturing}
+              fitIntent={edits.fitIntent}
               editingEpoch={edits.epoch + masks.epoch}
               gestureCommit={
                 edits.gestureCommit?.photoId === photo?.id ? edits.gestureCommit : null

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FullPreview, DisplayPreview } from '../../../shared/contracts'
 import type { DepthDraft } from '../../../shared/depth-blur'
-import type { FitViewport } from '../../../shared/edited-view'
+import { sameFitDisplay, type FitViewport } from '../../../shared/edited-view'
 import type { DisplayTarget } from '../../../shared/hdr'
 import { cachedFrame, loadFrame, type FrameLease } from '../preview/frame-cache'
 import { useForegroundActivity } from './useForegroundActivity'
@@ -34,27 +34,35 @@ const empty: State = {
   firstSurface: null,
 }
 
-// On a fast return, let short browser visits end without starting another
-// sensor decode. Moving into the inspector or focusing it signals edit intent.
-function settleCachedSelection(signal: AbortSignal) {
+// One browsing deadline, including the lookup time. A stationary pointer
+// or existing focus is as meaningful as moving into the inspector now.
+function settleCachedSelection(signal: AbortSignal, started: number) {
+  const panel = '[data-testid="adjustments-panel"]'
+  const remaining = 300 - (performance.now() - started)
+  if (
+    signal.aborted ||
+    remaining <= 0 ||
+    document.querySelector(`${panel}:hover,${panel}:focus-within`)
+  )
+    return
   return new Promise<void>((resolve) => {
     const intent = (event: Event) => {
-      if (
-        event.target instanceof Element &&
-        event.target.closest('[data-testid="adjustments-panel"]')
-      )
-        resume()
+      if (event.target instanceof Element && event.target.closest(panel)) resume()
     }
     const resume = () => {
       clearTimeout(timer)
       signal.removeEventListener('abort', resume)
       document.removeEventListener('pointerover', intent, true)
+      document.removeEventListener('pointerdown', intent, true)
+      document.removeEventListener('keydown', intent, true)
       document.removeEventListener('focusin', intent, true)
       resolve()
     }
-    const timer = setTimeout(resume, 300)
+    const timer = setTimeout(resume, remaining)
     signal.addEventListener('abort', resume, { once: true })
     document.addEventListener('pointerover', intent, true)
+    document.addEventListener('pointerdown', intent, true)
+    document.addEventListener('keydown', intent, true)
     document.addEventListener('focusin', intent, true)
   })
 }
@@ -228,21 +236,21 @@ export function useFullPreview(
         if (admission.error) throw admission.error
         // A confirmed view lookup starts in layout, before this effect.
         // A display hit is not a scene-linear source for early edits.
-        const lookup = fitLookup.current
+        const lookup = fitLookup.current,
+          initialFit = latestFit.current
         const cacheHit =
-          latestFit.current && lookup && !regenerate && !admission.ordinaryRaster
-            ? await lookup
-            : false
+          initialFit && lookup && !regenerate && !admission.ordinaryRaster ? await lookup : false
         if (cancelled) return
-        const hit = cacheHit && lookup === fitLookup.current
+        const stillDisplayed = () =>
+          cacheHit &&
+          lookup === fitLookup.current &&
+          initialFit &&
+          latestFit.current &&
+          sameFitDisplay(initialFit, latestFit.current) &&
+          initialFit.dpr === (window.devicePixelRatio || 1)
         const acquireLinear = editableFit && rendition === 'raw'
-        if (
-          hit &&
-          acquireLinear &&
-          dispatchedPhoto.current !== photoId &&
-          !hdrHasCompletedPhoto(photoId)
-        ) {
-          await settleCachedSelection(abort.signal)
+        if (stillDisplayed() && acquireLinear && dispatchedPhoto.current !== photoId) {
+          await settleCachedSelection(abort.signal, started)
           if (cancelled) return
         }
         dispatchedPhoto.current = photoId
@@ -250,7 +258,7 @@ export function useFullPreview(
         // replies can commit. A held edit reply never blocks ordinary source work.
         // Freeze once: a later confirmation cannot upgrade or restart this job.
         const snapshot = latestFirstSurface.current,
-          fitView = hit
+          fitView = stillDisplayed()
             ? acquireLinear && latestFit.current
               ? { ...latestFit.current, displayed: true as const }
               : undefined

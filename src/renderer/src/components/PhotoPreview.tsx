@@ -49,7 +49,7 @@ import {
   snapshotPreviewGeometry,
   snapshotPreviewMasks,
 } from '../preview/preview-adjustments'
-import { fitBacking } from '../../../shared/edited-view'
+import { fitBacking, type FitEditIntent } from '../../../shared/edited-view'
 import { useHdrAnalysis } from '../hooks/useHdrAnalysis'
 import { usePanDrag } from '../hooks/usePanDrag'
 import { usePreviewAnalysis, type ClippingMask } from '../hooks/usePreviewAnalysis'
@@ -157,6 +157,7 @@ interface Props {
   displayTarget: DisplayTarget
   tools: PreviewTools
   gesturing: boolean
+  fitIntent?: FitEditIntent
   editingEpoch?: number
   adjustments: AdjustmentParameters
   confirmedEdits?: EditState | null
@@ -286,6 +287,7 @@ function CurrentPhotoPreview({
   gestureCommit: localGestureCommit = null,
   tools,
   gesturing,
+  fitIntent,
   editingEpoch = 0,
   onEditingReady,
   onPresentationFailure,
@@ -736,7 +738,7 @@ function CurrentPhotoPreview({
       !suspended &&
       !cropping &&
       !depthPhoto &&
-      (!gesturing || tools.fitEditRevision !== undefined)
+      (!gesturing || tools.fitSource !== undefined)
         ? editedRecipe(photo, confirmedEdits)
         : undefined,
     [
@@ -745,7 +747,7 @@ function CurrentPhotoPreview({
       cropping,
       depthPhoto,
       gesturing,
-      tools.fitEditRevision,
+      tools.fitSource,
       photo,
       confirmedEdits,
     ],
@@ -1222,12 +1224,15 @@ function CurrentPhotoPreview({
   } = useFitEdit(
     editableFit,
     gesturing && !masks?.gesturing ? providedAdjustments : undefined,
+    fitIntent,
     localGestureCommit,
     !editedFrame || editableFit || held ? pointViewport : undefined,
   )
   const early = fitPaint ? 'interactive-fit' : editedFrame?.source
   const earlyVisible = early !== undefined
-  const fitEditRevision = fitAvailable ? editableFit?.revision : undefined
+  const fitRequestId = fitAvailable ? editableFit?.requestId : undefined
+  const fitRevision = editableFit?.revision
+  const fitSourceSha = editableFit?.sourceSha256
   const interruptedFit = !!editableFit && !fitAvailable && gesturing
   useLayoutEffect(() => {
     // A pressure revocation or a lost draft device must not strand an
@@ -1235,9 +1240,28 @@ function CurrentPhotoPreview({
     if (interruptedFit) onPresentationFailure()
   }, [interruptedFit, onPresentationFailure])
   useLayoutEffect(() => {
-    update({ fitEditRevision })
-    return () => update({ fitEditRevision: undefined })
-  }, [fitEditRevision, update])
+    if (!fitRequestId || !fitSourceSha || fitRevision === undefined) return
+    update({
+      fitSource: {
+        requestId: fitRequestId,
+        sourceSha256: fitSourceSha,
+        revision: fitRevision,
+        generation: displayTarget.generation,
+        viewport: { width: model.viewport.width, height: model.viewport.height },
+        dpr,
+      },
+    })
+    return () => update({ fitSource: undefined })
+  }, [
+    fitRequestId,
+    fitRevision,
+    fitSourceSha,
+    displayTarget.generation,
+    model.viewport.width,
+    model.viewport.height,
+    dpr,
+    update,
+  ])
   const holdingMain =
     held?.source === 'native' &&
     !earlyVisible &&

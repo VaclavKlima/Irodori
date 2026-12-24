@@ -125,6 +125,7 @@ export class EditGestureCommits {
     base: EditState,
     fromEpoch: number,
     parameters: AdjustmentParameters,
+    fit?: EditGestureCommit['fit'],
   ): EditGestureCommit | null {
     if (
       !this.isActive(scope) ||
@@ -142,6 +143,7 @@ export class EditGestureCommits {
       previous?.snapshot.scope === scope &&
       previous.snapshot.commit.fromEpoch === fromEpoch &&
       previous.snapshot.commit.baseRevision === base.revision &&
+      previous.snapshot.commit.fit?.serial === fit?.serial &&
       previous.expectedSettings === expectedSettings
     )
       return previous.snapshot.commit
@@ -150,6 +152,7 @@ export class EditGestureCommits {
       photoId: base.photoId,
       fromEpoch,
       baseRevision: base.revision,
+      ...(fit && { fit }),
       parameters: parametersSnapshot({
         ...parameters,
         localMasks: base.settings.maskStack.length ? confirmedMasks(base) : undefined,

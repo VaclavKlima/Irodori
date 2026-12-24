@@ -1617,8 +1617,8 @@ app
       trusted(event)
       library!.cancelUpscaling(id, token)
     })
-    handleLibraryRequest('edits:update', (event, id, patch, revision, token) =>
-      editReply(event, () => library!.updateEdits(id, patch, revision, token)),
+    handleLibraryRequest('edits:update', (event, id, patch, revision, token, fit) =>
+      editReply(event, () => library!.updateEdits(id, patch, revision, token, fit)),
     )
     handleLibraryRequest('edits:history', (event, id) => {
       trusted(event)

@@ -340,6 +340,7 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
     patch: EditPatch,
     expectedRevision: number,
     token?: string,
+    fit?: import('./edited-view').FitEditIntent,
   ): Promise<EditState>
   getEditHistory(photoId: string): Promise<EditHistory>
   undoEdit(photoId: string, expectedRevision: number): Promise<EditState>

@@ -126,8 +126,8 @@ export function Inspector({
     (!suspended &&
       !checkpoints.active &&
       edits.confirmed &&
-      tools.fitEditRevision !== undefined &&
-      tools.fitEditRevision === edits.state?.revision)
+      tools.fitSource !== undefined &&
+      tools.fitSource.revision === edits.state?.revision)
   const [resetting, setResetting] = useState(false)
   const [resetError, setResetError] = useState('')
   const switchTo = async (change: () => void) => {

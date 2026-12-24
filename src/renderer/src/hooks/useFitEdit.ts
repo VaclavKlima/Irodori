@@ -2,7 +2,10 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import type { AdjustmentParameters } from '../../../shared/adjustments'
 import {
   fitBacking,
+  sameFitDisplay,
   type FitEdit,
+  type FitEditIntent,
+  type FitSourceReady,
   type FitViewport,
   type InteractiveFit,
 } from '../../../shared/edited-view'
@@ -12,54 +15,39 @@ import { configureHdrCanvas, hdrDevice, observeHdrDeviceLoss } from '../preview/
 import { presentationBlit } from '../preview/hdr-pipelines'
 import { editedViewOwners, liveRendererImageBytes } from '../preview/hdr-preview-resources'
 
-interface Source extends FitViewport {
-  requestId: string
-  photoId: string
-  sourceSha256: string
-  revision: number
-}
 interface Painted {
-  source: Source
+  source: FitSourceReady
   edit: FitEdit
   histogram: InteractiveFit['histogram']
-}
-
-function sameView(a: FitViewport, b: FitViewport) {
-  return (
-    a.target.generation === b.target.generation &&
-    a.viewport.width === b.viewport.width &&
-    a.viewport.height === b.viewport.height &&
-    a.dpr === b.dpr
-  )
 }
 
 /** One replaceable edit behind one GPU-complete frame. A distinct surface
  * leaves the accepted Fit untouched for Escape and can never be persisted. */
 export function useFitEdit(
-  live: Source | undefined,
+  live: FitSourceReady | undefined,
   gesture: AdjustmentParameters | undefined,
+  input: FitEditIntent | undefined,
   commit: EditGestureCommit | null | undefined,
   handoff: FitViewport | undefined,
 ) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const submit = useRef<((edit: FitEdit) => void) | undefined>(undefined)
-  const sequence = useRef(0)
   const [paint, setPaint] = useState<Painted>()
   const [failed, setFailed] = useState<string>()
   // The write may finish before even the first GPU response. Preserve the
   // gesture's owner, not a stale picture, across that one local transition.
-  const [origin, setOrigin] = useState<Source>()
-  const committing =
-    !!origin &&
-    !!handoff &&
-    sameView(origin, handoff) &&
-    commit?.baseRevision === origin.revision &&
-    commit.photoId === origin.photoId &&
-    (!live || live.requestId === origin.requestId)
-  if (gesture && live) {
-    if (!origin || origin.requestId !== live.requestId || !sameView(origin, live)) setOrigin(live)
-  } else if (origin && !committing) setOrigin(undefined)
-  const source = live ?? (committing ? origin : undefined)
+  const intent = commit?.fit ?? input
+  const source =
+    live ??
+    (commit?.fit && handoff
+      ? {
+          ...handoff,
+          requestId: commit.fit.requestId,
+          sourceSha256: commit.fit.sourceSha256,
+          photoId: commit.photoId,
+          revision: commit.baseRevision,
+        }
+      : undefined)
   const key =
     source &&
     JSON.stringify([
@@ -70,11 +58,23 @@ export function useFitEdit(
       source.dpr,
       source.target.generation,
     ])
-  const desired = committing ? commit.parameters : gesture
+  const serial =
+    source &&
+    intent &&
+    intent.requestId === source.requestId &&
+    intent.sourceSha256 === source.sourceSha256 &&
+    intent.revision === source.revision &&
+    intent.generation === source.target.generation &&
+    intent.dpr === source.dpr &&
+    intent.viewport.width === source.viewport.width &&
+    intent.viewport.height === source.viewport.height
+      ? intent.serial
+      : undefined
+  const desired = commit?.parameters ?? gesture
   const exposureEv = desired?.exposureEv
   const whiteBalance = desired?.whiteBalance
   const wbKey = JSON.stringify(whiteBalance)
-  const active = !!key && !!desired && failed !== key
+  const active = !!key && !!desired && !!serial && failed !== key
   useLayoutEffect(() => {
     const surface = canvas.current
     if (!active || !source || !surface) return
@@ -96,9 +96,10 @@ export function useFitEdit(
       const bytes = width * height * 8
       const device = await hdrDevice()
       const blit = await presentationBlit(device)
-      const policy = await window.irodori.getResourcePolicy(null)
       if (retired) return
       if (!release) {
+        const policy = await window.irodori.getResourcePolicy(null)
+        if (retired) return
         const used = liveRendererImageBytes()
         if (
           used.ramBytes + 4 * bytes > policy.ram.effectiveBytes ||
@@ -196,22 +197,22 @@ export function useFitEdit(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, active])
   useLayoutEffect(() => {
-    if (active && source && exposureEv !== undefined)
+    if (active && source && serial && exposureEv !== undefined)
       submit.current?.({
-        serial: ++sequence.current,
+        serial,
         revision: source.revision,
         exposureEv,
         whiteBalance,
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, active, exposureEv, wbKey])
+  }, [key, active, serial, exposureEv, wbKey])
   const shown =
     active &&
     paint &&
     paint.source.requestId === source?.requestId &&
-    sameView(paint.source, source) &&
+    sameFitDisplay(paint.source, source) &&
     (!commit ||
-      (committing &&
+      (paint.edit.serial === serial &&
         paint.edit.exposureEv === exposureEv &&
         JSON.stringify(paint.edit.whiteBalance) === wbKey))
       ? paint

@@ -14,7 +14,7 @@ export interface PreviewToolsState {
   analysis?: ImageStatistics | HdrStatistics
   previewHistogram?: import('../../../shared/rgb-histogram').RgbHistogram
   previewTargetGeneration?: number
-  fitEditRevision?: number
+  fitSource?: Omit<import('../../../shared/edited-view').FitEditIntent, 'serial'>
   analysisPending?: boolean
   analysisError?: string
   clippingError?: string

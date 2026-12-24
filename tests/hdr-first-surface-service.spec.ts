@@ -121,7 +121,22 @@ type Failure =
   | 'p3-table-for-srgb'
   | 'invalid-progress'
 
-for (const mode of ['in-flight', 'queued', 'superseded', 'expired', 'closed']) {
+for (const mode of [
+  'in-flight',
+  'queued',
+  'superseded',
+  'expired',
+  'closed',
+  'before dispatch',
+  'behind retarget',
+  'repeated',
+  'external',
+  'wrong request',
+  'wrong source',
+  'wrong viewport',
+  'wrong target',
+  'deadline',
+]) {
   test(`only the saved Fit point can finish across a local acceptance: ${mode}`, async () => {
     test.skip(process.platform !== 'darwin', 'Mac linear Fit edits only.')
     const root = test.info().outputPath('final-point')
@@ -130,7 +145,8 @@ for (const mode of ['in-flight', 'queued', 'superseded', 'expired', 'closed']) {
       released = gate()
     const lease = randomUUID(),
       token = randomUUID()
-    const fit = { viewport: image, dpr: 1, target: SDR_TARGET }
+    const target = { ...SDR_TARGET }
+    const fit = { viewport: image, dpr: 1, target }
     const request = { id: photoId, token, fitExtent: fit, abort: new AbortController() }
     const pixels = new Uint8Array(image.width * image.height * 8)
     const sha256 = digest(pixels)
@@ -143,10 +159,10 @@ for (const mode of ['in-flight', 'queued', 'superseded', 'expired', 'closed']) {
           throw Error('Unexpected native fallback')
         },
         close: async () => {},
-        redisplayFit: async () => {
+        redisplayFit: async (_, current) => {
           entered.resolve()
           await converted.promise
-          return { status: 'interactive-fit', pixels, sha256 }
+          return current.edit ? { status: 'interactive-fit', pixels, sha256 } : undefined
         },
         releaseFit: async (id) => {
           expect(id).toBe(lease)
@@ -165,7 +181,7 @@ for (const mode of ['in-flight', 'queued', 'superseded', 'expired', 'closed']) {
       throw Error('A draft was published')
     }
     cache.installFirstSurface({
-      target: () => SDR_TARGET,
+      target: () => target,
       publish: unexpected,
       policy: async () => {
         throw Error('Unexpected full request')
@@ -185,23 +201,59 @@ for (const mode of ['in-flight', 'queued', 'superseded', 'expired', 'closed']) {
         { status: 'interactive-fit', sha256, lease, editable: true },
         () => {},
       )
-      const first = edit(1, mode === 'queued' ? 1 : 2)
-      await entered.promise
+      const invalid = mode.startsWith('wrong') || mode === 'external'
+      const delayed =
+        mode === 'before dispatch' || mode === 'deadline' || mode === 'behind retarget'
+      if (mode === 'behind retarget') {
+        target.generation++
+        cache.displayChanged()
+      }
+      const first = delayed || invalid ? undefined : edit(1, mode === 'queued' ? 1 : 2)
+      if (first || mode === 'behind retarget') await entered.promise
+      const queued = mode === 'behind retarget' ? edit(1, 2) : undefined
+      const serial = mode === 'queued' || mode === 'repeated' ? 3 : 1
       cache.settingsChanged(photoId, {
         revision: ++revision,
         exposureEv: 2,
         whiteBalance: { mode: 'as-shot' },
+        intent:
+          mode === 'external'
+            ? undefined
+            : {
+                requestId: mode === 'wrong request' ? randomUUID() : token,
+                sourceSha256: mode === 'wrong source' ? 'b'.repeat(64) : photoId,
+                revision: 7,
+                viewport: mode === 'wrong viewport' ? { ...image, width: 16 } : image,
+                dpr: 1,
+                generation: target.generation + Number(mode === 'wrong target'),
+                serial,
+              },
       })
+      if (invalid) {
+        expect(await edit(1, 2)).toBeNull()
+        await released.promise
+        return
+      }
       expect(cache.redisplayReservation).toBeDefined()
       if (mode === 'superseded') cache.settingsChanged(photoId)
       const close = mode === 'closed' ? cache.close() : undefined
-      if (mode === 'expired') await released.promise
+      if (mode === 'expired' || mode === 'deadline') await released.promise
       converted.resolve()
       if (mode === 'in-flight') expect((await first)?.pixels).toEqual(pixels)
-      else expect(await first).toBeNull()
-      if (mode === 'queued') {
+      else if (first) expect(await first).toBeNull()
+      if (mode === 'deadline') expect(await edit(1, 2)).toBeNull()
+      else if (delayed) {
+        const reply = await (queued ?? edit(1, 2))
+        expect(reply?.pixels).toEqual(pixels)
+        expect(reply?.edit?.serial).toBe(1)
+      }
+      if (serial === 3) {
         expect(await edit(2, 1)).toBeNull()
-        expect((await edit(3, 2))?.pixels).toEqual(pixels)
+        expect(await edit(2, 2)).toBeNull()
+        expect(await edit(3, 1)).toBeNull()
+        const reply = await edit(3, 2)
+        expect(reply?.pixels).toEqual(pixels)
+        expect(reply?.edit?.serial).toBe(3)
       }
       await released.promise
       await close
