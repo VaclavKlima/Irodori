@@ -23,7 +23,10 @@ import {
 } from './masked-navigation-native.helpers'
 import type { DisplayPreview } from '../src/shared/contracts'
 
-const raw = 'tests/fixtures/sony-zv1.ARW'
+const raw =
+  process.env.IRODORI_RAW_TILE_PROBE === '1' && process.env.IRODORI_LIVE_A900 === '1'
+    ? 'assets/tests/images/raw/sony-dslr-a900/_DSC7969.ARW'
+    : 'tests/fixtures/sony-zv1.ARW'
 const bird =
   'assets/tests/images/raster/wikimedia/flamingo-reflection/originals/Flamant_rose_Salines_de_Thyna.jpg'
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -37,6 +40,15 @@ async function prepareFixture(
   size: typeof fitSize,
 ) {
   const source = configuration.startsWith('raw-') ? raw : bird
+  const roots =
+    configuration === 'raw-prepared' || configuration === 'raw-ordered'
+      ? Number(process.env.IRODORI_LIVE_ROOTS ?? 4)
+      : 4
+  expect([1, 4, 6, 12]).toContain(roots)
+  if (source.includes('sony-dslr-a900'))
+    await page.evaluate(() =>
+      window.irodori.setResourceSettings({ version: 1, ramMiB: null, vramMiB: 6144 }),
+    )
   const sourceSha256 = sha(await readFile(source))
   const native = await app.browserWindow(page)
   await native.evaluate((window, size) => {
@@ -80,9 +92,9 @@ async function prepareFixture(
     )
   } else if (configuration === 'raw-ordered' || configuration === 'raw-prepared') {
     await page.evaluate(
-      ({ photoId, prepared }) =>
+      ({ photoId, prepared, roots }) =>
         window.irodori.mutateMasks(photoId, 0, {
-          operations: Array.from({ length: 4 }, (_, i) => {
+          operations: Array.from({ length: roots }, (_, i) => {
             const id = crypto.randomUUID()
             return [
               {
@@ -98,14 +110,14 @@ async function prepareFixture(
               {
                 kind: 'update' as const,
                 id,
-                texture: prepared && i === 1 ? 12 : 0,
+                texture: prepared && i === Math.min(1, roots - 1) ? 12 : 0,
                 light: { exposureEv: i % 2 ? 0.3 : -0.15 },
                 color: { temperature: 8, saturation: 5 },
               },
             ]
           }).flat(),
         }),
-      { photoId: photo.id, prepared: configuration === 'raw-prepared' },
+      { photoId: photo.id, prepared: configuration === 'raw-prepared', roots },
     )
   } else if (configuration !== 'bird-no-masks' && configuration !== 'raw-bare') {
     model = await page.evaluate(async (photoId) => {
@@ -247,8 +259,135 @@ async function prepareFixture(
   await navigationReady(page, photo.id, revision)
   const history = await page.evaluate((id) => window.irodori.getEditHistory(id), photo.id)
   expect(history.revision).toBe(revision)
-  expect(history.settings.maskStack).toHaveLength(bare ? 0 : configuration === 'raw-range' ? 1 : 4)
+  expect(history.settings.maskStack).toHaveLength(
+    bare ? 0 : configuration === 'raw-range' ? 1 : roots,
+  )
   return { source, sourceSha256, photo, root, model, revision, history }
+}
+
+// Diagnostic renderer only: change exactly one expression in the tile
+// module supplied to WebGPU. Neither variant is an acceptance run.
+if (process.env.IRODORI_TILE_DIAGNOSTIC === '1') {
+  for (const display of [true, false]) {
+    test(`ordinary Metal tile diagnostic: display ${display ? 'on' : 'off'}`, async ({
+      irodori,
+    }, info) => {
+      test.setTimeout(120000)
+      const { page } = irodori
+      const modules = await page.evaluateHandle((display) => {
+        const create = GPUDevice.prototype.createShaderModule
+        let count = 0
+        GPUDevice.prototype.createShaderModule = function (spec) {
+          const output = 'let result=vec4f(outputRgb(rgb),pixel.a);'
+          if (spec.code.includes('fn renderTile(') && spec.code.includes(output)) {
+            count++
+            if (!display)
+              spec = { ...spec, code: spec.code.replace(output, 'let result=vec4f(rgb,pixel.a);') }
+          }
+          return create.call(this, spec)
+        }
+        return {
+          count: () => count,
+          close: () => {
+            GPUDevice.prototype.createShaderModule = create
+          },
+        }
+      }, display)
+      try {
+        await prepareFixture(irodori, 'raw-range', fitSize)
+        await navigateInspector(page, 'Light')
+        const main = page.getByTestId('main-preview')
+        await expect(main).toHaveAttribute('data-gpu-timings', 'available')
+        const slider = page.getByRole('slider', { name: 'Exposure', exact: true })
+        const result = await slider.evaluate(async (element) => {
+          const range = element as HTMLInputElement
+          const c = document.querySelector<HTMLCanvasElement>('[data-testid="main-preview"]')!
+          const adapter = c.getContext('webgpu')!.getConfiguration()!.device.adapterInfo
+          const samples = []
+          const frame = () => new Promise(requestAnimationFrame)
+          for (let index = 0; index < 16; index++) {
+            const value = (index + 1) / 10
+            const start = performance.now()
+            const old = c.dataset.gpuFrameTimings
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+              range,
+              String(value),
+            )
+            range.dispatchEvent(new Event('input', { bubbles: true }))
+            let observed: number | undefined
+            for (;;) {
+              await frame()
+              if (performance.now() - start > 5000)
+                throw Error(`Missing query ${index}: ${c.dataset.gpuFrameTimings}`)
+              if (
+                Number(c.dataset.exposure) !== value ||
+                c.dataset.completedEditSerial !== c.dataset.requestedSerial
+              )
+                continue
+              observed ??= performance.now() - start
+              const query = JSON.parse(c.dataset.gpuFrameTimings ?? 'null')
+              if (
+                old === c.dataset.gpuFrameTimings ||
+                !query?.complete ||
+                !query.imagePresented ||
+                !query.jobs ||
+                String(query.inputSerial) !== c.dataset.completedEditSerial
+              )
+                continue
+              const { tileGpuMs, statusMapMs, blitGpuMs, offscreenGpuMs, jobs, texels, sourceMip } =
+                query
+              const host = JSON.parse(c.dataset.frameTimings ?? '{}')
+              // Keep the graph's separate publication time; never add a
+              // host map wait to overlapping GPU timestamps.
+              let graphMs: number | null = null
+              while (performance.now() - start < 500) {
+                const plot = document.querySelector<SVGSVGElement>('#histogram svg[role="slider"]')
+                if (
+                  plot?.dataset.curveEditSerial === String(query.inputSerial) &&
+                  plot.querySelectorAll('path[d]').length === 3
+                ) {
+                  graphMs = performance.now() - start
+                  break
+                }
+                await frame()
+              }
+              samples.push({
+                value,
+                observed,
+                graphMs,
+                tileGpuMs,
+                statusMapMs,
+                blitGpuMs,
+                offscreenGpuMs,
+                jobs,
+                texels,
+                sourceMip,
+                host,
+              })
+              break
+            }
+          }
+          range.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
+          return {
+            samples,
+            adapter: [adapter.vendor, adapter.architecture],
+            width: c.width,
+            height: c.height,
+            dpr: devicePixelRatio,
+          }
+        })
+        const count = await modules.evaluate((m) => m.count())
+        expect(count).toBeGreaterThan(0)
+        expect(new Set(result.samples.map((s) => s.texels)).size).toBe(1)
+        info.annotations.push({
+          type: 'tile-diagnostic',
+          description: JSON.stringify({ display, count, ...result }),
+        })
+      } finally {
+        await modules.evaluate((m) => m.close())
+      }
+    })
+  }
 }
 
 if (process.env.IRODORI_RAW_TILE_PROBE === '1') {
@@ -261,7 +400,7 @@ if (process.env.IRODORI_RAW_TILE_PROBE === '1') {
       async ({ irodori }, info) => {
         test.setTimeout(240000)
         const { page } = irodori
-        const { photo } = await prepareFixture(irodori, `raw-${kind}`, fitSize)
+        const { photo, sourceSha256 } = await prepareFixture(irodori, `raw-${kind}`, fitSize)
         const cadences =
           process.env.IRODORI_REVERSE_CADENCE === '1' ? ([120, 60] as const) : ([60, 120] as const)
         const temperature = kind === 'prepared' && process.env.IRODORI_RAW_TEMPERATURE === '1'
@@ -285,7 +424,15 @@ if (process.env.IRODORI_RAW_TILE_PROBE === '1') {
           )
           info.annotations.push({
             type: temperature ? 'masked-temperature' : 'masked-exposure',
-            description: JSON.stringify({ id: `${kind}-${hz}`, kind, hz, histogram, ...result }),
+            description: JSON.stringify({
+              id: `${kind}-${hz}`,
+              kind,
+              hz,
+              histogram,
+              sourceSha256,
+              roots: history.settings.maskStack.length,
+              ...result,
+            }),
           })
           for (const d of result.drags) expect.soft(d.staleFrames).toBe(0)
         }

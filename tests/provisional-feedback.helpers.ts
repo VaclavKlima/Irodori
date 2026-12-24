@@ -73,6 +73,7 @@ export function provisionalFeedback() {
   let stale = 0
   let blank = 0
   let arrived = false
+  let renewedBlanks = 0
   let previous: Receipt | undefined
   let gap: number | undefined
   let blankMs = 0
@@ -125,6 +126,7 @@ export function provisionalFeedback() {
       const switched = destination.source !== photo
       if (arrived && !frames.length && !draft) {
         blank++
+        renewedBlanks++
         gap ??= at
       } else closeGap(at)
       if (
@@ -208,7 +210,17 @@ export function provisionalFeedback() {
       Number.isFinite(events.at(-1)?.paint),
     read: (at: number) => {
       closeGap(at)
-      return { stale, rollback, blank, blankMs, maxBlankMs, replacement, normal, arrived }
+      return {
+        stale,
+        rollback,
+        blank,
+        blankMs,
+        maxBlankMs,
+        replacement,
+        normal,
+        arrived,
+        renewedBlanks,
+      }
     },
   }
 }

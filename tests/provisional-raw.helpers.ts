@@ -315,6 +315,17 @@ async function traceSelection(
       window.addEventListener('pointerdown', pressed, true)
       window.addEventListener('pointerup', released, true)
       let interrupted = false
+      const currentGeometry = () => {
+        const viewport = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
+        const { clientWidth: w, clientHeight: h } = viewport
+        return [
+          w,
+          h,
+          Math.round(w * devicePixelRatio),
+          Math.round(h * devicePixelRatio),
+          devicePixelRatio,
+        ].join(':')
+      }
       let destination: Destination | undefined,
         external = false
       let device: GPUDevice | undefined
@@ -441,20 +452,11 @@ async function traceSelection(
               source: next.id,
               revision: next.revision,
               generation,
-              geometry: receipt!.geometry,
+              geometry: currentGeometry(),
             }
         },
         settle: (source: string, expected: number) => {
-          const viewport = document.querySelector<HTMLElement>('[data-testid="preview-viewport"]')!
-          const { clientWidth: w, clientHeight: h } = viewport
-          const geometry = [
-            w,
-            h,
-            Math.round(w * devicePixelRatio),
-            Math.round(h * devicePixelRatio),
-            devicePixelRatio,
-          ].join(':')
-          destination = { source, revision: expected, generation, geometry }
+          destination = { source, revision: expected, generation, geometry: currentGeometry() }
         },
         loseDevice: async () => {
           if (!device) throw Error('No active Fit device')
@@ -749,15 +751,13 @@ export async function provisionalEdit(
           }
           // The delayed conversion must arrive *after* the new owner has
           // painted, not while the transition is still allowed to be blank.
-          const gaps = await trace.evaluate(async (t) => (await t.read()).blank)
           await ipc.evaluate((o) => o.deliver())
           await page.evaluate(async () => {
             for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame)
           })
           await expect(page.locator('[data-fit-edit]')).toHaveCount(0)
-          const { stale, rollback, blank, unexpected, generations } = await trace.evaluate((t) =>
-            t.read(),
-          )
+          const { stale, rollback, blank, renewedBlanks, unexpected, generations } =
+            await trace.evaluate((t) => t.read())
           info.annotations.push({
             type: 'fit-interruption',
             description: JSON.stringify({
@@ -765,13 +765,14 @@ export async function provisionalEdit(
               stale,
               rollback,
               blank,
+              renewedBlanks,
               unexpected,
               generations,
             }),
           })
           expect(stale, JSON.stringify(unexpected)).toBe(0)
           expect(rollback).toBe(0)
-          expect(blank).toBe(gaps)
+          expect(renewedBlanks).toBe(0)
           const current = await history()
           expect(current.cursor).toBe(prior.cursor + (scenario.interrupt === 'external' ? 2 : 1))
           return

@@ -15,6 +15,14 @@ export function rawTimeline(app: ElectronApplication, id: string, traffic = fals
       const restore = new Map<Child, () => void>()
       const stages: { kind: string; start: number; end?: number; fit?: number }[] = []
       const timeline: { child: number; kind: string; at: number }[] = []
+      const reopen: {
+        ram: number
+        gpu: number
+        ramLimit: number
+        gpuLimit: number
+        displayed: boolean
+        source: string
+      }[] = []
       const conversions: {
         serial: number
         file: boolean
@@ -91,6 +99,18 @@ export function rawTimeline(app: ElectronApplication, id: string, traffic = fals
           apply(target, owner, args) {
             const kind = args[0]?.type
             note(kind)
+            const mask = traffic && args[0]?.frame?.maskStack
+            if (mask?.interactiveFit?.fitOnly) {
+              const { reservation, policy } = mask.admission
+              reopen.push({
+                ram: reservation.ramBytes,
+                gpu: reservation.vramBytes,
+                ramLimit: policy.ram.effectiveBytes,
+                gpuLimit: policy.vram.effectiveBytes,
+                displayed: !!mask.interactiveFit.viewport.displayed,
+                source: mask.parent.asset.sha256,
+              })
+            }
             if (traffic && kind === 'retarget-fit' && args[0].fit.edit) {
               const { id, fit, output } = args[0]
               pending = { id, serial: fit.edit.serial, file: !!output, start: performance.now() }
@@ -140,6 +160,7 @@ export function rawTimeline(app: ElectronApplication, id: string, traffic = fals
           ipcMs: end - start,
           stages,
           foreground,
+          reopen,
           conversions,
           timeline: timeline.map((e) => ({ ...e, at: e.at - foreground })),
         }
