@@ -1,0 +1,48 @@
+{
+  "filename": "_DSC7969.ARW",
+  "bytes": 37933568,
+  "sha256": "ac7c1532df77c321e8010aa1be60c1b9f245b1ac0db6f38fe617a73aae81af50",
+  "credit": "Unnamed contributor to raw.pixls.us, entry 5858",
+  "license": "CC0-1.0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "original_url": "https://raw.pixls.us/data/Sony/DSLR-A900/_DSC7969.ARW",
+  "catalog_url": "https://raw.pixls.us/json/getrepository.php",
+  "catalog_id": 5858,
+  "catalog_date": "2022-08-14",
+  "catalog_mode_label": "12bit 12bit compressed (3:2)",
+  "catalog_license_title": "Creative Commons 0 - Public Domain",
+  "catalog_sha256": "ac7c1532df77c321e8010aa1be60c1b9f245b1ac0db6f38fe617a73aae81af50",
+  "accessed": "2026-12-24",
+  "modifications": "None",
+  "privacy_review": "See README.md",
+  "repository_use": "CC0 permits testing, benchmarking and public redistribution of the unchanged original.",
+  "mac_review": {
+    "date": "2026-12-24",
+    "decoder": "Bundled LibRaw WASM 0.22.3-Release",
+    "unpacked_pitch_bytes": 12160,
+    "metadata_tool": "ExifTool 13.59",
+    "reviewed": [
+      "native sensor decode",
+      "preview",
+      "thumbnail",
+      "metering image",
+      "metadata and maker notes"
+    ]
+  },
+  "native_probe": {
+    "libraw_version": "0.22.3-Release",
+    "normalized_make": "Sony",
+    "normalized_model": "DSLR-A900",
+    "unpack_function": "packed_load_raw()",
+    "active_width": 6080,
+    "active_height": 4048,
+    "default_crop_width": 6048,
+    "default_crop_height": 4032,
+    "cfa": [0, 1, 3, 2],
+    "colors": 3,
+    "pixel_aspect": 1,
+    "flip": 0,
+    "black": 128,
+    "white": 4095
+  }
+}
