@@ -15,8 +15,8 @@ function statistic(values, mode = 'median') {
 const readings = (fields) =>
   Object.fromEntries(Object.entries(fields).map(([field, value]) => [field, round(value)]))
 
-/** Match by the observed serial. A replacement can satisfy the final
- * value, but cannot turn a missed draft into a live response. */
+/** Keep original drafts separate from both forms of replacement.
+ * A missing occurrence is not a timing sample. */
 export function summarizeFit(trace) {
   const {
     scenario,
@@ -32,17 +32,21 @@ export function summarizeFit(trace) {
     native,
     replacement,
   } = trace
-  const matched = events.filter((e) => Number.isFinite(e.paint))
+  const matched = events.filter((e, i) => e.serial === i + 1 && Number.isFinite(e.paint))
   const delays = matched.map((e) => e.paint - e.at)
   const live = matched.filter((e) => e.paint <= up)
   const accepted = events[0]?.at
-  const visible = matched[0]?.paint ?? replacement
-  const final = [events.at(-1)?.paint, replacement].filter(Number.isFinite).sort((a, b) => a - b)[0]
+  const visible = matched[0]?.paint
+  const final = matched.find((e) => e.serial === events.length)?.paint
   const edges = [accepted, ...live.map((e) => e.paint), up]
   const fields = {
     first,
     ready,
     offer,
+    dispatch: trace.dispatch,
+    adopted: trace.adopted,
+    intent: trace.intent,
+    sourceOnly: Number(!!trace.sourceOnly),
     accepted,
     visible,
     delay: visible - accepted,
@@ -66,6 +70,11 @@ export function summarizeFit(trace) {
     native,
     refine: native - up,
     replacement,
+    normal: trace.normal,
+    missingDraft: Number(!scenario.cancel && !Number.isFinite(final)),
+    wrongBeforeFirst: trace.wrongBeforeFirst,
+    blankMs: trace.blankMs,
+    maxBlankMs: trace.maxBlankMs,
     stale: trace.stale,
     rollback: trace.rollback,
     blank: trace.blank,
@@ -94,6 +103,9 @@ export function summarizeFit(trace) {
     fields[`warm.${stage}`] = statistic(times.slice(1))
   }
   const name = [
+    ...(scenario.hold || scenario.intent || scenario.ungated
+      ? [scenario.hold ?? scenario.intent ?? 'ungated']
+      : []),
     scenario.preparation,
     scenario.temperature ? 'WB' : 'EV',
     scenario.duration || 'click',

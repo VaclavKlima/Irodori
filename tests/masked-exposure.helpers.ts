@@ -342,6 +342,7 @@ async function drag(
   photoId: string,
   revision: number,
   direction: number,
+  cadence?: 60 | 120,
 ) {
   const slider = page.getByRole('slider', { name: 'Exposure', exact: true })
   await expect(slider).toBeEnabled()
@@ -352,6 +353,17 @@ async function drag(
   if (!box || box.width < 80) throw new Error('Exposure track is not available')
   const x = Math.round(box.x + box.width / 2)
   const y = Math.round(box.y + box.height / 2)
+  // Keep the historical 48 moves unmodified. In the longer cadence
+  // experiments use both halves of the track and two reversals, still
+  // with a unique value for every input that the OS actually delivers.
+  const radius = Math.min(32, Math.floor((box.width - 24) / 4))
+  const offsets = cadence
+    ? [
+        ...Array.from({ length: radius }, (_, i) => (i + 1) * 2),
+        ...Array.from({ length: radius * 2 }, (_, i) => (radius - i) * 2 - 1),
+        ...Array.from({ length: radius }, (_, i) => (i - radius) * 2),
+      ]
+    : path
   await page.mouse.move(x, y)
   const control = await navigationObserver(page)
   try {
@@ -360,11 +372,11 @@ async function drag(
     try {
       await page.mouse.down()
       try {
-        // Schedule at 60 Hz without waiting for a render. If Chromium
+        // Schedule without waiting for a render. If Chromium
         // backpressures pointer events, report the actual delivered cadence.
         const start = performance.now()
-        for (const [i, offset] of path.entries()) {
-          const delay = start + i * (1000 / 60) - performance.now()
+        for (const [i, offset] of offsets.entries()) {
+          const delay = start + i * (1000 / (cadence ?? 60)) - performance.now()
           if (delay > 0) await wait(delay)
           await page.mouse.move(x + direction * offset, y)
         }
@@ -439,7 +451,8 @@ async function observeRelease({ app }: DesktopSession) {
 export async function measureMaskedExposure(
   session: DesktopSession,
   initial: EditHistory,
-  texture: boolean,
+  texture: boolean | 'prepared',
+  cadence?: 60 | 120,
 ) {
   const { page } = session
   const { photoId, settings, cursor } = initial
@@ -527,7 +540,7 @@ export async function measureMaskedExposure(
     const spans = await observeRelease(session)
     let result, release
     try {
-      result = await drag(session, photoId, ++revision, direction)
+      result = await drag(session, photoId, ++revision, direction, cadence)
     } finally {
       release = await spans.evaluate((read) => read())
       await spans.dispose()
@@ -562,8 +575,10 @@ export async function measureMaskedExposure(
     expect(probe?.glUploads).toBe(0)
     const settled = await witness()
     if (texture) {
-      expect(hiddenFrames).toBe(0)
-      expect(heldFrames).toBeGreaterThan(0)
+      if (texture === true) {
+        expect(hiddenFrames).toBe(0)
+        expect(heldFrames).toBeGreaterThan(0)
+      }
       expect(staleTextureDraws).toBe(0)
       await expect(canvas).not.toHaveAttribute('data-texture-draft', /.+/)
       await expect(canvas).not.toHaveAttribute('data-masked-texture-key', key!)
@@ -578,7 +593,11 @@ export async function measureMaskedExposure(
       if (i.observed) latency.push(i.observed - i.at)
       if (i.fenced) gpu.push(i.fenced - i.at)
     }
-    const reversed = inputs.slice(16).find((i) => i.observed)?.observed
+    const reverse = cadence
+      ? inputs.findIndex((sample, i) => i > 0 && (sample.ev - inputs[i - 1].ev) * direction < 0)
+      : 16
+    const reversed =
+      reverse >= 0 ? inputs.slice(reverse).find((i) => i.observed)?.observed : undefined
     drags.push({
       release,
       moves,
@@ -596,7 +615,14 @@ export async function measureMaskedExposure(
       matchedIds: inputs.flatMap((i, n) => (i.observed ? [n + 1] : [])),
       unmatched: inputs.length - updates.length,
       queries: result.queries,
-      reversalMs: reversed ? ms(reversed - inputs[16].at) : null,
+      reversalMs: reversed ? ms(reversed - inputs[reverse].at) : null,
+      ...(cadence && {
+        trace: inputs.map((i) => [
+          i.ev,
+          ms(i.at - down),
+          i.observed ? ms(i.observed - down) : null,
+        ]),
+      }),
       ev: last.ev,
       revision,
       releaseToHistoryEventMs: ms(history - up),

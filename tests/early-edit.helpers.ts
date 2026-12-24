@@ -117,8 +117,8 @@ export async function earlyEdit(
                 : !d.presentedSourceIdentity?.includes(`/${photo.id}/`) || d.quality !== 'normal'
             )
               continue
-            const event = events.find((e) => e.value === value)
-            if (!event || event.paint !== undefined) continue
+            const event = draft ? events[draft.serial - 1] : events.find((e) => e.value === value)
+            if (!event || event.value !== value || event.paint !== undefined) continue
             const queue = canvas.getContext('webgpu')?.getConfiguration()?.device.queue
             void queue?.onSubmittedWorkDone().then(() =>
               requestAnimationFrame(() => {

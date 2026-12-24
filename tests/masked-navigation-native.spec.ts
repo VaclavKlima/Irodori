@@ -32,10 +32,11 @@ const fitSize = { width: 1440, height: 900, console: false }
 
 async function prepareFixture(
   { app, page }: DesktopSession,
-  configuration: (typeof masked)[number] | 'bird-no-masks',
+  configuration:
+    (typeof masked)[number] | 'bird-no-masks' | 'raw-bare' | 'raw-ordered' | 'raw-prepared',
   size: typeof fitSize,
 ) {
-  const source = configuration === 'raw-range' ? raw : bird
+  const source = configuration.startsWith('raw-') ? raw : bird
   const sourceSha256 = sha(await readFile(source))
   const native = await app.browserWindow(page)
   await native.evaluate((window, size) => {
@@ -77,7 +78,36 @@ async function prepareFixture(
         }),
       { photoId: photo.id, root },
     )
-  } else if (configuration !== 'bird-no-masks') {
+  } else if (configuration === 'raw-ordered' || configuration === 'raw-prepared') {
+    await page.evaluate(
+      ({ photoId, prepared }) =>
+        window.irodori.mutateMasks(photoId, 0, {
+          operations: Array.from({ length: 4 }, (_, i) => {
+            const id = crypto.randomUUID()
+            return [
+              {
+                kind: 'create' as const,
+                id,
+                name: `Layer ${i + 1}`,
+                gradient: {
+                  kind: 'linear' as const,
+                  start: { x: 0.1 + i * 0.05, y: 0.1 },
+                  end: { x: 0.8, y: 0.7 },
+                },
+              },
+              {
+                kind: 'update' as const,
+                id,
+                texture: prepared && i === 1 ? 12 : 0,
+                light: { exposureEv: i % 2 ? 0.3 : -0.15 },
+                color: { temperature: 8, saturation: 5 },
+              },
+            ]
+          }).flat(),
+        }),
+      { photoId: photo.id, prepared: configuration === 'raw-prepared' },
+    )
+  } else if (configuration !== 'bird-no-masks' && configuration !== 'raw-bare') {
     model = await page.evaluate(async (photoId) => {
       const context = await window.irodori.getObjectSelectionContext(photoId, 0)
       const proposal = await window.irodori.createObjectSelection({
@@ -212,14 +242,52 @@ async function prepareFixture(
       },
     )
   }
-  const revision = configuration === 'bird-no-masks' ? 0 : configuration === 'raw-range' ? 1 : 2
+  const bare = configuration === 'bird-no-masks' || configuration === 'raw-bare'
+  const revision = bare ? 0 : source === raw ? 1 : 2
   await navigationReady(page, photo.id, revision)
   const history = await page.evaluate((id) => window.irodori.getEditHistory(id), photo.id)
   expect(history.revision).toBe(revision)
-  expect(history.settings.maskStack).toHaveLength(
-    configuration === 'bird-no-masks' ? 0 : configuration === 'raw-range' ? 1 : 4,
-  )
+  expect(history.settings.maskStack).toHaveLength(bare ? 0 : configuration === 'raw-range' ? 1 : 4)
   return { source, sourceSha256, photo, root, model, revision, history }
+}
+
+if (process.env.IRODORI_RAW_TILE_PROBE === '1') {
+  for (const kind of ['bare', 'range', 'ordered', 'prepared'] as const) {
+    test(
+      `Sony tile comparison: ${kind}`,
+      foregroundTest(
+        'Compare settled RAW tile passes and real pointer reversals at both cadences.',
+      ),
+      async ({ irodori }, info) => {
+        test.setTimeout(240000)
+        const { page } = irodori
+        const { photo } = await prepareFixture(irodori, `raw-${kind}`, fitSize)
+        for (const hz of [60, 120] as const) {
+          const history = await page.evaluate((id) => window.irodori.getEditHistory(id), photo.id)
+          const result = await measureMaskedExposure(
+            irodori,
+            history,
+            kind === 'prepared' ? 'prepared' : false,
+            hz,
+          )
+          const graph = page.locator(
+            '#histogram svg[role="slider"][data-animating="false"] path[d]',
+          )
+          await expect(graph).toHaveCount(3)
+          const histogram = sha(
+            Buffer.from(
+              await graph.evaluateAll((paths) => paths.map((p) => p.getAttribute('d')).join(';')),
+            ),
+          )
+          info.annotations.push({
+            type: 'masked-exposure',
+            description: JSON.stringify({ id: `${kind}-${hz}`, kind, hz, histogram, ...result }),
+          })
+          for (const d of result.drags) expect.soft(d.staleFrames).toBe(0)
+        }
+      },
+    )
+  }
 }
 
 for (const [id, configuration] of [

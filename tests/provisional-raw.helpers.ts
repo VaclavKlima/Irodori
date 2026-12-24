@@ -7,6 +7,13 @@ import { setEditorContentSize } from './editor-window-size.helpers'
 import { focusPreviewWindow } from './preview-pan.helpers'
 import { openInspectorTool } from './inspector.helpers'
 import { fitPaint } from './fit-paint.helpers'
+import {
+  nativeDelivery,
+  provisionalFeedback,
+  type TrustedPoint,
+} from './provisional-feedback.helpers'
+import { observeFitDraftPixels } from './fit-draft-pixels.helpers'
+import { holdFitSetup } from './fit-release.helpers'
 import { rawTimeline } from './raw-timeline.helpers'
 import type { InteractiveFit } from '../src/shared/edited-view'
 
@@ -18,16 +25,23 @@ export interface ProvisionalScenario {
   temperature?: boolean
   duration: 0 | 50 | 100 | 250 | 3000
   order?: Order
+  hold?: 'policy' | 'A-B-A' | 'A-B-C'
+  intent?: 'pointer' | 'hover' | 'focus' | 'keyboard'
+  ungated?: boolean
   cancel?: boolean
   interrupt?: 'resize' | 'switch' | 'external' | 'device-loss'
 }
 
-// Hold the native reply, not the physical Fit or the input. In the two
-// controlled orders only, let the real final conversion finish before
-// committing. Delay either its IPC delivery or the local write, never up.
-async function intercept({ app }: DesktopWindow, id: string, scenario: ProvisionalScenario) {
+// Hold delivery, never submission. A new request must still be able to
+// cancel its predecessor, even in the middle of a controlled reversal.
+async function intercept(
+  { app }: DesktopWindow,
+  id: string,
+  scenario: ProvisionalScenario,
+  native: import('@playwright/test').JSHandle<ReturnType<typeof nativeDelivery>>,
+) {
   return app.evaluateHandle(
-    ({ ipcMain, app }, { id, scenario }) => {
+    ({ ipcMain, app }, { id, scenario, native }) => {
       type Handler = (...args: unknown[]) => Promise<unknown>
       const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })
         ._invokeHandlers
@@ -47,8 +61,7 @@ async function intercept({ app }: DesktopWindow, id: string, scenario: Provision
         })
         return { open, wait }
       }
-      const native = gate(),
-        disk = gate(),
+      const disk = gate(),
         converted = gate(),
         delivery = gate(),
         save = gate()
@@ -56,7 +69,15 @@ async function intercept({ app }: DesktopWindow, id: string, scenario: Provision
         requests = 0,
         writes = 0,
         diskHit = false
-      const frames: { serial: number; bytes: number; ms: number; bins?: number[][] }[] = []
+      const frames: {
+        serial: number
+        original: boolean
+        bytes: number
+        ms: number
+        bins?: number[][]
+      }[] = []
+      let firstRequest: unknown
+      let sourceOnly = false
       let peakKiB = 0
       const sample = setInterval(() => {
         peakKiB = Math.max(
@@ -66,15 +87,11 @@ async function intercept({ app }: DesktopWindow, id: string, scenario: Provision
       }, 100)
       wrap('preview:hdr', async (original, args) => {
         if (args[1] !== id) return original(...args)
-        const first = ++requests === 1
-        // A switch must be able to cancel an already dispatched RAW. Delaying
-        // its submission until after selecting the JPEG instead invents a
-        // second selection of the RAW, cancelling the JPEG under test.
-        const holdReply = first || scenario.interrupt === 'switch'
-        if (!holdReply && scenario.order) await native.wait
-        const reply = await original(...args)
-        if (holdReply) await native.wait
-        return reply
+        if (++requests === 1) {
+          firstRequest = args[2]
+          sourceOnly = !!(args[7] as { displayed?: true } | undefined)?.displayed
+        }
+        return scenario.ungated ? original(...args) : native.deliver(() => original(...args))
       })
       wrap('preview:edited-view', async (original, args) => {
         const reply = await original(...args)
@@ -89,6 +106,7 @@ async function intercept({ app }: DesktopWindow, id: string, scenario: Provision
         const frame = (await original(...args)) as InteractiveFit | null
         frames.push({
           serial: (args[2] as { serial: number }).serial,
+          original: args[1] === firstRequest && frame?.requestId === firstRequest,
           bytes: frame?.pixels.byteLength ?? 0,
           ms: performance.now() - start,
           bins: frame?.histogram?.rgb,
@@ -100,7 +118,7 @@ async function intercept({ app }: DesktopWindow, id: string, scenario: Provision
       wrap('edits:update', async (original, args) => {
         if (args[1] !== id) return original(...args)
         writes++
-        if (scenario.order === 'ack-first') await converted.wait
+        if (scenario.order === 'ack-first' && !scenario.hold) await converted.wait
         if (scenario.order === 'paint-first') await save.wait
         const result = await original(...args)
         accepted = true
@@ -112,7 +130,15 @@ async function intercept({ app }: DesktopWindow, id: string, scenario: Provision
         save: save.open,
         native: native.open,
         accepted: () => accepted,
-        read: () => ({ frames, requests, writes, diskHit, peakKiB }),
+        read: () => ({
+          frames,
+          requests,
+          writes,
+          diskHit,
+          peakKiB,
+          sourceOnly,
+          held: native.held(),
+        }),
         close() {
           clearInterval(sample)
           for (const g of [native, disk, converted, delivery, save]) g.open()
@@ -120,7 +146,7 @@ async function intercept({ app }: DesktopWindow, id: string, scenario: Provision
         },
       }
     },
-    { id, scenario },
+    { id, scenario, native },
   )
 }
 
@@ -156,23 +182,25 @@ async function traceSelection(
   win: DesktopWindow,
   photo: Photo,
   revision: number,
-  temperature: boolean,
+  scenario: ProvisionalScenario,
 ) {
   const { page } = win
+  const { temperature, cancel } = scenario
   const slider = page.getByRole('slider', {
     name: temperature ? 'Temperature' : 'Exposure',
     exact: true,
   })
   const witness = await page.evaluateHandle(fitPaint)
+  const observer = await page.evaluateHandle(provisionalFeedback)
   const trace = await select(win, photo.filename).evaluateHandle(
-    async (button, { witness, id, revision, temperature }) => {
+    async (button, { witness, observer, id, revision, temperature, cancel }) => {
       const range = () =>
         Array.from(
           document.querySelectorAll<HTMLLabelElement>('[data-testid="adjustments-panel"] label'),
         ).find((l) => l.textContent === (temperature ? 'Temperature' : 'Exposure'))?.control as
           HTMLInputElement | undefined
       const generation = String((await window.irodori.getDisplayState()).generation)
-      const events: { at: number; value: number; paint?: number; serial?: number }[] = []
+      const events: TrustedPoint[] = []
       const start = performance.now()
       const now = () => performance.now() - start
       let up: number | undefined,
@@ -180,12 +208,11 @@ async function traceSelection(
         first: number | undefined,
         ready: number | undefined
       let receipt: ReturnType<typeof witness.surfaces>[number] | undefined
-      let via: string | undefined, offer: number | undefined, replacement: number | undefined
-      let stale = 0,
-        rollback = 0,
-        blank = 0,
-        raf = 0
-      const seen = new Set<number>()
+      let via: string | undefined, offer: number | undefined, adopted: number | undefined
+      let dispatch: number | undefined, intent: number | undefined
+      let raf = 0
+      const previous = witness.surfaces()
+      let wrongBeforeFirst = 0
       const uploads: { at: number; ms: number; bytes: number }[] = []
       const write = GPUQueue.prototype.writeTexture
       GPUQueue.prototype.writeTexture = function (...args) {
@@ -226,18 +253,30 @@ async function traceSelection(
         return buffer
       }
       let curvePaths: string[] | undefined
-      const stop = window.irodori.onInteractiveFit((f) => {
-        if (
-          f.photoId === id &&
-          f.revision === revision &&
-          f.editable &&
-          String(f.target.generation) === generation
-        )
-          offer = now()
-      })
+      const stop = window.irodori.onInteractiveFit(
+        (f) => {
+          if (
+            f.photoId === id &&
+            f.revision === revision &&
+            f.editable &&
+            String(f.target.generation) === generation
+          )
+            offer = now()
+        },
+        (source) => {
+          if (
+            source.photoId === id &&
+            source.revision === revision &&
+            String(source.target.generation) === generation
+          )
+            adopted ??= now()
+        },
+      )
       const input = (e: Event) => {
-        if (e.isTrusted && e.target === range())
+        if (e.isTrusted && e.target === range()) {
+          curvePaths = undefined
           events.push({ at: now(), value: (e.target as HTMLInputElement).valueAsNumber })
+        }
       }
       const pressed = (e: Event) => {
         if (e.target === range()) down = now()
@@ -249,10 +288,24 @@ async function traceSelection(
       window.addEventListener('pointerdown', pressed, true)
       window.addEventListener('pointerup', released, true)
       let interrupted = false
+      let switchTo: string | undefined,
+        external = false
       let device: GPUDevice | undefined
       const tick = () => {
         const at = now()
         const frames = witness.surfaces()
+        const request = Number(
+          document.querySelector<HTMLElement>('[data-testid="main-preview"]')?.dataset
+            .sourceRequestStartedAt,
+        )
+        if (request >= start) dispatch ??= request - start
+        if (
+          first === undefined &&
+          frames.some(
+            (f) => witness.classify(previous, f, id, String(revision), generation) === 'stale',
+          )
+        )
+          wrongBeforeFirst++
         const surface = frames.find(
           (f) => f.source === id && f.generation === generation && f.completed,
         )
@@ -271,53 +324,38 @@ async function traceSelection(
             ?.getConfiguration()?.device
         }
         if (first !== undefined && ready === undefined && range()?.disabled === false) ready = at
-        const final = events.at(-1)
-        if (visible) {
-          const edit = JSON.parse(canvas.dataset.fitEdit!)
-          const value = temperature ? edit.whiteBalance?.kelvin : edit.exposureEv
-          const event = events.find((e) => e.value === value)
-          if (
-            interrupted ||
-            !event ||
-            edit.photoId !== id ||
-            edit.revision !== revision ||
-            !edit.serial ||
-            canvas.dataset.targetGeneration !== generation
+        if (first !== undefined) {
+          const edit = visible ? JSON.parse(canvas.dataset.fitEdit!) : undefined
+          const point = observer.sample(
+            at,
+            events,
+            frames,
+            edit && {
+              source: edit.photoId,
+              revision: edit.revision,
+              generation: canvas!.dataset.targetGeneration,
+              serial: edit.serial,
+              value: temperature ? edit.whiteBalance?.kelvin : edit.exposureEv,
+            },
+            {
+              photo: id,
+              generation,
+              revision,
+              released: up !== undefined,
+              cancelled: !!cancel,
+              interrupted,
+              switchTo,
+              external,
+            },
+            witness.same,
           )
-            stale++
-          else {
-            if (final?.paint !== undefined && final !== event) rollback++
-            // The edit canvas is published only after the GPU queue fence.
-            const paths = document.querySelectorAll<SVGPathElement>(
-              '[data-preview-samples] svg path[d]',
-            )
-            if (!seen.has(edit.serial) && event.paint === undefined) {
-              seen.add(edit.serial)
-              event.paint = at
-              event.serial = edit.serial
-              curvePaths = undefined
-            }
-            if (
-              event === final &&
-              paths.length === 3 &&
-              paths[0].ownerSVGElement?.dataset.animating === 'false'
-            ) {
+          if (point && point === events.at(-1)) {
+            const graph = document.querySelector('[data-preview-samples]')
+            const paths = graph?.querySelectorAll('svg[data-animating="false"] path[d]')
+            if (graph && witness.visible(graph) && paths?.length === 3)
               curvePaths = Array.from(paths, (p) => p.getAttribute('d')!)
-            }
           }
-        } else if (surface && up !== undefined && final) {
-          if (
-            surface.revision === String(revision + 1) &&
-            receipt &&
-            witness.same(receipt, surface)
-          )
-            replacement ??= at
-          if (
-            (final.paint !== undefined || replacement !== undefined) &&
-            surface.revision === String(revision)
-          )
-            rollback++
-        } else if (up !== undefined && final && !frames.length) blank++
+        }
         receipt = surface
         raf = requestAnimationFrame(tick)
       }
@@ -325,8 +363,13 @@ async function traceSelection(
       ;(button as HTMLButtonElement).click()
       return {
         offered: () => offer !== undefined,
-        interrupt: () => {
+        markIntent: () => {
+          intent = now()
+        },
+        interrupt: (next?: string, otherEdit = false) => {
           interrupted = true
+          switchTo = next
+          external = otherEdit
         },
         loseDevice: async () => {
           if (!device) throw Error('No active Fit device')
@@ -335,7 +378,7 @@ async function traceSelection(
         },
         confirmed: () => first !== undefined,
         enabled: () => ready !== undefined,
-        feedback: () => events.at(-1)?.paint !== undefined || replacement !== undefined,
+        feedback: () => observer.draftReady(events) && !!curvePaths,
         read: async () => ({
           events,
           via,
@@ -344,10 +387,11 @@ async function traceSelection(
           ready,
           up,
           down,
-          stale,
-          rollback,
-          blank,
-          replacement,
+          ...observer.read(now()),
+          wrongBeforeFirst,
+          adopted,
+          dispatch,
+          intent,
           curvePaths,
           uploads,
           pixels: await maps.get(
@@ -374,9 +418,10 @@ async function traceSelection(
         },
       }
     },
-    { witness, id: photo.id, revision, temperature },
+    { witness, observer, id: photo.id, revision, temperature, cancel },
   )
   await witness.dispose()
+  await observer.dispose()
   return { trace, slider }
 }
 
@@ -397,182 +442,334 @@ export async function provisionalEdit(
   const history = () => page.evaluate((id) => window.irodori.getEditHistory(id), photo.id)
   const prior = await history()
   expect(prior.revision).toBe(revision)
-  const ipc = await intercept(win, photo.id, scenario)
+  const button = select(win, photo.filename)
+  const tab = page.getByRole('tab', { name: scenario.temperature ? 'Color' : 'Light', exact: true })
+  if (scenario.intent === 'hover') await tab.hover()
+  else await button.hover()
+  if (scenario.intent === 'focus') await tab.focus()
+  else await button.focus()
+  const barrier = await app.evaluateHandle(nativeDelivery)
+  const ipc = await intercept(win, photo.id, scenario, barrier)
   const jobs = await rawTimeline(app, photo.id, true)
-  const { trace, slider } = await traceSelection(win, photo, revision, !!scenario.temperature)
-  const until = async (field: 'offered' | 'confirmed' | 'enabled' | 'feedback', timeout = 4000) => {
-    try {
-      await page.waitForFunction(({ t, field }) => t[field](), { t: trace, field }, { timeout })
-      return true
-    } catch (error) {
-      if (!(error instanceof Error) || error.name !== 'TimeoutError') throw error
-      return false
-    }
-  }
+  let gate: Awaited<ReturnType<typeof holdFitSetup>> | undefined
+  const draft =
+    scenario.order && !scenario.interrupt
+      ? await page.evaluateHandle(observeFitDraftPixels)
+      : undefined
   try {
-    if (scenario.preparation === 'late') {
-      const offered = await until('offered')
-      await ipc.evaluate((o) => o.disk())
-      expect(offered).toBe(true)
+    const { trace, slider } = await traceSelection(win, photo, revision, scenario)
+    const until = async (
+      field: 'offered' | 'confirmed' | 'enabled' | 'feedback',
+      timeout = 4000,
+    ) => {
+      try {
+        await page.waitForFunction(({ t, field }) => t[field](), { t: trace, field }, { timeout })
+        return true
+      } catch (error) {
+        if (!(error instanceof Error) || error.name !== 'TimeoutError') throw error
+        return false
+      }
     }
-    expect(await until('confirmed', 10000), 'No confirmed first view').toBe(true)
-    const enabled = await until('enabled')
-    if (!enabled) {
-      const { first, via, offer } = await trace.evaluate((t) => t.read())
+    try {
+      if (scenario.preparation === 'late') {
+        const offered = await until('offered')
+        await ipc.evaluate((o) => o.disk())
+        expect(offered).toBe(true)
+      }
+      expect(await until('confirmed', 10000), 'No confirmed first view').toBe(true)
+      if (scenario.intent === 'pointer' || scenario.intent === 'keyboard') {
+        await trace.evaluate((t) => t.markIntent())
+        if (scenario.intent === 'pointer') await tab.hover()
+        else {
+          await tab.focus()
+          await page.keyboard.press('Tab')
+        }
+      }
+      const enabled = await until('enabled')
+      if (!enabled) {
+        const { first, via, offer, dispatch, adopted, blank, stale } = await trace.evaluate((t) =>
+          t.read(),
+        )
+        info.annotations.push({
+          type: 'provisional',
+          description: JSON.stringify({
+            scenario,
+            first,
+            via,
+            offer,
+            dispatch,
+            adopted,
+            blank,
+            stale,
+            refused: true,
+          }),
+        })
+      }
+      expect(enabled, 'No editable linear source while native was held').toBe(true)
+      await slider.scrollIntoViewIfNeeded()
+      const box = (await slider.boundingBox())!
+      const y = box.y + box.height / 2
+      const { duration } = scenario
+      if (scenario.hold) gate = await holdFitSetup(app, scenario.hold === 'policy')
+      if (gate && scenario.hold !== 'policy') {
+        const x = box.x + box.width * 0.63
+        await page.mouse.move(x, y)
+        await page.mouse.down()
+        try {
+          // The worker has been issued A#1; its receipt cannot reach the
+          // service until after release. B#2 is replaceable by A#3 or C#3.
+          await expect
+            .poll(() => gate!.evaluate((g) => g.state().started), { intervals: [5, 10, 20] })
+            .toBe(true)
+          await page.mouse.move(box.x + box.width * 0.55, y)
+          await page.mouse.move(scenario.hold === 'A-B-A' ? x : box.x + box.width * 0.68, y)
+          if (scenario.cancel) await page.keyboard.press('Escape')
+        } finally {
+          await page.mouse.up()
+        }
+      } else if (!duration) await page.mouse.click(box.x + box.width * 0.63, y)
+      else {
+        await page.mouse.move(box.x + box.width * 0.53, y)
+        const start = performance.now()
+        await page.mouse.down()
+        try {
+          const steps = duration === 3000 ? 6 : 4
+          for (let i = 1; i < steps; i++) {
+            await wait(Math.max(0, start + (duration * i) / steps - performance.now()))
+            await page.mouse.move(box.x + box.width * (0.53 + i * 0.03), y)
+          }
+          await wait(Math.max(0, start + duration - performance.now()))
+          if (scenario.cancel) await page.keyboard.press('Escape')
+        } finally {
+          await page.mouse.up()
+        }
+      }
+      if (gate) {
+        if (scenario.order === 'ack-first' && !scenario.cancel) {
+          await expect
+            .poll(() => ipc.evaluate((o) => o.accepted()), { intervals: [5, 10, 20] })
+            .toBe(true)
+          expect((await history()).revision).toBe(revision + 1)
+        }
+        if (scenario.hold === 'policy') {
+          expect(await gate.evaluate((g) => g.state().pending)).toBe(true)
+          expect((await ipc.evaluate((o) => o.read())).frames).toEqual([])
+        }
+        await gate.evaluate((g) => g.release())
+      }
+      if (scenario.order === 'ack-first' && !scenario.cancel) {
+        await expect.poll(() => ipc.evaluate((o) => o.accepted())).toBe(true)
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+        )
+        if (scenario.interrupt) {
+          const saved = await history()
+          expect(saved.revision).toBe(revision + 1)
+          const { frames } = await ipc.evaluate((o) => o.read())
+          expect(frames.at(-1)?.bytes).toBeGreaterThan(0)
+          const other =
+            scenario.interrupt === 'switch'
+              ? await page.evaluate(
+                  async () =>
+                    (await window.irodori.listPhotos()).photos.find(
+                      (p) => p.filename === 'alpine-lake.jpg',
+                    )!.id,
+                )
+              : undefined
+          await trace.evaluate((t, [id, external]) => t.interrupt(id, external), [
+            other,
+            scenario.interrupt === 'external',
+          ] as const)
+          if (scenario.interrupt === 'resize') await setEditorContentSize(app, page, 1260, 810)
+          if (scenario.interrupt === 'switch') await select(win, 'alpine-lake.jpg').click()
+          if (scenario.interrupt === 'external')
+            await page.evaluate(
+              ({ id, rev }) => window.irodori.updateEdits(id, { contrast: 39 }, rev),
+              { id: photo.id, rev: saved.revision },
+            )
+          if (scenario.interrupt === 'device-loss') await trace.evaluate((t) => t.loseDevice())
+          await page.evaluate(
+            () =>
+              new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+          )
+          await ipc.evaluate((o) => o.deliver())
+          await page.evaluate(
+            () =>
+              new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+          )
+          await ipc.evaluate((o) => o.native())
+          if (scenario.interrupt === 'switch')
+            await expect(main).toHaveAttribute('aria-label', 'alpine-lake.jpg')
+          if (scenario.interrupt === 'device-loss') {
+            const error = page.getByTestId('preview-gpu-error')
+            await expect
+              .poll(
+                async () =>
+                  (await error.isVisible()) ||
+                  ((await main.getAttribute('data-editing')) === 'ready' &&
+                    (await main.getAttribute('data-presented-settings-revision')) ===
+                      String(saved.revision)),
+                { timeout: 60000 },
+              )
+              .toBe(true)
+            if (await error.isVisible()) {
+              await expect(
+                error.getByRole('button', { name: 'Retry GPU', exact: true }),
+              ).toBeVisible()
+              await expect(main).not.toHaveAttribute('data-editing', 'ready')
+            } else {
+              await expect(main).toBeVisible()
+              await expect(main).toHaveAttribute('data-quality', 'normal')
+              await expect(main).toHaveAttribute('data-backend', 'webgpu-hdr')
+            }
+          } else await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
+          await expect(page.locator('[data-fit-edit]')).toHaveCount(0)
+          expect(await trace.evaluate((t) => t.read().then((r) => r.stale))).toBe(0)
+          const current = await history()
+          expect(current.cursor).toBe(prior.cursor + (scenario.interrupt === 'external' ? 2 : 1))
+          return
+        }
+        await ipc.evaluate((o) => o.deliver())
+      }
+      const feedback = scenario.cancel ? false : await until('feedback')
+      // Take all draft-specific evidence before opening the native barrier.
+      // Keep measuring native even on a failed assertion, for fallback accounting.
+      const before = await trace.evaluate((t) => t.read())
+      const drawn = await draft?.evaluate((o) => o.read())
+      if (!scenario.cancel && !scenario.ungated) {
+        const occurrence = before.events.length
+        const final = before.events.at(-1)
+        const replies = await ipc.evaluate((o) => o.read())
+        const frame = replies.frames.find((f) => f.serial === occurrence && f.original)
+        expect
+          .soft(feedback, 'No original-request draft with a visible graph before native')
+          .toBe(true)
+        expect.soft(final?.serial).toBe(occurrence)
+        expect.soft(frame?.bytes).toBeGreaterThan(0)
+        const bins = frame?.bins
+        expect.soft(bins).toHaveLength(3)
+        if (bins) {
+          const max = Math.max(1, ...bins.flat())
+          expect
+            .soft(before.curvePaths)
+            .toEqual(
+              bins.map(
+                (channel) =>
+                  `M0,96 ${channel.map((n, i) => `L${(i * 256) / channel.length},${96 - (n / max) * 94}`).join(' ')} L255,96Z`,
+              ),
+            )
+        }
+        if (drawn) {
+          const receipt = await jobs.evaluate(
+            (read, n) => read(false).conversions.find((c) => c.serial === n),
+            occurrence,
+          )
+          expect.soft(drawn.errors).toEqual([])
+          expect.soft(drawn.hash).toMatch(/^[a-f0-9]{64}$/)
+          expect.soft(drawn.hash).toBe(receipt?.hash)
+        }
+      }
+      if (scenario.order === 'paint-first') {
+        expect(await ipc.evaluate((o) => o.accepted())).toBe(false)
+        await ipc.evaluate((o) => o.save())
+      }
+      await ipc.evaluate((o) => o.native())
+      const finalRevision = scenario.cancel ? revision : revision + 1
+      await expect(main).toHaveAttribute(
+        'data-presented-settings-revision',
+        String(finalRevision),
+        {
+          timeout: 60000,
+        },
+      )
+      await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
+      await expect(main).toHaveAttribute('data-quality', 'normal')
+      await expect(page.locator('[data-fit-edit]')).toHaveCount(0)
+      await expect(page.locator('[data-samples="65536"]')).toHaveAttribute('data-pending', 'false')
+      await expect(
+        page.locator('#histogram svg[role="slider"][data-animating="false"] path[d]'),
+      ).toHaveCount(3)
+      const { start, ...timing } = await trace.evaluate((t) => t.read())
+      const native = await main.evaluate(
+        (c, t) => Number(c.dataset.nativeEditingReadyAt) - t,
+        start,
+      )
+      const { frames, ...transport } = await ipc.evaluate((o) => o.read())
+      const { conversions, timeline } = await jobs.evaluate((read) => read(false))
       info.annotations.push({
         type: 'provisional',
-        description: JSON.stringify({ scenario, first, via, offer, refused: true }),
+        description: JSON.stringify({
+          scenario,
+          ...timing,
+          curvePaths: undefined,
+          drawn,
+          ...transport,
+          conversions,
+          timeline,
+          native,
+          feedback,
+          frames: frames.map(({ serial, bytes, ms, original }) => ({
+            serial,
+            bytes,
+            ms,
+            original,
+          })),
+        }),
       })
-    }
-    expect(enabled, 'No editable linear source while native was held').toBe(true)
-    await slider.scrollIntoViewIfNeeded()
-    const box = (await slider.boundingBox())!
-    const y = box.y + box.height / 2
-    const { duration } = scenario
-    if (!duration) await page.mouse.click(box.x + box.width * 0.63, y)
-    else {
-      await page.mouse.move(box.x + box.width * 0.53, y)
-      const start = performance.now()
-      await page.mouse.down()
-      try {
-        const steps = duration === 3000 ? 6 : 4
-        for (let i = 1; i < steps; i++) {
-          await wait(Math.max(0, start + (duration * i) / steps - performance.now()))
-          await page.mouse.move(box.x + box.width * (0.53 + i * 0.03), y)
-        }
-        await wait(Math.max(0, start + duration - performance.now()))
-        if (scenario.cancel) await page.keyboard.press('Escape')
-      } finally {
-        await page.mouse.up()
+      const { events, up, down, via, rollback, stale } = timing
+      expect(events.length).toBeGreaterThan(0)
+      if (scenario.hold?.startsWith('A-B-')) {
+        expect(events).toHaveLength(3)
+        expect(events[0].value).not.toBe(events[1].value)
+        expect(events[0].value === events[2].value).toBe(scenario.hold === 'A-B-A')
       }
-    }
-    if (scenario.order === 'ack-first') {
-      await expect.poll(() => ipc.evaluate((o) => o.accepted())).toBe(true)
-      await page.evaluate(
-        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-      )
-      if (scenario.interrupt) {
-        const saved = await history()
-        expect(saved.revision).toBe(revision + 1)
-        const { frames } = await ipc.evaluate((o) => o.read())
-        expect(frames.at(-1)?.bytes).toBeGreaterThan(0)
-        await trace.evaluate((t) => t.interrupt())
-        if (scenario.interrupt === 'resize') await setEditorContentSize(app, page, 1260, 810)
-        if (scenario.interrupt === 'switch') await select(win, 'alpine-lake.jpg').click()
-        if (scenario.interrupt === 'external')
-          await page.evaluate(
-            ({ id, rev }) => window.irodori.updateEdits(id, { contrast: 39 }, rev),
-            { id: photo.id, rev: saved.revision },
-          )
-        if (scenario.interrupt === 'device-loss') await trace.evaluate((t) => t.loseDevice())
-        await page.evaluate(
-          () =>
-            new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-        )
-        await ipc.evaluate((o) => o.deliver())
-        await page.evaluate(
-          () =>
-            new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-        )
-        await ipc.evaluate((o) => o.native())
-        if (scenario.interrupt === 'switch')
-          await expect(main).toHaveAttribute('aria-label', 'alpine-lake.jpg')
-        if (scenario.interrupt !== 'device-loss')
-          await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
-        await expect(page.locator('[data-fit-edit]')).toHaveCount(0)
-        expect(await trace.evaluate((t) => t.read().then((r) => r.stale))).toBe(0)
-        const current = await history()
-        expect(current.cursor).toBe(prior.cursor + (scenario.interrupt === 'external' ? 2 : 1))
+      expect(up).toBeGreaterThanOrEqual(down!)
+      expect(native).toBeGreaterThan(up!)
+      expect(timing.pixels).toMatch(/^[a-f0-9]{64}$/)
+      expect(timing.wrongBeforeFirst).toBe(0)
+      expect(timing.blank).toBe(0)
+      expect(stale).toBe(0)
+      if (scenario.preparation === 'cold') expect(via).toBe('interactive-fit')
+      else if (scenario.preparation === 'gpu') expect(via).toBe('gpu')
+      else {
+        expect(transport.diskHit).toBe(true)
+        expect(via).toBe('fit-cache')
+      }
+      if (scenario.cancel) {
+        expect(await history()).toEqual(prior)
+        expect(transport.writes).toBe(0)
         return
       }
-      await ipc.evaluate((o) => o.deliver())
+      expect(rollback, 'An accepted change returned to the old revision').toBe(0)
+      const final = events.at(-1)!
+      expect(transport.writes).toBe(1)
+      const current = await history()
+      expect(current.revision).toBe(revision + 1)
+      expect(current.cursor).toBe(prior.cursor + 1)
+      expect(current.settings.maskStack).toEqual(prior.settings.maskStack)
+      if (scenario.temperature)
+        expect(current.settings.whiteBalance).toMatchObject({ kelvin: final.value })
+      else expect(current.settings.exposureEv).toBe(final.value)
+      const undone = await page.evaluate(({ id, rev }) => window.irodori.undoEdit(id, rev), {
+        id: photo.id,
+        rev: current.revision,
+      })
+      expect(undone.settings).toEqual(prior.settings)
+    } finally {
+      await trace.evaluate((t) => t.close())
+      await trace.dispose()
     }
-    const feedback = scenario.cancel ? false : await until('feedback')
-    if (scenario.order === 'paint-first') {
-      expect(await ipc.evaluate((o) => o.accepted())).toBe(false)
-      await ipc.evaluate((o) => o.save())
-    }
-    await ipc.evaluate((o) => o.native())
-    const finalRevision = scenario.cancel ? revision : revision + 1
-    await expect(main).toHaveAttribute('data-presented-settings-revision', String(finalRevision), {
-      timeout: 60000,
-    })
-    await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 30000 })
-    await expect(main).toHaveAttribute('data-quality', 'normal')
-    await expect(page.locator('[data-fit-edit]')).toHaveCount(0)
-    await expect(page.locator('[data-samples="65536"]')).toHaveAttribute('data-pending', 'false')
-    await expect(
-      page.locator('#histogram svg[role="slider"][data-animating="false"] path[d]'),
-    ).toHaveCount(3)
-    const { curvePaths, start, ...timing } = await trace.evaluate((t) => t.read())
-    const native = await main.evaluate((c, t) => Number(c.dataset.nativeEditingReadyAt) - t, start)
-    const { frames, ...transport } = await ipc.evaluate((o) => o.read())
-    const { conversions, timeline } = await jobs.evaluate((read) => read(false))
-    info.annotations.push({
-      type: 'provisional',
-      description: JSON.stringify({
-        scenario,
-        ...timing,
-        ...transport,
-        conversions,
-        timeline,
-        native,
-        feedback,
-        frames: frames.map(({ serial, bytes, ms }) => ({ serial, bytes, ms })),
-      }),
-    })
-    const { events, up, down, via, rollback, stale } = timing
-    expect(events.length).toBeGreaterThan(0)
-    expect(new Set(events.map((e) => e.value)).size).toBe(events.length)
-    expect(up).toBeGreaterThanOrEqual(down!)
-    expect(native).toBeGreaterThan(up!)
-    expect(timing.pixels).toMatch(/^[a-f0-9]{64}$/)
-    expect(stale).toBe(0)
-    if (scenario.preparation === 'cold') expect(via).toBe('interactive-fit')
-    else if (scenario.preparation === 'gpu') expect(via).toBe('gpu')
-    else {
-      expect(transport.diskHit).toBe(true)
-      expect(via).toBe('fit-cache')
-    }
-    if (scenario.cancel) {
-      expect(await history()).toEqual(prior)
-      expect(transport.writes).toBe(0)
-      return
-    }
-    expect(feedback, 'No final paint before releasing the held native reply').toBe(true)
-    expect(rollback, 'An accepted change returned to the old revision').toBe(0)
-    const final = events.at(-1)!
-    if (scenario.order) expect(final.paint).toBeDefined()
-    if (final.serial !== undefined) {
-      const bins = frames.find((f) => f.serial === final.serial)?.bins
-      expect(bins).toHaveLength(3)
-      const max = Math.max(1, ...bins!.flat())
-      expect(curvePaths).toEqual(
-        bins!.map(
-          (channel) =>
-            `M0,96 ${channel.map((n, i) => `L${(i * 256) / channel.length},${96 - (n / max) * 94}`).join(' ')} L255,96Z`,
-        ),
-      )
-    }
-    expect(transport.writes).toBe(1)
-    const current = await history()
-    expect(current.revision).toBe(revision + 1)
-    expect(current.cursor).toBe(prior.cursor + 1)
-    expect(current.settings.maskStack).toEqual(prior.settings.maskStack)
-    if (scenario.temperature)
-      expect(current.settings.whiteBalance).toMatchObject({ kelvin: final.value })
-    else expect(current.settings.exposureEv).toBe(final.value)
-    const undone = await page.evaluate(({ id, rev }) => window.irodori.undoEdit(id, rev), {
-      id: photo.id,
-      rev: current.revision,
-    })
-    expect(undone.settings).toEqual(prior.settings)
   } finally {
-    await trace.evaluate((t) => t.close())
-    await trace.dispose()
+    await barrier.evaluate((g) => g.open())
+    await gate?.evaluate((g) => g.close())
+    await gate?.dispose()
+    await draft?.evaluate((o) => o.close())
+    await draft?.dispose()
     await jobs.evaluate((stop) => stop())
     await jobs.dispose()
     await ipc.evaluate((o) => o.close())
     await ipc.dispose()
+    await barrier.dispose()
   }
 }

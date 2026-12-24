@@ -17,6 +17,7 @@ import { photoVisibility, workingSet } from './photo-feedback.helpers'
 import { interruptSavedFit, rapidRaw } from './rapid-raw.helpers'
 import { rawTimeline } from './raw-timeline.helpers'
 import { selectColdFit } from './fit-paint.helpers'
+import { checkCachedGeometry } from './fit-geometry.helpers'
 import { earlyEdit, holdNative } from './early-edit.helpers'
 import { provisionalEdit, type ProvisionalScenario } from './provisional-raw.helpers'
 
@@ -228,6 +229,17 @@ for (const scenario of ['held', 'ordinary', 'cancel', 'temperature'] as const)
 
 test.describe('provisional RAW', () => {
   test.skip(process.platform !== 'darwin', 'The live linear Fit is a Mac capability.')
+  for (const change of ['stable', 'width', 'Retina', 'generation'] as const)
+    test(
+      `saved RAW hit before editable dispatch: ${change}`,
+      foregroundTest('Change a fenced cache hit during its browsing dwell with native held.'),
+      async ({ irodori }, info) => {
+        test.setTimeout(90000)
+        await setEditorContentSize(irodori.app, irodori.page, 1440, 900)
+        const { raw, saved } = await prepareEightMasks(irodori, false)
+        await checkCachedGeometry(irodori, info, raw, saved, change)
+      },
+    )
   for (const action of ['cancel', 'held'] as const) {
     test(
       `inactive mask Exposure ${action}`,
@@ -273,10 +285,32 @@ test.describe('provisional RAW', () => {
       scenarios.push({ preparation, duration: 100, temperature })
   for (const interrupt of ['resize', 'switch', 'external', 'device-loss'] as const)
     scenarios.push({ preparation: 'cold', duration: 0, order: 'ack-first', interrupt })
+  for (const temperature of [false, true]) {
+    scenarios.push({
+      preparation: 'cold',
+      duration: 0,
+      order: 'ack-first',
+      hold: 'policy',
+      temperature,
+    })
+    for (const hold of ['A-B-A', 'A-B-C'] as const)
+      for (const order of ['ack-first', 'paint-first'] as const)
+        scenarios.push({ preparation: 'cold', duration: 0, order, hold, temperature })
+  }
+  scenarios.push({ preparation: 'cold', duration: 0, hold: 'A-B-A', cancel: true })
+  for (const preparation of ['cold', 'automatic', 'disk', 'gpu'] as const) {
+    scenarios.push({ preparation, duration: 100, ungated: true })
+    if (preparation !== 'cold') scenarios.push({ preparation, duration: 100, intent: 'pointer' })
+  }
+  for (const intent of ['hover', 'focus', 'keyboard'] as const)
+    scenarios.push({ preparation: 'automatic', duration: 100, intent })
   for (const scenario of scenarios) {
-    const { preparation, duration, temperature, order, cancel, interrupt } = scenario
+    const { preparation, duration, temperature, order, cancel, interrupt, hold, intent, ungated } =
+      scenario
+    const label = `${preparation} ${temperature ? 'WB' : 'Exposure'} ${duration ? `${duration}ms` : 'click'} ${interrupt ?? order ?? (cancel ? 'cancel' : 'release')}`
+    const probe = hold ?? intent ?? (ungated ? 'ungated' : undefined)
     test(
-      `${preparation} ${temperature ? 'WB' : 'Exposure'} ${duration ? `${duration}ms` : 'click'} ${interrupt ?? order ?? (cancel ? 'cancel' : 'release')}`,
+      probe ? `control ${probe} ${label}` : label,
       foregroundTest('Observe a trusted pointer release on a real cached or cold edited RAW.'),
       async ({ irodori }, info) => {
         test.setTimeout(120000)
@@ -996,7 +1030,12 @@ function omitFitHint(app: ElectronApplication, id: string) {
   }, id)
 }
 
-async function prepareEightMasks(irodori: DesktopSession, withDepth: boolean, singleStage = false) {
+async function prepareEightMasks(
+  irodori: DesktopSession,
+  withDepth: boolean,
+  singleStage = false,
+  original = 'tests/fixtures/sony-zv1.ARW',
+) {
   const { page } = irodori
   await requireEditorPreviewFeature(page, 'presentation-cache')
   await page.evaluate(async () => {
@@ -1006,12 +1045,12 @@ async function prepareEightMasks(irodori: DesktopSession, withDepth: boolean, si
   await importPhotos(
     irodori.app,
     page,
-    ['tests/fixtures/photos/alpine-lake.jpg', 'tests/fixtures/sony-zv1.ARW'],
+    ['tests/fixtures/photos/alpine-lake.jpg', original],
     false,
     'renderer',
   )
-  const raw = (await page.evaluate(() => window.irodori.listPhotos())).photos.find(
-    (p) => p.filename === 'sony-zv1.ARW',
+  const raw = (await page.evaluate(() => window.irodori.listPhotos())).photos.find((p) =>
+    p.filename.endsWith('.ARW'),
   )!
   await activateButton(page.getByRole('button', { name: 'Select alpine-lake.jpg', exact: true }))
   await expect(page.getByTestId('main-preview')).toHaveAttribute('data-editing', 'ready', {
@@ -1719,8 +1758,21 @@ async function damagedParent(irodori: DesktopSession, info: TestInfo, missing: b
 test('three new RAW blur saves match forced sensor preparations after a warm projection', async ({
   irodori,
 }, info) => {
+  await checkDepthSaves(irodori, info)
+})
+
+if (process.env.IRODORI_SONY_DEPTH === '1')
+  for (const file of [
+    'carpet-high-iso/originals/DSC03483.ARW',
+    'forest-bracket/originals/DSC03278.ARW',
+  ])
+    test(`Depth parent comparison on ${file}`, async ({ irodori }, info) => {
+      await checkDepthSaves(irodori, info, `assets/tests/images/raw/sony-zv-1a/${file}`)
+    })
+
+async function checkDepthSaves(irodori: DesktopSession, info: TestInfo, original?: string) {
   test.setTimeout(180000)
-  const { raw } = await prepareEightMasks(irodori, true, true)
+  const { raw } = await prepareEightMasks(irodori, true, true, original)
   const { page } = irodori
   const memory = await workingSet(irodori)
   const samples = []
@@ -1811,7 +1863,7 @@ test('three new RAW blur saves match forced sensor preparations after a warm pro
     await memory.dispose()
     info.annotations.push({
       type: 'depth-saves',
-      description: JSON.stringify({ peakKiB, samples }),
+      description: JSON.stringify({ peakKiB, samples, source: raw.filename }),
     })
   }
   for (const { warm, fresh } of samples) {
@@ -1821,7 +1873,7 @@ test('three new RAW blur saves match forced sensor preparations after a warm pro
     expect(fresh.diagnostics?.timings?.workerDepthParentMs).toBeUndefined()
     expect(fresh.diagnostics?.timings?.workerSensorSourceMs).toBeGreaterThanOrEqual(0)
   }
-})
+}
 
 async function checkColdFit(irodori: DesktopSession, withDepth: boolean) {
   test.setTimeout(withDepth ? 180000 : 110000)
