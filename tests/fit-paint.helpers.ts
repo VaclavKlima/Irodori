@@ -52,16 +52,27 @@ export function fitPaint() {
       .map((element) => {
         const d = element.dataset
         const early = d.testid === 'edited-view'
+        // The presentation cache publishes an independent receipt before
+        // native upload. Never join its source to a later native serial.
+        const cached =
+          d.testid === 'main-preview' && !!d.cachedFencedAt && !d.presentedSourceIdentity
         const source = early
           ? d.photoId
-          : (d.presentedSourceIdentity ?? d.src)?.match(/\/library\/([^/]+)\//)?.[1]
+          : (cached ? d.cachedSourceIdentity : (d.presentedSourceIdentity ?? d.src))?.match(
+              /\/library\/([^/]+)\//,
+            )?.[1]
         return {
           element,
           source: source ?? '',
           revision:
-            (early ? d.revision : (d.presentedSettingsRevision ?? d.frameGeometryRevision)) ?? '',
-          generation: d.targetGeneration ?? '',
-          serial: (early ? d.fencedAt : d.presentationSerial) ?? '',
+            (early
+              ? d.revision
+              : cached
+                ? d.cachedSettingsRevision
+                : (d.presentedSettingsRevision ?? d.frameGeometryRevision)) ?? '',
+          generation: (cached ? d.cachedTargetGeneration : d.targetGeneration) ?? '',
+          serial:
+            (early ? d.fencedAt : cached ? d.cachedPresentationSerial : d.presentationSerial) ?? '',
           geometry: [
             element.clientWidth,
             element.clientHeight,
@@ -69,9 +80,10 @@ export function fitPaint() {
             element.getAttribute('height'),
             devicePixelRatio,
           ].join(':'),
-          via: early ? d.cache : 'native',
+          via: early ? d.cache : cached ? 'gpu' : 'native',
           completed:
             early ||
+            cached ||
             (d.testid === 'main-preview' &&
               d.quality === 'normal' &&
               d.completedEditSerial === d.requestedSerial),

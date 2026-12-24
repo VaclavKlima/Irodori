@@ -199,7 +199,15 @@ async function traceSelection(
           document.querySelectorAll<HTMLLabelElement>('[data-testid="adjustments-panel"] label'),
         ).find((l) => l.textContent === (temperature ? 'Temperature' : 'Exposure'))?.control as
           HTMLInputElement | undefined
-      const generation = String((await window.irodori.getDisplayState()).generation)
+      let generation = String((await window.irodori.getDisplayState()).generation)
+      const generations = [generation]
+      const stopDisplay = window.irodori.onDisplayState((target) => {
+        if (String(target.generation) === generation) return
+        generation = String(target.generation)
+        generations.push(generation)
+      })
+      const unexpected = new Set<string>()
+      const states: { at: number; state: string }[] = []
       const events: TrustedPoint[] = []
       const start = performance.now()
       const now = () => performance.now() - start
@@ -212,6 +220,24 @@ async function traceSelection(
       let dispatch: number | undefined, intent: number | undefined
       let raf = 0
       const previous = witness.surfaces()
+      // On a deliberate switch to a raster the painted canvas is re-keyed
+      // as bitmap-handoff. Retain the source of that exact DOM node, not
+      // the selected ID (which would also bless a wrong-photo handoff).
+      const bitmapSources = new WeakMap<Element, string>()
+      const bitmapObserver = new MutationObserver((records) => {
+        for (const record of records) {
+          const source = record.oldValue?.match(/^irodori-photo:\/\/library\/([^/]+)\//)?.[1]
+          if (source && record.target instanceof HTMLCanvasElement)
+            bitmapSources.set(record.target, source)
+        }
+      })
+      // The viewport itself can remount on intentional navigation.
+      bitmapObserver.observe(document.documentElement, {
+        subtree: true,
+        attributes: true,
+        attributeOldValue: true,
+        attributeFilter: ['data-src'],
+      })
       let wrongBeforeFirst = 0
       const uploads: { at: number; ms: number; bytes: number }[] = []
       const write = GPUQueue.prototype.writeTexture
@@ -294,6 +320,25 @@ async function traceSelection(
       const tick = () => {
         const at = now()
         const frames = witness.surfaces()
+        for (const f of frames) {
+          if (!f.source && f.element.dataset.testid === 'bitmap-handoff')
+            f.source = bitmapSources.get(f.element) ?? ''
+          if (!f.source && f.element instanceof HTMLImageElement)
+            f.source =
+              f.element.currentSrc.match(/^irodori-photo:\/\/library\/([^/]+)\//)?.[1] ?? ''
+        }
+        if (first !== undefined && states.length < 40) {
+          const d = document.querySelector<HTMLElement>('[data-testid="main-preview"]')?.dataset
+          const state = [
+            range()?.disabled,
+            d?.editing,
+            d?.gesturing,
+            d?.presentedSettingsRevision,
+            d?.textureDrawStage,
+            frames.map((f) => `${f.via}:${f.revision}`).join(','),
+          ].join('/')
+          if (states.at(-1)?.state !== state) states.push({ at, state })
+        }
         const request = Number(
           document.querySelector<HTMLElement>('[data-testid="main-preview"]')?.dataset
             .sourceRequestStartedAt,
@@ -325,6 +370,18 @@ async function traceSelection(
         }
         if (first !== undefined && ready === undefined && range()?.disabled === false) ready = at
         if (first !== undefined) {
+          for (const f of frames)
+            if (f.source !== switchTo && (f.source !== id || f.generation !== generation)) {
+              unexpected.add(
+                [
+                  f.element.dataset.testid,
+                  f.source === id ? 'selected' : f.source ? 'other' : 'unknown',
+                  f.generation,
+                  generation,
+                  f.revision,
+                ].join('/'),
+              )
+            }
           const edit = visible ? JSON.parse(canvas.dataset.fitEdit!) : undefined
           const point = observer.sample(
             at,
@@ -389,6 +446,9 @@ async function traceSelection(
           down,
           ...observer.read(now()),
           wrongBeforeFirst,
+          unexpected: [...unexpected],
+          generations,
+          states,
           adopted,
           dispatch,
           intent,
@@ -410,6 +470,8 @@ async function traceSelection(
         close() {
           GPUQueue.prototype.writeTexture = write
           GPUBuffer.prototype.getMappedRange = map
+          bitmapObserver.disconnect()
+          stopDisplay()
           stop()
           cancelAnimationFrame(raf)
           window.removeEventListener('input', input, true)
@@ -625,7 +687,21 @@ export async function provisionalEdit(
             }
           } else await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
           await expect(page.locator('[data-fit-edit]')).toHaveCount(0)
-          expect(await trace.evaluate((t) => t.read().then((r) => r.stale))).toBe(0)
+          const { stale, rollback, blank, unexpected, generations } = await trace.evaluate((t) =>
+            t.read(),
+          )
+          info.annotations.push({
+            type: 'fit-interruption',
+            description: JSON.stringify({
+              scenario,
+              stale,
+              rollback,
+              blank,
+              unexpected,
+              generations,
+            }),
+          })
+          expect(stale, JSON.stringify(unexpected)).toBe(0)
           const current = await history()
           expect(current.cursor).toBe(prior.cursor + (scenario.interrupt === 'external' ? 2 : 1))
           return
@@ -676,6 +752,26 @@ export async function provisionalEdit(
       }
       await ipc.evaluate((o) => o.native())
       const finalRevision = scenario.cancel ? revision : revision + 1
+      if (scenario.ungated) {
+        const { writes } = await ipc.evaluate((o) => o.read())
+        const { events, up, down, states, dispatch, adopted, ready, first, via } = before
+        info.annotations.push({
+          type: 'ungated-release',
+          description: JSON.stringify({
+            scenario,
+            writes,
+            states,
+            events,
+            up,
+            down,
+            dispatch,
+            adopted,
+            ready,
+            first,
+            via,
+          }),
+        })
+      }
       await expect(main).toHaveAttribute(
         'data-presented-settings-revision',
         String(finalRevision),

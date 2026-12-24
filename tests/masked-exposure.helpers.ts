@@ -102,6 +102,19 @@ async function observeDrag(
           if (bitmap === initial && viewport.dataset.resolution === 'updating') heldFrames++
         }
         if (
+          hdr &&
+          maskedTextureKey &&
+          !up &&
+          c === initial &&
+          state === 'main' &&
+          c.dataset.preparedMaskKey === maskedTextureKey &&
+          c.dataset.presentedSourceIdentity === presentedSourceIdentity &&
+          c.dataset.targetGeneration === targetGeneration &&
+          c.dataset.presentedSettingsRevision === String(revision - 1) &&
+          viewport.dataset.resolution === 'updating'
+        )
+          heldFrames++
+        if (
           maskedTextureKey &&
           c?.dataset.preparedMaskKey === maskedTextureKey &&
           Number(c.dataset.exposure) !== 0
@@ -212,7 +225,7 @@ async function observeDrag(
               d.targetGeneration === targetGeneration)) &&
           (draft ||
             !maskedTextureKey ||
-            (d.preparedMaskState === 'ready' &&
+            ((hdr ? d.textureDrawStage === 'presented' : d.preparedMaskState === 'ready') &&
               !!d.maskedTextureKey &&
               d.preparedMaskKey === d.maskedTextureKey &&
               d.maskedTextureKey !== maskedTextureKey))
@@ -275,6 +288,7 @@ async function observeDrag(
         subtree: true,
         attributes: true,
         attributeFilter: [
+          'data-texture-draw-stage',
           'data-presentation-serial',
           'data-texture-draft',
           'data-requested-serial',
@@ -578,7 +592,7 @@ export async function measureMaskedExposure(
       if (texture === true) {
         expect(hiddenFrames).toBe(0)
         expect(heldFrames).toBeGreaterThan(0)
-      }
+      } else expect.soft(heldFrames).toBeGreaterThan(0)
       expect(staleTextureDraws).toBe(0)
       await expect(canvas).not.toHaveAttribute('data-texture-draft', /.+/)
       await expect(canvas).not.toHaveAttribute('data-masked-texture-key', key!)

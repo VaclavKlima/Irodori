@@ -51,7 +51,10 @@ export async function navigationReady(page: Page, photoId: string, revision: num
               context.revision === revision &&
               context.workspaceTarget.targetGeneration === target.generation &&
               (!d.maskedTextureKey ||
-                (d.maskedTextureKey === d.preparedMaskKey && d.preparedMaskState === 'ready')) &&
+                (d.maskedTextureKey === d.preparedMaskKey &&
+                  (d.backend === 'webgpu-hdr'
+                    ? d.textureDrawStage === 'presented'
+                    : d.preparedMaskState === 'ready'))) &&
               (d.backend !== 'webgpu-hdr' ||
                 (!!d.requestedSerial &&
                   d.requestedSerial === d.completedEditSerial &&
@@ -139,7 +142,8 @@ export async function navigationObserver(page: Page) {
             d.quality === 'normal' &&
             d.presentedPolicy === 'reference')) &&
         (!d.maskedTextureKey ||
-          (d.maskedTextureKey === d.preparedMaskKey && d.preparedMaskState === 'ready'))
+          (d.maskedTextureKey === d.preparedMaskKey &&
+            (hdr ? d.textureDrawStage === 'presented' : d.preparedMaskState === 'ready')))
       )
     }
     const changes: { at: number; state: Snapshot }[] = []
