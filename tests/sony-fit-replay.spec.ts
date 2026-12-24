@@ -406,16 +406,14 @@ test('selected post-Detail Fit: retained versus reacquired on intent', async () 
     await acquire(true)
     expect(new Set(samples.map((s) => s.hash)).size).toBe(1)
     expect(new Set(samples.map((s) => s.graph)).size).toBe(1)
-    test
-      .info()
-      .annotations.push({
-        type: 'fit-acquisition',
-        description: JSON.stringify({
-          samples,
-          reserve: FIT_REDISPLAY_RESERVE,
-          adapter: (await owner.mergeDevice()).adapter,
-        }),
-      })
+    test.info().annotations.push({
+      type: 'fit-acquisition',
+      description: JSON.stringify({
+        samples,
+        reserve: FIT_REDISPLAY_RESERVE,
+        adapter: (await owner.mergeDevice()).adapter,
+      }),
+    })
   } finally {
     await releaseFit()
     owner.close()
