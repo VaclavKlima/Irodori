@@ -37,6 +37,41 @@ export class GpuResourceBudgetError extends Error {
 }
 
 export const GPU_RENDER_ID = 'bayer-ahd-srgb-gpu-2'
+
+// Keep the admission model tied to the actual normalized RAW allocations.
+// The two float textures can overlap; the demosaic buffers, correction
+// bindings and mapped readback ring cannot all be live at once.
+const rawUniformBytes = 288
+const histogramBytes = 3 * 8192 * 4
+const lensUniformBytes = 80
+const labCurveEntries = 65536
+const floatPitch = (width: number) => Math.ceil((width * 16) / 256) * 256
+function normalizedRawPeak(
+  source: RawSource,
+  correction: CorrectionPlan,
+  stripePixels: number,
+  captureOnly: boolean,
+) {
+  const linear = floatPitch(source.width) * source.height
+  const bindings = rawUniformBytes + histogramBytes + 4 + 4
+  const demosaic =
+    linear +
+    bindings +
+    Math.ceil(source.pixels.byteLength / 4) * 4 +
+    stripePixels * 80 +
+    labCurveEntries * 4
+  const pitch = floatPitch(correction.width)
+  // The lens uniform and LUT survive until cleanup. The corrected-texture
+  // fence precedes capture; the consumer admits its own retained resources
+  // on top of this peak and the renderer's frozen reservation.
+  const corrected =
+    linear + pitch * correction.height + lensUniformBytes + correction.lut.byteLength
+  const readback = captureOnly
+    ? 0
+    : pitch * Math.min(64, correction.height) * (correction.height > 64 ? 2 : 1)
+  return Math.max(demosaic, corrected + Math.max(bindings, readback))
+}
+
 export interface GpuFrame {
   mergeReduced?: Float32Array
   gpuBytes?: number
@@ -340,28 +375,38 @@ export class RawGpuRenderer {
           correction.lut.byteLength +
           mergeReservedBytes
         : 0
-    const estimatedBytes =
-      Math.max(
-        (consumer
-          ? bytes * 4 +
-            source.pixels.byteLength +
-            stripePixels * 80 +
-            623072 +
-            consumer.reservedBytes
-          : Math.max(
-              bytes * 6 + source.pixels.byteLength + stripePixels * 80,
-              correction ? bytes * 9 + source.pixels.byteLength : 0,
-              exportLinear ? bytes * 12 + height * 256 : 0,
-            )) + mergeReservedBytes,
-        nativeMergeBytes,
-      ) + colourBytes
+    const normalized =
+      source.normalization && correction && exportLinear && !cameraOnly && !merge && !consumer
+    const estimatedBytes = normalized
+      ? normalizedRawPeak(source, correction, stripePixels, !!firstSurface?.captureOnly)
+      : Math.max(
+          (consumer
+            ? bytes * 4 +
+              source.pixels.byteLength +
+              stripePixels * 80 +
+              623072 +
+              consumer.reservedBytes
+            : Math.max(
+                bytes * 6 + source.pixels.byteLength + stripePixels * 80,
+                correction ? bytes * 9 + source.pixels.byteLength : 0,
+                exportLinear ? bytes * 12 + height * 256 : 0,
+              )) + mergeReservedBytes,
+          nativeMergeBytes,
+        ) + colourBytes
     if (
       !Number.isSafeInteger(estimatedBytes) ||
       estimatedBytes > 1024 ** 3 ||
-      bytes * 4 > device.limits.maxBufferSize ||
-      Math.max(width, height) > device.limits.maxTextureDimension2D ||
-      Math.max(bytes, source.pixels.byteLength, stripePixels * 32) >
-        device.limits.maxStorageBufferBindingSize
+      Math.max(bytes * 4, Math.ceil(source.pixels.byteLength / 4) * 4, stripePixels * 32) >
+        device.limits.maxBufferSize ||
+      Math.max(width, height, correction?.width ?? 0, correction?.height ?? 0) >
+        device.limits.maxTextureDimension2D ||
+      Math.max(
+        bytes,
+        Math.ceil(source.pixels.byteLength / 4) * 4,
+        stripePixels * 32,
+        labCurveEntries * 4,
+        correction?.lut.byteLength ?? 0,
+      ) > device.limits.maxStorageBufferBindingSize
     )
       throw new Error('This photo exceeds the GPU processing memory limit.')
     merge?.observeGpuBytes?.(estimatedBytes)
@@ -439,7 +484,7 @@ export class RawGpuRenderer {
     try {
       const upload = performance.now()
       const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-      const uniform = makeBuffer(288, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
+      const uniform = makeBuffer(rawUniformBytes, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
       const colourBuffer = creative
         ? makeBuffer(colourBytes, storage, packCreativeColor(colour!))
         : undefined
@@ -448,14 +493,14 @@ export class RawGpuRenderer {
       const rgb = makeBuffer(stripePixels * 32, storage)
       const lab = makeBuffer(stripePixels * 32, storage)
       const homo = makeBuffer(stripePixels * 8, storage)
-      const histogram = makeBuffer(3 * 8192 * 4, storage | GPUBufferUsage.COPY_SRC)
+      const histogram = makeBuffer(histogramBytes, storage | GPUBufferUsage.COPY_SRC)
       // Normalized sources skip SDR display; keep one u32 for its unused runtime-array bindings.
       const output = makeBuffer(
         consumer || source.normalization ? 4 : bytes,
         storage | GPUBufferUsage.COPY_SRC,
       )
       const curve = makeBuffer(source.normalization ? 4 : 65536 * 4, storage)
-      const cbrt = new Float32Array(65536)
+      const cbrt = new Float32Array(labCurveEntries)
       for (let i = 0; i < cbrt.length; i++) {
         const r = Math.fround(i / 65535)
         cbrt[i] =
@@ -506,7 +551,7 @@ export class RawGpuRenderer {
           }),
         ]),
       )
-      const params = new ArrayBuffer(288)
+      const params = new ArrayBuffer(rawUniformBytes)
       const ints = new Uint32Array(params),
         floats = new Float32Array(params)
       ints.set([width, height, source.rawWidth, source.flip, source.left, source.top, 0, rows])
@@ -799,7 +844,7 @@ export class RawGpuRenderer {
             GPUTextureUsage.TEXTURE_BINDING |
             GPUTextureUsage.COPY_SRC,
         })
-        const lensParams = new ArrayBuffer(80)
+        const lensParams = new ArrayBuffer(lensUniformBytes)
         new Uint32Array(lensParams).set([
           width,
           height,
@@ -825,7 +870,7 @@ export class RawGpuRenderer {
           new Float32Array(lensParams).set(matrix, 8)
         }
         const lensUniform = makeBuffer(
-          80,
+          lensUniformBytes,
           GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
           new Uint8Array(lensParams),
         )
@@ -938,13 +983,13 @@ export class RawGpuRenderer {
       let working: WorkingFrame | undefined
       if (exportLinear) {
         for (const resource of [output, curve, histogram, uniform]) resource.destroy()
-        const rowBytes = Math.ceil((outWidth * 16) / 256) * 256
+        const rowBytes = floatPitch(outWidth)
         if (source.normalization) {
           const orientedWidth = source.flip & 4 ? outHeight : outWidth
           const pixels = new Float32Array(outWidth * outHeight * 4)
           timings.hdrReadbackMapMs = 0
           let orientationMs = 0
-          // Both slots fit within the existing full readback GPU allowance.
+          // Both simultaneous mapped slots are charged by normalizedRawPeak.
           const slots = Array.from({ length: outHeight > 64 ? 2 : 1 }, () =>
             makeBuffer(
               rowBytes * Math.min(64, outHeight),
