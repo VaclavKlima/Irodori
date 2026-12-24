@@ -148,6 +148,7 @@ import {
   type PhotoWhiteBalanceProposal,
   type WhiteBalanceSample,
 } from '../shared/white-balance-picker'
+import { whiteBalanceMatrix } from '../shared/white-balance'
 import type { WorkspaceChange } from '../shared/workspace'
 import { BrowseStore } from './browse'
 import {
@@ -2961,8 +2962,8 @@ export class PhotoLibrary {
     for (const kind of correctionKinds)
       if (patch.lens?.[kind] !== undefined && !data.metadata.lensProfile[kind])
         throw new Error('This correction is unavailable.')
-    if (patch.whiteBalance?.mode === 'custom' && !data.metadata.whiteBalance)
-      throw new Error('White balance is unavailable for this camera.')
+    if (patch.whiteBalance?.mode === 'custom')
+      whiteBalanceMatrix(patch.whiteBalance, data.metadata.whiteBalance)
     const settings = mergeEditPatch(history.settings, patch)
     if (JSON.stringify(settings) === JSON.stringify(history.settings)) {
       if (application)

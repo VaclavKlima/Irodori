@@ -10,6 +10,8 @@ import { preparedMaskStackContext } from '../src/main/processing/prepared-mask-s
 import { neutralAdjustments, srgbTransform } from '../src/shared/adjustments'
 import { automaticLensSettings } from '../src/shared/lens'
 import { DEFAULT_RESOURCE_SETTINGS, resolveResourcePolicy } from '../src/shared/resource-policy'
+import { textureGridFits } from '../src/shared/texture-grid'
+import { textureFitsWithDisplay } from '../src/main/preview-types'
 
 // Probe the real admission branch without allocating camera data or creating
 // a device. Stop before the first error scope; this is not GPU evidence.
@@ -205,7 +207,7 @@ test('native HDR and ordered Texture still apply their separate downstream limit
   await expect(render(6240, 4160)).rejects.toThrow(/HDR processing memory limit/)
   await expect(render(8192, 3008)).rejects.toMatchObject({ code: 'EEXIST' })
   await expect(render(8192, 3009)).rejects.toThrow(/HDR processing memory limit/)
-  // The same parent-grid gate applies to all three processing domains.
+  // Raster parents keep their original grid ceiling.
   const texture = (width: number, height: number) =>
     preparedMaskStackContext({
       domain: 'raster',
@@ -224,4 +226,31 @@ test('native HDR and ordered Texture still apply their separate downstream limit
     })
   expect(texture(6000, 4000)).toMatch(/^[a-f0-9]{64}$/)
   expect(() => texture(6000, 4001)).toThrow(/Invalid prepared mask stack parent/)
+})
+
+test('larger scene-linear Texture needs an aligned HDR plane, strip and full overlapping budgets', () => {
+  const supported = process.platform === 'darwin' && process.arch === 'arm64'
+  expect(textureGridFits(6080, 4048, false)).toBe(false)
+  expect(textureGridFits(6080, 4048, true)).toBe(supported)
+  expect(textureGridFits(6048, 4032, true)).toBe(supported)
+  expect(textureGridFits(6240, 4160, true)).toBe(false)
+  expect(textureGridFits(8192, 3008, true)).toBe(supported)
+  expect(textureGridFits(8192, 3009, true)).toBe(false)
+  expect(textureGridFits(8193, 3008, true)).toBe(false)
+  const image = { width: 6080, height: 4048 }
+  const pixels = image.width * image.height
+  const ram = pixels * 200 + 768 * 1024 ** 2
+  const gpu = pixels * 128 + 512 * 1024 ** 2
+  const admit = (ramBytes: number, vramBytes: number) =>
+    textureFitsWithDisplay(image, {
+      policy: {
+        ...policy,
+        ram: { ...policy.ram, effectiveBytes: ram + 123 },
+        vram: { ...policy.vram, effectiveBytes: gpu + 456 },
+      },
+      reservation: { ramBytes, vramBytes },
+    })
+  expect(admit(123, 456)).toBe(true)
+  expect(admit(124, 456)).toBe(false)
+  expect(admit(123, 457)).toBe(false)
 })

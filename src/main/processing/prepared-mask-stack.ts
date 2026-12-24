@@ -14,6 +14,7 @@ import {
   type MaskGeometry,
 } from '../../shared/mask-geometry'
 import { frameByteLength, MAX_FRAME_BYTES } from '../../shared/preview-frame'
+import { textureGridFits } from '../../shared/texture-grid'
 import type { DetailAdmission } from '../../shared/detail-resources'
 import type { WorkingAsset } from '../working-assets'
 import { validateDetailTransform } from './detail-identity'
@@ -108,7 +109,7 @@ function parentData(parent: PreparedMaskStackParent, domain: PreparedMaskStackCo
     !['raster', 'scene-linear', 'authored-hdr'].includes(domain) ||
     asset.byteLength !== frameByteLength(asset.width, asset.height) * 4 ||
     asset.byteLength > MAX_FRAME_BYTES ||
-    asset.width * asset.height > 24_000_000 ||
+    !textureGridFits(asset.width, asset.height, domain === 'scene-linear') ||
     (domain === 'raster'
       ? Boolean(asset.hdr)
       : !asset.hdr || Boolean(asset.hdr.source?.display) !== (domain === 'authored-hdr'))

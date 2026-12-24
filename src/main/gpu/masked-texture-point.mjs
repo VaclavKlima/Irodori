@@ -10,6 +10,7 @@ import { packToneCurves } from '../../shared/tone-curves-gpu.ts'
 import { exportPrecisionData } from '../export/precision-wgsl.ts'
 import { maskBaseAtlasPlan, packLocalMasks } from '../../shared/masks-gpu.ts'
 import { validateExportAdmission } from '../../shared/export-resources.ts'
+import { textureGridFits } from '../../shared/texture-grid.ts'
 import { prepareNativeMaskEdges } from '../mask-edges/native.ts'
 import { createMaskBaseAtlas } from './mask-bases.ts'
 import { createTextureGpu } from './masked-texture.mjs'
@@ -24,11 +25,7 @@ const copyWords = (data) => new Uint32Array(data.buffer, data.byteOffset, data.b
 function shape(job) {
   const { width, height } = job
   check(
-    Number.isSafeInteger(width) &&
-      Number.isSafeInteger(height) &&
-      width > 0 &&
-      height > 0 &&
-      width * height <= 24000000,
+    textureGridFits(width, height, job.domain === 'scene-linear'),
     'invalid/oversized native grid; no lower-resolution retry',
   )
   return width * height

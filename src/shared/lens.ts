@@ -2,7 +2,7 @@ import type { WhiteBalanceProfile } from './white-balance'
 import type { AdjustmentParameters } from './adjustments'
 import type { DisplayTransform } from './adjustments'
 import type { ProcessingIdentity, HdrWorkingAsset } from './hdr'
-export const PROCESSING_METADATA_VERSION = 4
+export const PROCESSING_METADATA_VERSION = 5
 export const correctionKinds = ['distortion', 'vignetting', 'chromaticAberration'] as const
 export type CorrectionKind = (typeof correctionKinds)[number]
 export type LensSettings = Record<CorrectionKind, boolean>

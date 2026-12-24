@@ -3,6 +3,7 @@
 import { RawGpuRenderer } from './raw-renderer.ts'
 import { detailLuminance } from '../../shared/spatial-detail.ts'
 import { localMasksWgsl, packLocalMasks } from '../../shared/masks-gpu.ts'
+import { textureGridFits } from '../../shared/texture-grid.ts'
 
 const shader = `
 struct Params { inputSize:vec4u, outputSize:vec4u, controls:vec4f, luminance:vec4f }
@@ -226,11 +227,7 @@ export async function createTextureGpu(borrowed) {
       await discard()
       const { data, width, height, admission, resident } = job
       if (
-        !Number.isSafeInteger(width) ||
-        !Number.isSafeInteger(height) ||
-        width < 1 ||
-        height < 1 ||
-        width * height > 24000000 ||
+        !textureGridFits(width, height, !!resident && job.primaries === 'rec2020') ||
         (resident
           ? !borrowed ||
             resident.source.size !== width * height * 16 ||

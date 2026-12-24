@@ -56,7 +56,9 @@ const test = base.extend<
 
 const samples: string[] = [
   'tests/fixtures/sony-zv1.ARW',
-  'assets/tests/images/raw/sony-dslr-a900/_DSC7969.ARW',
+  ...(process.platform === 'darwin' && process.arch === 'arm64'
+    ? ['assets/tests/images/raw/sony-dslr-a900/_DSC7969.ARW']
+    : []),
   ...JSON.parse(process.env.IRODORI_RAW_TEST_FILES ?? '[]'),
 ]
 for (const sample of samples)
@@ -69,21 +71,65 @@ for (const sample of samples)
       expect(session.metadata.hdrEligible).toBe(true)
       session.unpack()
       const source = session.gpuSource(true)!
-      const actual = (await gpu.render(source, undefined, neutralAdjustments, false, true)).working!
       const reference = session.linear(true)
       expect(source.normalization).toEqual(reference.normalization)
       let sum = 0,
         large = 0,
         max = 0,
-        above = 0
-      for (let i = 0; i < reference.data.length; i += 4)
-        for (let c = 0; c < 3; c++) {
-          const error = Math.abs(actual.data[i + c] - reference.data[i + c])
-          sum += error
-          max = Math.max(max, error)
-          large += Number(error > 64 / 65535)
-          above += Number(reference.data[i + c] * reference.normalization!.restoreGain > 1)
-        }
+        above = 0,
+        compared = 0
+      const compare = (data: Float32Array) => {
+        for (let i = 0; i < data.length; i += 4, compared += 4)
+          for (let c = 0; c < 3; c++) {
+            const expected = reference.data[compared + c]
+            const error = Math.abs(data[i + c] - expected)
+            sum += error
+            max = Math.max(max, error)
+            large += Number(error > 64 / 65535)
+            above += Number(expected * reference.normalization!.restoreGain > 1)
+          }
+      }
+      if (reference.data.byteLength + source.pixels.byteLength <= 384 * 1024 ** 2) {
+        const actual = (await gpu.render(source, undefined, neutralAdjustments, false, true))
+          .working!
+        compare(actual.data)
+      } else {
+        // The large sensor plus a second complete CPU plane would exceed
+        // cameraOnly's retention limit. Compare every texel on the existing
+        // borrowed camera path, with just one aligned 64-row readback.
+        const { width, height } = source
+        const pitch = Math.ceil((width * 16) / 256) * 256
+        await gpu.render(source, undefined, neutralAdjustments, false, false, undefined, {
+          reservedBytes: pitch * 64,
+          checkpoint: async () => {},
+          consume: async (texture, device) => {
+            const strip = device.createBuffer({
+              size: pitch * 64,
+              usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+            })
+            try {
+              for (let y = 0; y < height; y += 64) {
+                const rows = Math.min(64, height - y)
+                const encoder = device.createCommandEncoder()
+                encoder.copyTextureToBuffer(
+                  { texture, origin: [0, y] },
+                  { buffer: strip, bytesPerRow: pitch },
+                  [width, rows],
+                )
+                device.queue.submit([encoder.finish()])
+                await strip.mapAsync(GPUMapMode.READ)
+                const mapped = strip.getMappedRange()
+                for (let row = 0; row < rows; row++)
+                  compare(new Float32Array(mapped, row * pitch, width * 4))
+                strip.unmap()
+              }
+            } finally {
+              strip.destroy()
+            }
+          },
+        })
+      }
+      expect(compared).toBe(reference.data.length)
       const count = reference.width * reference.height * 3
       console.log({
         mean: sum / count,

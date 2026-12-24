@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import type { AdjustmentParameters, DisplayTransform } from '../../shared/adjustments'
 import type { DetailAdmission } from '../../shared/detail-resources'
 import { validateExportAdmission } from '../../shared/export-resources'
+import { textureGridFits } from '../../shared/texture-grid'
 import { hasMaskAdjustments, maskCapabilities, type PreparedMaskCoverage } from '../../shared/masks'
 import { maskEdgeMemoryPlan } from '../../shared/mask-edges'
 import { activeNativeMaskEdges } from '../mask-edges/native'
@@ -181,9 +182,7 @@ export async function prepareMaskStack(
   if ([candidatePath, unionPath].includes(resolve(asset.path)))
     throw new Error('Texture output must not overlap its immutable parent.')
   if (
-    count > 24_000_000 ||
-    !Number.isSafeInteger(count) ||
-    count < 1 ||
+    !textureGridFits(asset.width, asset.height, job.domain === 'scene-linear') ||
     asset.byteLength * 8 + count * 12 + metadataBytes + job.admission.reservation.ramBytes >
       job.admission.policy.ram.effectiveBytes
   )

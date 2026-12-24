@@ -3,7 +3,7 @@ import { LibRaw } from '@irodori/libraw-wasm'
 import type { RawDecoder, LinearFrame } from '../contracts'
 import { readGpuSource } from '../../gpu/raw-source'
 import { expectedLibRaw, rawDecoderDefinitions } from '../formats'
-import { cameraProfile } from '../cameras'
+import { verifiedBayerMode } from '../cameras'
 
 export async function initializeLibRaw() {
   await LibRaw.initialize()
@@ -55,10 +55,7 @@ export const librawDecoder: RawDecoder = {
       return {
         metadata: {
           hdrEligible:
-            !!cameraProfile(camera.normalized_make, camera.normalized_model)?.gpu &&
-            decoder.unpackFunctionName() === 'sony_arw2_load_raw()' &&
-            decoder.getColors() === 3 &&
-            decoder.getPixelAspect() === 1 &&
+            verifiedBayerMode(decoder, false) &&
             dimensions.width * 2 > dimensions.height * 2.9 &&
             dimensions.width * 2 < dimensions.height * 3.1,
           color: {
