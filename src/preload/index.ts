@@ -581,6 +581,7 @@ const api: IrodoriApi = {
   },
   releaseFullPreview: (token) => ipcRenderer.invoke('preview:release', token),
   updateFitViewport: (token, extent) => ipcRenderer.invoke('preview:fit-viewport', token, extent),
+  fitGesture: (token, active) => ipcRenderer.invoke('preview:fit-gesture', token, active),
   editFit: (token, edit) => ipcRenderer.invoke('preview:edit-fit', token, edit),
   onInteractiveFit: (listener, sourceReady) => {
     const receive = (

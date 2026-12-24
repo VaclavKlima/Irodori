@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { createHash, randomUUID } from 'node:crypto'
+import { mock } from 'node:test'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { FullPreviews } from '../src/main/full-previews'
@@ -13,6 +14,90 @@ import { workingAsset } from './export.helpers'
 const photoId = 'a'.repeat(64)
 const image = { width: 12, height: 8 }
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+
+// Controlled time, not evidence about how often either race occurs on Metal.
+// The worker now has no second deadline. Simulate both orderings around
+// adoption and keep pressure/release independent of pointer idleness.
+for (const order of ['gesture first', 'adoption first', 'pressure'] as const) {
+  test(`Fit expiry does not interrupt a paused gesture: ${order}`, async () => {
+    const root = test.info().outputPath('idle')
+    const lease = randomUUID(),
+      token = randomUUID()
+    const fit = { viewport: image, dpr: 1, target: SDR_TARGET, displayed: true as const }
+    const released: string[] = []
+    const cache = new FullPreviews(
+      root,
+      () => photoId,
+      {
+        renderFull: async () => {
+          throw Error('Unexpected RAW render')
+        },
+        close: async () => {},
+        releaseFit: async (id) => {
+          released.push(id)
+        },
+        redisplayFit: async () => {
+          const pixels = new Uint8Array(image.width * image.height * 8)
+          return { status: 'interactive-fit', pixels, sha256: digest(pixels) }
+        },
+      },
+      undefined,
+      async () => ({
+        revision: 1,
+        sourceSha256: photoId,
+        settings: automaticLensSettings,
+        metadata: { version: 1, lensProfile: unavailableProfile },
+      }),
+    )
+    cache.installFirstSurface({
+      target: () => SDR_TARGET,
+      publish: () => {},
+      policy: async () => {
+        throw Error('Unexpected policy')
+      },
+    })
+    const request = { id: photoId, token, fitExtent: fit, abort: new AbortController() }
+    await cache.open()
+    Object.assign(cache, { active: request })
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      if (order === 'gesture first') cache.fitGesture(token, true)
+      await cache['acceptInteractiveFit'](
+        request,
+        undefined,
+        { revision: 1, sourceSha256: photoId },
+        fit,
+        { status: 'fit-source', lease, editable: true },
+        () => {},
+      )
+      mock.timers.tick(19999)
+      cache.fitGesture(token, true)
+      mock.timers.tick(25001)
+      expect(released).toEqual([])
+      expect(cache.redisplayReservation).toBeDefined()
+      if (order === 'pressure') await cache.releaseDisplayFit(token)
+      else {
+        const result = await cache.editFit(token, {
+          revision: 1,
+          serial: 1,
+          exposureEv: 0.25,
+          whiteBalance: { mode: 'as-shot' },
+        })
+        expect(result?.edit?.serial).toBe(1)
+        cache.fitGesture(token, false)
+        mock.timers.tick(19999)
+        expect(released).toEqual([])
+        mock.timers.tick(1)
+        await cache['retiringFit']
+      }
+      expect(released).toEqual([lease])
+      expect(cache.redisplayReservation).toBeUndefined()
+    } finally {
+      mock.timers.reset()
+      await cache.close()
+    }
+  })
+}
 
 for (const change of ['stable', 'width', 'Retina scale', 'display', 'during admission'] as const) {
   test(`a delayed cached Fit rechecks its displayed extent: ${change}`, async () => {

@@ -99,6 +99,8 @@ export interface FitSourceReady extends FitViewport {
 
 /** A reduced spatial pass must never enter either exact cache. */
 export interface InteractiveFit extends FitDisplay, FitSourceReady {
+  /** Digest of a transient edit's complete, verified half-float plane. */
+  sha256?: string
   editable?: true
   /** Transient monitor changes must not fill the browsing cache during an EDR ramp. */
   redisplay?: true

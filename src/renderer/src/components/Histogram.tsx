@@ -34,6 +34,7 @@ export function Histogram({
   const hdr = !preview && analysis && 'domain' in analysis ? analysis : undefined
   const data = !hdrScale && analysis && !('domain' in analysis) ? analysis : undefined
   const descriptor = preview ?? hdr?.rgbHistogram
+  const fitSerial = preview && tools.fitEditSerial
   const error = regional
     ? diagnostics.error || (diagnostic?.status === 'unavailable' ? diagnostic.reason : undefined)
     : tools.analysisError
@@ -78,11 +79,17 @@ export function Histogram({
       curves.current.length && curves.current[0].length === bins
         ? curves.current.map((v) => v.slice())
         : target
+    // A fenced draft and its three channels form one presentation. Never
+    // interpolate an earlier graph over a newer interactive photograph.
+    if (fitSerial !== undefined) {
+      cancelAnimationFrame(frame.current)
+      frame.current = 0
+    }
     animation.current = {
       from,
       target,
       started: performance.now(),
-      reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+      reduced: fitSerial !== undefined || matchMedia('(prefers-reduced-motion: reduce)').matches,
       serial: hdr?.editSerial,
     }
     if (plot) plot.setAttribute('data-animating', 'true')
@@ -93,9 +100,12 @@ export function Histogram({
       const current = animation.current
       if (!current) return
       const fraction = current.reduced ? 1 : Math.min(1, (time - current.started) / 80)
-      curves.current = current.target.map((values, c) =>
-        values.map((v, i) => current.from[c][i] + (v - current.from[c][i]) * fraction),
-      )
+      curves.current =
+        fraction === 1
+          ? current.target
+          : current.target.map((values, c) =>
+              values.map((v, i) => current.from[c][i] + (v - current.from[c][i]) * fraction),
+            )
       curves.current.forEach((values, c) =>
         paths.current[c]?.setAttribute(
           'd',
@@ -115,7 +125,7 @@ export function Histogram({
     }
     // Publish a usable first curve even when a hidden surface has no idle paint.
     animate(performance.now())
-  }, [channels, bins, open, hdr?.editSerial])
+  }, [channels, bins, open, hdr?.editSerial, fitSerial])
   const label = regional
     ? diagnostics.scope === 'region'
       ? 'Inspection region'
@@ -269,6 +279,7 @@ export function Histogram({
       <figure className={styles.figure}>
         <svg
           className={styles.plot}
+          data-fit-edit-serial={fitSerial}
           viewBox="0 0 256 96"
           preserveAspectRatio="none"
           role="slider"

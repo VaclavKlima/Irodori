@@ -18,6 +18,7 @@ import { editedViewOwners, liveRendererImageBytes } from '../preview/hdr-preview
 interface Painted {
   source: FitSourceReady
   edit: FitEdit
+  sha256?: string
   histogram: InteractiveFit['histogram']
 }
 
@@ -75,9 +76,14 @@ export function useFitEdit(
   const whiteBalance = desired?.whiteBalance
   const wbKey = JSON.stringify(whiteBalance)
   const active = !!key && !!desired && !!serial && failed !== key
+  const finalSerial = useRef<number | undefined>(undefined)
+  useLayoutEffect(() => {
+    finalSerial.current = commit ? serial : undefined
+  }, [commit, serial])
   useLayoutEffect(() => {
     const surface = canvas.current
     if (!active || !source || !surface) return
+    void window.irodori.fitGesture(source.requestId, true).catch(() => undefined)
     let retired = false
     let next: FitEdit | undefined
     let work: Promise<void> | undefined
@@ -114,6 +120,9 @@ export function useFitEdit(
         next = undefined
         const offer = await window.irodori.editFit(source.requestId, edit)
         if (retired) return
+        // A late intermediate response must not overwrite the last
+        // visible draft while its replacement is waiting for the worker.
+        if (finalSerial.current !== undefined && edit.serial !== finalSerial.current) continue
         // A commit can reject the older conversion while its exact final
         // value is still in our single pending slot.
         if (!offer && next) continue
@@ -122,6 +131,7 @@ export function useFitEdit(
           !offer.histogram ||
           !matchingFit(offer, source, window.devicePixelRatio || 1) ||
           offer.edit?.serial !== edit.serial ||
+          offer.edit.revision !== edit.revision ||
           offer.edit.exposureEv !== edit.exposureEv ||
           JSON.stringify(offer.edit.whiteBalance) !== JSON.stringify(edit.whiteBalance)
         )
@@ -165,8 +175,12 @@ export function useFitEdit(
           pass.end()
           device.queue.submit([encoder.finish()])
           await device.queue.onSubmittedWorkDone()
-          if (!retired && source.dpr === window.devicePixelRatio)
-            setPaint({ source, edit, histogram: offer.histogram })
+          if (
+            !retired &&
+            source.dpr === window.devicePixelRatio &&
+            (finalSerial.current === undefined || edit.serial === finalSerial.current)
+          )
+            setPaint({ source, edit, histogram: offer.histogram, sha256: offer.sha256 })
         } finally {
           texture.destroy()
         }
@@ -187,6 +201,7 @@ export function useFitEdit(
     }
     return () => {
       retired = true
+      void window.irodori.fitGesture(source.requestId, false).catch(() => undefined)
       submit.current = undefined
       off?.()
       context?.unconfigure()
@@ -210,8 +225,14 @@ export function useFitEdit(
     active &&
     paint &&
     paint.source.requestId === source?.requestId &&
+    paint.source.photoId === source.photoId &&
+    paint.source.sourceSha256 === source.sourceSha256 &&
+    paint.source.revision === source.revision &&
     sameFitDisplay(paint.source, source) &&
+    // Keep an already painted draft during release, never an intermediate
+    // reply arriving after release. Only the exact final serial can replace it.
     (!commit ||
+      (serial !== undefined && paint.edit.serial < serial) ||
       (paint.edit.serial === serial &&
         paint.edit.exposureEv === exposureEv &&
         JSON.stringify(paint.edit.whiteBalance) === wbKey))

@@ -1023,7 +1023,13 @@ export class HdrPresenter {
       canvasHeight: height,
       maximumLayers: this.comparisonReadOnly
         ? Math.min(maximumLayers, Math.floor(HDR_CACHE_MAX_TILES / 2))
-        : maximumLayers,
+        : // A prepared RAW already owns the parent, candidate and union mip
+          // chains. Don't spend the remaining editor budget on speculative
+          // tiles at the expense of a live Fit lease. Native zoom still
+          // renders every requested tile at the same precision, in batches.
+          this.previewPolicy.editableFit && this.preparedReservation.vramBytes
+          ? Math.min(maximumLayers, 128)
+          : maximumLayers,
       bitmapReservation: HDR_BITMAP_RESERVATION,
       rawHalfSupported:
         !!this.retainedCanvas &&

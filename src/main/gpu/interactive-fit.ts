@@ -323,7 +323,6 @@ interface FitLease {
   texture: GPUTexture
   layers?: FitLayers
   controller: AbortController
-  expiry: ReturnType<typeof setTimeout>
   editor?: ReturnType<typeof createEditor>
   conversion?: Promise<HdrFirstSurfaceProgress | undefined>
 }
@@ -362,12 +361,11 @@ let retained: FitLease | undefined
 
 let fitDrain = Promise.resolve()
 export function releaseFit(id?: string) {
-  // The expiry timer and the parent's revocation can cross. A receipt
-  // must wait for the real fence even if expiry has removed the handle.
+  // Main owns the idle deadline and knows whether a gesture is still
+  // active. Disconnect, replacement and cancellation still drain here.
   if (!retained || (id && id !== retained.id)) return fitDrain
   const owner = retained
   retained = undefined
-  clearTimeout(owner.expiry)
   owner.controller.abort()
   fitDrain = Promise.allSettled([
     owner.device.queue.onSubmittedWorkDone(),
@@ -1108,6 +1106,14 @@ async function renderFit(
   } finally {
     const errors = await Promise.all(scopes.map(() => device.popErrorScope()))
     error = errors.find((e) => e !== null)
+    // In a source-only reopen the upload, sample readback and point
+    // scratch have already been destroyed behind the queue fence. The
+    // one retained texture is covered by convertFit's three-plane reserve.
+    // A borrowed RAW/Detail job can still own its full source.
+    const leaseGpu =
+      uploaded && !spatial && fit.displayed && sourceReady
+        ? rendererReservation.vramBytes
+        : reservation.vramBytes
     if (
       !error &&
       !signal.aborted &&
@@ -1117,9 +1123,13 @@ async function renderFit(
       displayJob &&
       texture &&
       reservation.ramBytes + FIT_REDISPLAY_RESERVE.ramBytes <= policy.ram.effectiveBytes &&
-      reservation.vramBytes + FIT_REDISPLAY_RESERVE.vramBytes <= policy.vram.effectiveBytes
+      leaseGpu + FIT_REDISPLAY_RESERVE.vramBytes <= policy.vram.effectiveBytes
     ) {
       await releaseFit()
+      if (signal.aborted) {
+        texture.destroy()
+        signal.throwIfAborted()
+      }
       const id = randomUUID()
       retained = {
         id,
@@ -1129,7 +1139,6 @@ async function renderFit(
         layers,
         editor: layers && programs ? createEditor(programs) : undefined,
         controller: new AbortController(),
-        expiry: setTimeout(() => releaseFit(id), 20_000).unref(),
       }
       if (result) {
         result.lease = id

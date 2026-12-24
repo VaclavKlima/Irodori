@@ -221,6 +221,13 @@ interface Request {
   firstDecline?: string
   fitExtent?: Pick<FitViewport, 'viewport' | 'dpr'>
   cancelReopen?: () => void
+  fitGesture?: boolean
+  nativePresented?: boolean
+  preparedFit?: {
+    revision: number
+    sourceSha256?: string
+    adjustments: NonNullable<ProcessingOptions['adjustments']>
+  }
   lastFitEdit?: FitEdit
   fit?: {
     lease: string
@@ -229,7 +236,7 @@ interface Request {
     revision: number
     editable: boolean
     refresh: (fit: FitDisplay, receive?: (offer: InteractiveFit) => void) => Promise<void>
-    expiry: ReturnType<typeof setTimeout>
+    expiry?: ReturnType<typeof setTimeout>
   }
 }
 const sameFitPoint = (edit: FitEdit, point: FitEdit) =>
@@ -403,7 +410,7 @@ export class FullPreviews {
     }
     if (request?.token !== token && this.editingParent?.token !== token) return
     this.lastExtent = extent
-    if (!request?.fitExtent || request.token !== token) return
+    if (!request || request.token !== token || (!request.fitExtent && !request.preparedFit)) return
     request.fitExtent = extent
     this.displayChanged()
   }
@@ -418,23 +425,78 @@ export class FullPreviews {
     )
   }
 
+  /** There is only one deadline. A stationary pointer is not idle. The
+   * worker is still revoked immediately on pressure, detach or disconnect. */
+  private armFitExpiry(request: Request) {
+    const fit = request.fit
+    if (!fit) return
+    clearTimeout(fit.expiry)
+    if (request.fitGesture) return
+    fit.expiry = setTimeout(() => {
+      if (request === this.active && request.fit === fit && !request.fitGesture)
+        void this.retireDisplayFit(request)
+    }, 20_000).unref()
+  }
+  fitGesture(token: string, active: boolean) {
+    const request = this.active
+    if (!request || request.token !== token || typeof active !== 'boolean' || this.closed) return
+    request.fitGesture = active
+    if (!active && request.nativePresented) return this.retireDisplayFit(request)
+    this.armFitExpiry(request)
+  }
+  nativePresented(token: string) {
+    const request = this.active
+    if (!request || request.token !== token) return
+    request.nativePresented = true
+    if (!request.fitGesture) return this.retireDisplayFit(request)
+  }
+
   /** One side-band conversion at a time. The editor keeps a single
    * replaceable input, not a second native queue or a history writer. */
   async editFit(token: string, edit: FitEdit): Promise<InteractiveFit | null> {
     const request = this.finalFit?.request.token === token ? this.finalFit.request : this.active
-    const fit = request?.fit
     if (
       !request ||
       request.token !== token ||
-      !fit?.editable ||
-      fit.revision !== edit.revision ||
+      this.closed ||
       !Number.isSafeInteger(edit.serial) ||
-      edit.serial < 1 ||
-      this.closed
+      edit.serial < 1
     )
       return null
     const { serial, revision, exposureEv, whiteBalance } = edit
     validatePatch({ exposureEv, ...(whiteBalance && { whiteBalance }) })
+    // A prepared rendition has consumed its point controls. Reopen its
+    // already pinned, post-Detail/crop parent on demand, never the overlay.
+    // No additional work or redisplay reservation while just browsing.
+    const prepared = request.preparedFit
+    if (
+      !request.fit &&
+      prepared &&
+      request.fitGesture &&
+      request === this.active &&
+      request.linearEntry &&
+      request.fitExtent &&
+      prepared.revision === revision
+    ) {
+      const target = this.firstConfiguration?.target?.()
+      if (!target) return null
+      await this.retiringFit
+      if (request !== this.active || !request.fitGesture) return null
+      // The first native draw can beat its two-paint report. Cancel a
+      // speculative cache reopen rather than racing two worker offers.
+      request.cancelReopen?.()
+      await this.reopenCachedFit(
+        request,
+        request.linearEntry,
+        prepared,
+        prepared.adjustments,
+        { ...request.fitExtent, target, displayed: true },
+        () => {},
+        true,
+      )
+    }
+    const fit = request.fit
+    if (!fit?.editable || fit.revision !== revision || this.closed) return null
     if (this.redisplaying) await this.redisplaying
     const target = this.firstConfiguration?.target?.()
     if (
@@ -2671,7 +2733,7 @@ export class FullPreviews {
       parameters = options.adjustments ?? neutralAdjustments,
       textureActive = hasMaskedTexture(parameters),
       publish = this.firstConfiguration?.publishFit,
-      fit =
+      supportsFit =
         publish &&
         flags.workingOnly &&
         !flags.regenerate &&
@@ -2682,9 +2744,8 @@ export class FullPreviews {
         !authoredGainMap(options.metadata) &&
         !options.workingAsset &&
         (detail.active || textureActive) &&
-        !parameters.localMasks?.some((mask) => maskCoverageNodes(mask).some((node) => node.range))
-          ? flags.fit
-          : undefined,
+        !parameters.localMasks?.some((mask) => maskCoverageNodes(mask).some((node) => node.range)),
+      fit = supportsFit ? flags.fit : undefined,
       check = () => {
         signal.throwIfAborted()
         if (this.closed || this.blocked.has(id) || !this.original(id))
@@ -3247,6 +3308,19 @@ export class FullPreviews {
     if (maskTimings && entry.maskStackFiles) entry.maskTimings = maskTimings
     if (
       process.platform === 'darwin' &&
+      supportsFit &&
+      entry.maskStackFiles &&
+      linear.hdr &&
+      !linear.hdr.source.display
+    ) {
+      request.preparedFit = {
+        revision: options.revision,
+        sourceSha256: options.sourceSha256,
+        adjustments: texturePoint,
+      }
+    }
+    if (
+      process.platform === 'darwin' &&
       cacheHit &&
       fit &&
       publish &&
@@ -3291,6 +3365,7 @@ export class FullPreviews {
       options.retouch?.length
         ? { requiresUnfilteredComparison: true as const }
         : {}),
+      ...(request.preparedFit && { editableTextureFit: true as const }),
       preparedMaskStack: entry.preparedMaskStack,
       settingsRevision: options.revision,
       appliedCorrections: sourceEntry.appliedCorrections,
@@ -4138,6 +4213,7 @@ export class FullPreviews {
     adjustments: NonNullable<ProcessingOptions['adjustments']>,
     fit: FitViewport,
     publish: (offer: InteractiveFit) => void,
+    onIntent = false,
   ) {
     const admission = this.detailAdmission
     if (!admission || !this.processor.prepareMaskStack || request.fit) return
@@ -4225,22 +4301,25 @@ export class FullPreviews {
     }
     // The renderer already settled the cached selection or observed edit
     // intent. Yield the native reply, but don't start another dwell timer.
-    const timer = setImmediate(() => {
+    const dispatch = () => {
       if (!current()) return
-      void this.enqueue(reopen)
+      return this.enqueue(reopen)
         .catch((error) => {
           if (current() && process.env.IRODORI_PREVIEW_DIAGNOSTICS)
             console.warn('Editable Fit unavailable', error)
         })
         .finally(() => {
-          request.cancelReopen = undefined
+          if (request.cancelReopen === cancel) request.cancelReopen = undefined
         })
-    }).unref()
-    request.cancelReopen = () => {
+    }
+    const timer = onIntent ? undefined : setImmediate(dispatch).unref()
+    const cancel = () => {
       clearImmediate(timer)
       controller.abort()
       request.cancelReopen = undefined
     }
+    request.cancelReopen = cancel
+    if (onIntent) return dispatch()
   }
 
   /** One-shot display transfer, never an entry, source URL or persisted first surface. */
@@ -4313,7 +4392,6 @@ export class FullPreviews {
           revision,
           sourceSha256: sourceSha256 ?? id,
           editable: !!progress.editable,
-          expiry: setTimeout(() => this.releaseDisplayFit(token), 20_000).unref(),
           key: fitKey(fit),
           refresh: async (current, receive = publish) => {
             const authorized = () =>
@@ -4356,6 +4434,7 @@ export class FullPreviews {
             }
           },
         }
+        this.armFitExpiry(request)
         this.displayChanged()
       }
       const latest = this.firstConfiguration?.target?.()
@@ -4376,6 +4455,7 @@ export class FullPreviews {
       if (!pixels) return
       publish({
         ...source,
+        ...(fit.edit && { sha256: progress.sha256 }),
         ...(request.fit?.editable && { editable: true as const }),
         ...(!lease && request.fit ? { redisplay: true as const } : {}),
         pixels,

@@ -410,6 +410,7 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
     requestId: string,
     extent: Pick<import('./edited-view').FitViewport, 'viewport' | 'dpr'>,
   ): Promise<void>
+  fitGesture(requestId: string, active: boolean): Promise<void>
   editFit(
     requestId: string,
     edit: import('./edited-view').FitEdit,
@@ -542,6 +543,8 @@ export interface HdrPreview extends Omit<FullPreview, 'format'> {
 export type DisplayPreview = FullPreview | HdrPreview
 
 export interface FullPreview {
+  /** The selected prepared RAW can reopen its pre-point parent for Fit edits. */
+  editableTextureFit?: true
   preparedMaskStack?: {
     readonly key: string
     readonly consumed: 'global-and-local-point-v1'

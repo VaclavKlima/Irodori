@@ -811,7 +811,7 @@ app
         typeof value.requestId === 'string' &&
         value.timings.nativeEditingReadyMs !== undefined
       )
-        library!.fullPreviews.releaseDisplayFit(value.requestId)
+        library!.fullPreviews.nativePresented(value.requestId)
       displayState.reportPresentation(value)
     })
     handleLibraryRequest('display:get', (event) => {
@@ -1676,6 +1676,10 @@ app
     handleLibraryRequest('preview:fit-viewport', (event, token, extent) => {
       trusted(event)
       library!.fullPreviews.updateFitViewport(token, extent)
+    })
+    handleLibraryRequest('preview:fit-gesture', (event, token, active) => {
+      trusted(event)
+      return library!.fullPreviews.fitGesture(token, active)
     })
     handleLibraryRequest('preview:edit-fit', (event, token, edit) => {
       trusted(event)

@@ -1116,6 +1116,30 @@ function CurrentPhotoPreview({
   // already owns the linear Fit. Neither draw of its base revision can
   // disable that control mid-drag or replace the accepted draft on release.
   const point = fitIntent ?? localGestureCommit?.fit
+  const preparedPoint =
+    previewPolicy.editableFit &&
+    nativeDrawn &&
+    readyHdrOwner.after &&
+    readyHdrOwner.target === String(displayTarget.generation) &&
+    full.preview?.editableTextureFit &&
+    full.preview.requestId === full.requestId &&
+    full.preview.photoId === photo?.id &&
+    full.preview.settingsRevision === presentedRevision &&
+    confirmedEdits?.revision === presentedRevision &&
+    !suspended &&
+    !cropping &&
+    !draft &&
+    !eye &&
+    !gpuError &&
+    !full.error &&
+    !maskEdgeCoverage?.error &&
+    !masks?.gesturing &&
+    mode === 'after' &&
+    !hdrRanges &&
+    model.view.fit &&
+    maskPresentation?.view.fit &&
+    maskPresentation.viewport.width === model.viewport.width &&
+    maskPresentation.viewport.height === model.viewport.height
   const pointBase =
     point &&
     point.sourceSha256 === (photo?.sourceSha256 ?? photo?.id) &&
@@ -1128,7 +1152,7 @@ function CurrentPhotoPreview({
       : undefined
   const hdrReady =
     nativeDrawn &&
-    presentedRevision !== pointBase &&
+    (presentedRevision !== pointBase || preparedPoint) &&
     (!eye || (confirmedEye && presentedRevision === eye.revision))
   const cachedDisplayReady =
     cachedDrawn &&
@@ -1217,15 +1241,16 @@ function CurrentPhotoPreview({
       : undefined,
   )
   const editableFit =
-    editedFrame?.editable &&
-    editedFrame.token === full.requestId &&
+    (preparedPoint ||
+      (editedFrame?.editable &&
+        editedFrame.token === full.requestId &&
+        confirmedView?.fit &&
+        !held &&
+        !hdrReady)) &&
     confirmedEdits &&
     photo &&
-    confirmedView?.fit &&
-    !held &&
     !eye &&
-    !draft &&
-    !hdrReady
+    !draft
       ? {
           photoId: photo.id,
           requestId: full.requestId,
@@ -1341,10 +1366,32 @@ function CurrentPhotoPreview({
   }, [held, update])
   const earlyHistogram = fitPaint?.histogram ?? editedFrame?.histogram
   useLayoutEffect(() => {
-    if (!earlyHistogram) return
+    if (!earlyHistogram) {
+      if (
+        previewGraph.current &&
+        tools.fitEditSerial !== undefined &&
+        hdrReady &&
+        !held &&
+        !localGestureCommit
+      ) {
+        previewGraph.current = false
+        update({ previewHistogram: undefined, fitEditSerial: undefined })
+      }
+      return
+    }
     previewGraph.current = true
-    update({ previewHistogram: earlyHistogram })
-  }, [earlyHistogram, graphKey, graphRevision, update])
+    update({ previewHistogram: earlyHistogram, fitEditSerial: fitPaint?.edit.serial })
+  }, [
+    earlyHistogram,
+    fitPaint?.edit.serial,
+    graphKey,
+    graphRevision,
+    hdrReady,
+    held,
+    localGestureCommit,
+    tools.fitEditSerial,
+    update,
+  ])
   useEffect(() => {
     if (!earlyVisible || held) return
     const handle = requestAnimationFrame(() => {
@@ -1640,6 +1687,10 @@ function CurrentPhotoPreview({
     [working, full.preview, beforeWorking, comparisonRequired, comparisonAlias],
   )
   function draw(model: Model) {
+    // A reversal can pass exactly through the original value. The
+    // transient Fit still owns the gesture; redrawing the baked parent
+    // for that one input would invalidate its geometry and edit queue.
+    if (preparedPoint && fitIntent && gesturing) return
     if (mode !== 'before' && (maskEdgeCoverage?.ready === false || !textureParametersReady)) return
     pulseActivity()
     const started = performance.now()
@@ -1810,9 +1861,8 @@ function CurrentPhotoPreview({
     (!textureParametersReady || !rasterReady || !sourceReady) &&
     rasterFrame.fitAfter === fitAfter
   // The prepared RAW overlay has already consumed the point controls.
-  // Keep the last authenticated native draw while the pointer is down,
-  // not a blank canvas or a double-adjusted version of the old overlay.
-  // This is a hold, never feedback for the new parameters or a later save.
+  // Keep the authenticated native draw until the first ordered Fit arrives
+  // (or throughout a refused draft). This is a hold, never feedback.
   const holdingPrepared =
     !!fitAfter &&
     previewPolicy.editableFit &&
@@ -3117,7 +3167,13 @@ function CurrentPhotoPreview({
                 aria-hidden="true"
                 className={styles.canvas}
                 data-fit-edit={
-                  fitPaint && JSON.stringify({ photoId: fitPaint.source.photoId, ...fitPaint.edit })
+                  fitPaint &&
+                  JSON.stringify({
+                    photoId: fitPaint.source.photoId,
+                    requestId: fitPaint.source.requestId,
+                    sha256: fitPaint.sha256,
+                    ...fitPaint.edit,
+                  })
                 }
                 data-target-generation={fitPaint?.source.target.generation}
                 style={{

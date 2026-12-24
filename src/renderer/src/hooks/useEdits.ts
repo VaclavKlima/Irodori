@@ -36,7 +36,7 @@ export function useEdits(
   const { begin, pulse } = useForegroundActivity(photoId, undefined, enabled)
   const [state, setState] = useState<EditState | null>(null)
   const [draft, setDraft] = useState<{ patch: AdjustmentPatch; fit?: FitEditIntent } | null>(null)
-  const fitSerial = useRef(0)
+  const fitSerial = useRef({ requestId: '', serial: 0 })
   const [error, setError] = useState<{ photoId: string; message: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [epoch, setEpoch] = useState(0)
@@ -416,10 +416,12 @@ export function useEdits(
       // Allocate before React schedules the canvas or the write. A returned
       // value after a reversal is a new occurrence even when the EV is equal.
       const currentPatch = gesture.current.patch
+      if (fitSource && fitSerial.current.requestId !== fitSource.requestId)
+        fitSerial.current = { requestId: fitSource.requestId, serial: 0 }
       gesture.current.fit =
         fitSource?.revision === current.current.revision &&
         Object.keys(currentPatch).every((key) => key === 'exposureEv' || key === 'whiteBalance')
-          ? { ...fitSource, serial: ++fitSerial.current }
+          ? { ...fitSource, serial: ++fitSerial.current.serial }
           : undefined
       setDraft({ patch: currentPatch, fit: gesture.current.fit })
     } catch (error) {
