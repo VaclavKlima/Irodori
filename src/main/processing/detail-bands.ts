@@ -1,6 +1,7 @@
 import type { ColorPrimaries } from '../../shared/color-model'
 import {
   DETAIL_BAND_ROWS,
+  DETAIL_WINDOW_BYTES,
   detailFrameMemoryPlan,
   detailStreamMemoryPlan,
   type DetailAdmission,
@@ -151,6 +152,9 @@ export async function* detailBands(
       return
     }
     const band = new Float32Array(size.width * Math.min(DETAIL_BAND_ROWS, size.height) * 4)
+    // The source is borrowed by exactly one render until its promise
+    // settles. Refill the same admitted halo window for the next tile.
+    const scratch = new Float32Array(DETAIL_WINDOW_BYTES / 4)
     // Share the overlapping noise-search halos on Metal. A sharpening-only
     // pass (including both export renditions) keeps its original partition.
     const tileWidth =
@@ -168,7 +172,7 @@ export async function* detailBands(
         signal.throwIfAborted()
         const tile = { left: x, top: y, width: Math.min(tileWidth, size.width - x), height },
           bounds = spatialDetailSourceBounds(size, tile, noise, sharp),
-          pixels = new Float32Array(bounds.width * bounds.height * 4)
+          pixels = scratch.subarray(0, bounds.width * bounds.height * 4)
         for (let row = 0; row < bounds.height; row++) {
           const globalY = bounds.top + row,
             stripIndex = Math.floor(globalY / DETAIL_BAND_ROWS),

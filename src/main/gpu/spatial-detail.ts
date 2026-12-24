@@ -53,6 +53,7 @@ export function createSpatialDetailGpu(
     throw new Error('Detail processing requires the isolated Node worker.')
   const buffers: GPUBuffer[] = []
   let renderer: Renderer | undefined,
+    snapshot: Float32Array<ArrayBuffer> | undefined,
     device: GPUDevice | undefined,
     adapter: string | undefined,
     disposed = false,
@@ -109,6 +110,7 @@ export function createSpatialDetailGpu(
   const release = async () => {
     await device?.queue.onSubmittedWorkDone().catch(() => undefined)
     for (const buffer of buffers) buffer.destroy()
+    snapshot = undefined
     buffers.length = 0
     programs.clear()
     renderer?.close()
@@ -169,13 +171,17 @@ export function createSpatialDetailGpu(
           }
           return result
         }
+        // Preserve the pre-await copy even for mutable callers, but keep
+        // one bounded backing for this single-flight owner.
+        snapshot ??= new Float32Array(DETAIL_WINDOW_BYTES / 4)
         const source = {
           left: job.source.left,
           top: job.source.top,
           width: job.source.width,
           height: job.source.height,
-          data: new Float32Array(job.source.data),
+          data: snapshot.subarray(0, job.source.data.length),
         }
+        source.data.set(job.source.data)
         // Coverage products below the supported GPU precision domain can underflow.
         for (let i = 3; i < source.data.length; i += 4)
           if (source.data[i] > 0 && source.data[i] < 2 ** -20)

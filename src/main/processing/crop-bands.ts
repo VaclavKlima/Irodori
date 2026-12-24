@@ -8,7 +8,7 @@ import {
   cropTileSourceBounds,
   type CropSourceWindow,
 } from '../../shared/crop-filter'
-import type { CropMemoryPlan } from '../../shared/crop-resources'
+import { CROP_WINDOW_BYTES, type CropMemoryPlan } from '../../shared/crop-resources'
 import { createCropGpu, type CropGpu } from '../gpu/crop'
 
 export type CropBackend = 'auto' | 'gpu'
@@ -56,6 +56,7 @@ export async function* cropBands(
     }
     signal.throwIfAborted()
     const strip = new Float32Array(geometry.width * Math.min(64, geometry.height) * 4)
+    const scratch = gpu && new Float32Array(CROP_WINDOW_BYTES / 4)
     const tileWidth =
       gpu && process.platform === 'darwin' ? cropBandWidth(geometry) : CROP_TILE_EDGE
     for (let y = 0; y < geometry.height; y += 64) {
@@ -72,7 +73,7 @@ export async function* cropBands(
         let result: Float32Array
         if (gpu) {
           const bounds = cropTileSourceBounds(geometry, tile),
-            pixels = new Float32Array(bounds.width * bounds.height * 4)
+            pixels = scratch!.subarray(0, bounds.width * bounds.height * 4)
           for (let row = 0; row < bounds.height; row++) {
             const start = ((bounds.top + row) * source.width + bounds.left) * 4
             pixels.set(
