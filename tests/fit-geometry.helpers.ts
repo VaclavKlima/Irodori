@@ -83,14 +83,27 @@ export async function checkCachedGeometry(
         Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1.25 })
         window.dispatchEvent(new Event('resize'))
       })
-    if (change === 'generation')
-      await page.evaluate(async () => {
+    let transition: { before: number; after: number; stimulus: string } | undefined
+    if (change === 'generation') {
+      transition = await page.evaluate(async () => {
         const before = await window.irodori.getDisplayState()
-        await window.irodori.reportDisplayCapabilities({
-          ...before.capabilities!,
-          p3: !before.capabilities!.p3,
-        })
+        const caps = before.capabilities!
+        // A forced sRGB window cannot enable P3. Headroom also changes the
+        // saved view's display identity, even with SDR selected.
+        const next = await window.irodori.reportDisplayCapabilities(
+          caps.p3
+            ? { ...caps, p3: false }
+            : { ...caps, headroomStops: before.headroom === 1 ? 1 : 0 },
+        )
+        return {
+          before: before.generation,
+          after: next.generation,
+          stimulus: caps.p3 ? 'gamut' : 'headroom',
+        }
       })
+      expect(transition.before).toBe(Number(first.generation))
+      expect(transition.after).toBeGreaterThan(transition.before)
+    }
     const current = await page.evaluate(
       async ({ id, revision, first, stable }) => {
         const started = performance.now()
@@ -142,13 +155,24 @@ export async function checkCachedGeometry(
     const requests = await gate.evaluate((g) => g.read().length)
     info.annotations.push({
       type: 'hit-change',
-      description: JSON.stringify({ change, first, current, prior, requests, ...report }),
+      description: JSON.stringify({
+        change,
+        first,
+        current,
+        transition,
+        prior,
+        requests,
+        ...report,
+      }),
     })
     expect(prior).toBe(0)
     expect(requests).toBe(1)
     expect(current).not.toBeNull()
     await expect(main).toBeHidden()
-    if (change === 'generation') expect(current?.generation).not.toBe(first.generation)
+    if (transition) {
+      expect(current?.generation).toBe(String(transition.after))
+      expect(report.transfers.at(-1)?.generation).toBe(transition.after)
+    }
     if (change === 'stable') {
       expect(report.adoptions).toBe(1)
       expect(report.transfers).toEqual([])
