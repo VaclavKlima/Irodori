@@ -220,7 +220,6 @@ async function traceSelection(
       let via: string | undefined, offer: number | undefined, adopted: number | undefined
       let dispatch: number | undefined, intent: number | undefined
       let raf = 0
-      const previous = witness.surfaces()
       // On a deliberate switch to a raster the painted canvas is re-keyed
       // as bitmap-handoff. Retain the source of that exact DOM node, not
       // the selected ID (which would also bless a wrong-photo handoff).
@@ -330,8 +329,10 @@ async function traceSelection(
       let destination: Destination | undefined,
         external = false
       let device: GPUDevice | undefined
-      const tick = () => {
-        const at = now()
+      // Take the pre-click snapshot through the same receipt reader as every
+      // later frame. Otherwise adding a generation to an unchanged JPEG on
+      // the first tick alone turns a held outgoing draw into a stale one.
+      const readSurfaces = () => {
         const frames = witness.surfaces()
         for (const f of frames) {
           // Both sRGB raster presenters publish a draw serial. The initial
@@ -352,6 +353,12 @@ async function traceSelection(
             f.source =
               f.element.currentSrc.match(/^irodori-photo:\/\/library\/([^/]+)\//)?.[1] ?? ''
         }
+        return frames
+      }
+      const previous = readSurfaces()
+      const tick = () => {
+        const at = now()
+        const frames = readSurfaces()
         if (first !== undefined && states.length < 40) {
           const d = document.querySelector<HTMLElement>('[data-testid="main-preview"]')?.dataset
           const state = [
