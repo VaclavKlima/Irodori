@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import type { AdjustmentParameters } from '../../../shared/adjustments'
 import {
   fitBacking,
+  fitCanvasGpuBytes,
   sameFitDisplay,
   type FitEdit,
   type FitEditIntent,
@@ -107,12 +108,13 @@ export function useFitEdit(
         const policy = await window.irodori.getResourcePolicy(null)
         if (retired) return
         const used = liveRendererImageBytes()
+        const vramBytes = fitCanvasGpuBytes(bytes)
         if (
           used.ramBytes + 4 * bytes > policy.ram.effectiveBytes ||
-          used.vramBytes + 3 * bytes > policy.vram.effectiveBytes
+          used.vramBytes + vramBytes > policy.vram.effectiveBytes
         )
           return fail()
-        release = editedViewOwners.register(() => ({ ramBytes: 4 * bytes, vramBytes: 3 * bytes }))
+        release = editedViewOwners.register(() => ({ ramBytes: 4 * bytes, vramBytes }))
         off = observeHdrDeviceLoss(device, fail)
       }
       while (next && !retired) {

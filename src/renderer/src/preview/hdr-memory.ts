@@ -1,4 +1,9 @@
 import { ACES_DATA_BYTES } from '../../../shared/aces-data'
+import {
+  fitCanvasGpuBytes,
+  FIT_REDISPLAY_RESERVE,
+  MAX_EDITED_VIEW_BYTES,
+} from '../../../shared/edited-view'
 import { HDR_RENDERING_TABLES_BYTES } from '../../../shared/hdr-rendering-tables'
 import { HDR_CACHE_MAX_TILES, hdrCacheTileSize } from './hdr-render-cache'
 
@@ -36,6 +41,8 @@ export interface HdrMemoryRequest {
   readonly canvasWidth?: number
   readonly canvasHeight?: number
   readonly maximumLayers?: number
+  /** Leave speculative cache space available for a prepared RAW point edit. */
+  readonly editableFit?: boolean
   /** Caller probes support and per-buffer adapter limits separately; the planner never bypasses them. */
   readonly rawHalfSupported?: boolean
   readonly diagnostic?: HdrManagedBytes
@@ -263,9 +270,26 @@ export function hdrPresentationMemory(request: HdrMemoryRequest, limits: HdrMemo
     presentationBase,
     rawHalf ? sum(owners.rawRecovery, rawOverlap) : cpuStagingCarry,
   )
-  // A required tile is still charged when no slot fits, so fitsBoth reports rejection honestly.
   const availableGpuBytes = frozenLimits.vramBytes - uncachedPresentation.vramBytes
-  const cacheSlots = Math.max(1, Math.min(maximumSlots, Math.floor(availableGpuBytes / tileBytes)))
+  const affordable = Math.floor(availableGpuBytes / tileBytes)
+  // Keep the full native cache when both owners fit. Capping every prepared
+  // image at 128 slots forces extra batches on each display-target change.
+  // Under pressure protect a working batch (up to 128 affordable tiles)
+  // before making space for an optional edit. The actual lease is admitted
+  // separately; this allowance is not an allocation or an admission credit.
+  const preferred = request.editableFit
+    ? Math.max(
+        128,
+        Math.floor(
+          (availableGpuBytes -
+            FIT_REDISPLAY_RESERVE.vramBytes -
+            fitCanvasGpuBytes(MAX_EDITED_VIEW_BYTES)) /
+            tileBytes,
+        ),
+      )
+    : affordable
+  // A required tile is still charged when no slot fits, so fitsBoth reports rejection honestly.
+  const cacheSlots = Math.max(1, Math.min(maximumSlots, affordable, preferred))
   const tileStorage = bytes(0, product('tile cache', cacheSlots, tileBytes))
   const presentationPeak = sum(uncachedPresentation, tileStorage)
   const peak = bytes(

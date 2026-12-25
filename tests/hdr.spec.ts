@@ -122,6 +122,35 @@ test('HDR presentation accounts for independent managed RAM and GPU owners and e
   expect(hdrPresentationMemory(request(5496, 3672, 9000, 6000), limits).accepted).toBe(false)
 })
 
+test('prepared edits yield only spare native tile slots to a possible Fit lease', async () => {
+  const { hdrPresentationMemory, HDR_BITMAP_RESERVATION } =
+    await import('../src/renderer/src/preview/hdr-memory')
+  const { FIT_REDISPLAY_RESERVE, fitCanvasGpuBytes, MAX_EDITED_VIEW_BYTES } =
+    await import('../src/shared/edited-view')
+  const request = {
+    width: 5422,
+    height: 3622,
+    canvasWidth: 1564,
+    canvasHeight: 1558,
+    bitmapReservation: HDR_BITMAP_RESERVATION,
+    rawHalfSupported: false,
+  }
+  const limits = { ramBytes: 8 * 1024 ** 3, vramBytes: 6 * 1024 ** 3, revision: 1 }
+  const ordinary = hdrPresentationMemory(request, limits)
+  const prepared = (vramBytes: number) =>
+    hdrPresentationMemory({ ...request, editableFit: true }, { ...limits, vramBytes })
+  expect(ordinary.cacheSlots).toBeGreaterThan(128)
+  expect(prepared(limits.vramBytes)).toEqual(ordinary)
+  const base = ordinary.presentationPeak.vramBytes - ordinary.tileStorage.vramBytes
+  const edit = FIT_REDISPLAY_RESERVE.vramBytes + fitCanvasGpuBytes(MAX_EDITED_VIEW_BYTES)
+  const room = base + edit + 300 * ordinary.tileBytes
+  expect(prepared(room).cacheSlots).toBe(300)
+  expect(prepared(room - 1).cacheSlots).toBe(299)
+  expect(prepared(base + edit).cacheSlots).toBe(128)
+  expect(prepared(base + 64 * ordinary.tileBytes).cacheSlots).toBe(64)
+  expect(prepared(base + ordinary.tileBytes - 1).accepted).toBe(false)
+})
+
 test('shared HDR cache inventory removes duplicate owners without relaxing admission boundaries', async () => {
   const { hdrPresentationMemory, HDR_BITMAP_RESERVATION } =
     await import('../src/renderer/src/preview/hdr-memory')

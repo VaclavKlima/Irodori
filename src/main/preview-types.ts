@@ -131,9 +131,7 @@ export type HdrFirstSurfaceProgress =
   | { readonly status: 'declined'; readonly reason: string }
 
 export type PreviewStage = 'unpack' | 'gpu' | 'cpu' | 'cache'
-/** Upper bound for an optional live display re-conversion, including
- * the original reduced texture, staging, window and bridge copies. */
-export const FIT_REDISPLAY_RESERVE = { ramBytes: 768 * 1024 ** 2, vramBytes: 512 * 1024 ** 2 }
+export { FIT_REDISPLAY_RESERVE } from '../shared/edited-view'
 
 // Only isolated foreground tests vary these choices. None changes the
 // working grid, rendering precision, masks, admissions or native output.
