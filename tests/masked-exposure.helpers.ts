@@ -25,6 +25,7 @@ const path = [
 interface Input {
   at: number
   ev: number
+  imageAt?: number
   published?: number
   fenced?: number
   observed?: number
@@ -74,6 +75,8 @@ async function observeDrag(
       let placeholderFrames = 0
       let handoffFrames = 0
       let heldFrames = 0
+      let heldMs = 0
+      let heldStart: number | undefined
       let staleTextureDraws = 0
       let gesture = ''
       let observedSerial = 0
@@ -153,8 +156,13 @@ async function observeDrag(
           c.dataset.targetGeneration === targetGeneration &&
           c.dataset.presentedSettingsRevision === String(revision - 1) &&
           viewport.dataset.resolution === 'updating'
-        )
+        ) {
           heldFrames++
+          heldStart ??= now
+        } else if (heldStart !== undefined) {
+          heldMs += (up || now) - heldStart
+          heldStart = undefined
+        }
         if (
           maskedTextureKey &&
           c?.dataset.preparedMaskKey === maskedTextureKey &&
@@ -362,7 +370,7 @@ async function observeDrag(
             up,
             history,
             normal,
-            firstFinal: inputs.at(-1)?.observed ?? firstFinal,
+            firstFinal: inputs.at(-1)?.observed ?? feedback.read(inputs).finalDraft ?? firstFinal,
             probe,
             hiddenFrames,
             blankMs: blankMs + (blankStart ? Math.max(0, normal - blankStart) : 0),
@@ -372,7 +380,8 @@ async function observeDrag(
             staleTextureDraws,
             handoffFrames,
             heldFrames,
-            feedback: feedback.read(),
+            heldMs,
+            feedback: feedback.read(inputs),
           }
         },
         close: () => {
@@ -531,6 +540,15 @@ export async function measureMaskedExposure(
   const { photoId, settings, cursor } = initial
   const canvas = page.getByTestId('main-preview')
   await openInspectorTool(page, temperature ? 'Color' : 'Light')
+  // History records settings, not the camera calibration used for As Shot.
+  const tint = temperature
+    ? settings.whiteBalance.mode === 'custom'
+      ? settings.whiteBalance.tint
+      : await page.evaluate(
+          async (id) => (await window.irodori.getEdits(id)).whiteBalanceProfile!.estimate.tint,
+          photoId,
+        )
+    : undefined
   await expect(canvas).toHaveAttribute('data-exposure', '0')
   await expect(canvas).toHaveAttribute('data-comparison', 'after')
   const geometry = await canvas.evaluate((el) => {
@@ -548,6 +566,11 @@ export async function measureMaskedExposure(
           ? adapter
           : adapter && [adapter.vendor, adapter.architecture, adapter.description, adapter.device],
       backend: c.dataset.backend,
+      sourceCache: c.dataset.sourceCache,
+      ramBytes: Number(c.dataset.allocatedRamBytes),
+      gpuBytes: Number(c.dataset.allocatedGpuBytes),
+      ramBudgetBytes: Number(c.dataset.ramBudgetBytes),
+      gpuBudgetBytes: Number(c.dataset.vramBudgetBytes),
       dpr: devicePixelRatio,
       content: [innerWidth, innerHeight],
       backing: [c.width, c.height],
@@ -646,7 +669,7 @@ export async function measureMaskedExposure(
         whiteBalance: {
           mode: 'custom',
           kelvin: last.ev,
-          tint: initial.whiteBalanceProfile!.estimate.tint,
+          tint,
         },
       })
     } else expect(saved.settings).toEqual({ ...settings, exposureEv: last.ev })
@@ -690,15 +713,26 @@ export async function measureMaskedExposure(
       : 16
     const reversed =
       reverse >= 0 ? inputs.slice(reverse).find((i) => i.observed)?.observed : undefined
+    const firstImage = inputs.find((i) => i.imageAt !== undefined && i.imageAt < up)?.imageAt
     drags.push({
       control: temperature ? 'temperature' : 'exposure',
       segments: directionalResponses(inputs, up),
       feedback: result.feedback,
+      heldMs: ms(result.heldMs),
+      firstImageMs: firstImage === undefined ? null : ms(firstImage - inputs[0].at),
+      firstResponseMs: updates.length ? ms(updates[0] - inputs[0].at) : null,
+      imageToGraphMs: stats(
+        inputs.flatMap((i) => (i.observed && i.imageAt ? [i.observed - i.imageAt] : [])),
+      ),
+      releaseToFinalDraftMs:
+        result.feedback.finalDraft === undefined
+          ? null
+          : ms(Math.max(0, result.feedback.finalDraft - up)),
       deliveredHz: ms(((inputs.length - 1) * 1000) / (last.at - inputs[0].at)),
       release,
       moves,
       inputs: inputs.length,
-      coalescedOrPendingAtUp: inputs.filter((i) => !i.published).length,
+      coalescedOrPendingAtUp: inputs.filter((i) => !i.published && !i.observed).length,
       fenced: inputs.filter((i) => i.fenced).length,
       observed: updates.length,
       updatesPerSecond: ms((1000 * updates.length) / (up - down)),

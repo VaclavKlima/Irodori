@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import sharp from 'sharp'
 import { defaultExportOptions } from '../src/shared/export'
 import { identityCrop } from '../src/shared/crop'
 import { activateButton } from './button.helpers'
@@ -44,6 +45,7 @@ test('A900 native Fit, Texture, WB, Undo, full-size export and restart', async (
     revision: number
     width: number
     height: number
+    graph: string
     memory: ReturnType<typeof readHdrMemory>
   }[] = []
   const ready = async (revision: number, width = 6080, height = 4048) => {
@@ -67,8 +69,15 @@ test('A900 native Fit, Texture, WB, Undo, full-size export and restart', async (
     }))
     expect(state.source).toContain(`/${id}/`)
     if (revision > 0) expect(state.key).toBeTruthy()
-    readings.push({ revision, width, height, memory })
-    return graph.evaluateAll((paths) => paths.map((p) => p.getAttribute('d')))
+    const paths = await graph.evaluateAll((nodes) => nodes.map((p) => p.getAttribute('d')))
+    readings.push({
+      revision,
+      width,
+      height,
+      memory,
+      graph: createHash('sha256').update(paths.join(';')).digest('hex'),
+    })
+    return paths
   }
   await ready(0)
   const first = await page.evaluate((id) => window.irodori.getEdits(id), id)
@@ -133,12 +142,14 @@ test('A900 native Fit, Texture, WB, Undo, full-size export and restart', async (
   const { files } = acceptedExport(irodori.userDataDir, job)
   expect(task.status, files[0]?.message).toBe('completed')
   expect(files).toHaveLength(1)
-  const exported = await inspectAcceptedJpeg(
-    join(directory, files[0].outputName!),
-    false,
-    6080,
-    4048,
-  )
+  const file = join(directory, files[0].outputName!)
+  const exported = await inspectAcceptedJpeg(file, false, 6080, 4048)
+  expect(exported.sha256).toBe(files[0].sha256)
+  // Compare decoded RGB separately from encoder and container bytes on
+  // the camera-only reference build. This run is never a latency sample.
+  const rgb = await sharp(file).removeAlpha().raw().toBuffer()
+  expect(rgb.length).toBe(6080 * 4048 * 3)
+  const decoded = createHash('sha256').update(rgb).digest('hex')
   await page.evaluate(({ id, crop }) => window.irodori.updateEdits(id, { crop }, 4), {
     id,
     crop: { ...identityCrop, width: 6000 / 6080, height: 4000 / 4048 },
@@ -150,6 +161,6 @@ test('A900 native Fit, Texture, WB, Undo, full-size export and restart', async (
   expect(await ready(5, 6000, 4000)).toEqual(cropped)
   info.annotations.push({
     type: 'sony-a900-ui',
-    description: JSON.stringify({ readings, exported }),
+    description: JSON.stringify({ readings, exported, decoded }),
   })
 })

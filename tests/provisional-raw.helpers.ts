@@ -225,6 +225,7 @@ async function traceSelection(
       // as bitmap-handoff. Retain the source of that exact DOM node, not
       // the selected ID (which would also bless a wrong-photo handoff).
       const bitmapSources = new WeakMap<Element, string>()
+      const rasterTargets = new WeakMap<Element, { serial: string; generation: string }>()
       const bitmapObserver = new MutationObserver((records) => {
         for (const record of records) {
           const source = record.oldValue?.match(/^irodori-photo:\/\/library\/([^/]+)\//)?.[1]
@@ -333,11 +334,17 @@ async function traceSelection(
         const at = now()
         const frames = witness.surfaces()
         for (const f of frames) {
-          // WebGL photos use a fixed sRGB surface without a target stamp.
-          // The driver separately verifies its live workspace generation.
-          if (f.element.dataset.backend === 'webgl2' && !f.generation) {
-            f.generation = generation
-            f.completed = f.element.dataset.editing === 'ready'
+          // Both sRGB raster presenters publish a draw serial. The initial
+          // 2D draw can become the bitmap handoff before WebGL is editable.
+          // Bind the live target once per draw; never relabel held pixels
+          // on a later display change. Also verify the workspace below.
+          const backend = f.element.dataset.backend
+          if ((backend === 'webgl2' || backend === 'canvas2d') && !f.generation) {
+            const previousTarget = rasterTargets.get(f.element)
+            if (previousTarget?.serial !== f.serial)
+              rasterTargets.set(f.element, { serial: f.serial, generation })
+            f.generation = rasterTargets.get(f.element)!.generation
+            f.completed = Number(f.serial) > 0
           }
           if (!f.source && f.element.dataset.testid === 'bitmap-handoff')
             f.source = bitmapSources.get(f.element) ?? ''
@@ -390,8 +397,12 @@ async function traceSelection(
         if (first !== undefined) {
           for (const f of frames)
             if (
-              f.source !== destination?.source &&
-              (f.source !== id || f.generation !== generation)
+              f.source === destination?.source
+                ? f.revision !== String(destination.revision) ||
+                  f.generation !== destination.generation ||
+                  f.geometry !== destination.geometry ||
+                  !f.completed
+                : f.source !== id || f.generation !== generation
             ) {
               unexpected.add(
                 [
@@ -400,6 +411,11 @@ async function traceSelection(
                   f.generation,
                   generation,
                   f.revision,
+                  f.geometry,
+                  destination?.geometry,
+                  f.completed,
+                  f.element.dataset.editing,
+                  f.element.dataset.backend,
                 ].join('/'),
               )
             }
@@ -732,18 +748,23 @@ export async function provisionalEdit(
               )
             if (scenario.interrupt === 'resize')
               expect(await page.evaluate(() => [innerWidth, innerHeight])).toEqual([1260, 810])
-            const confirmed = await page.evaluate(async ({ id, revision }) => {
-              const context = await window.irodori.getPhotoPresentationContext({
-                photoId: id,
-                expectedRevision: revision,
-              })
-              return (
-                context.frame.status === 'presented' &&
-                context.workspaceTarget.targetGeneration ===
-                  (await window.irodori.getDisplayState()).generation
+            await expect
+              .poll(() =>
+                page.evaluate(async ({ id, revision }) => {
+                  const context = await window.irodori.getPhotoPresentationContext({
+                    photoId: id,
+                    expectedRevision: revision,
+                  })
+                  return (
+                    context.photoId === id &&
+                    context.revision === revision &&
+                    context.frame.status === 'presented' &&
+                    context.workspaceTarget.targetGeneration ===
+                      (await window.irodori.getDisplayState()).generation
+                  )
+                }, destination),
               )
-            }, destination)
-            expect(confirmed).toBe(true)
+              .toBe(true)
             await trace.evaluate((t, d) => t.settle(d.id, d.revision), destination)
             await expect
               .poll(() => trace.evaluate(async (t) => (await t.read()).arrived))

@@ -7,8 +7,9 @@ export function preparedFeedback() {
   let stale = 0
   let postRelease = 0
   let held = 0
+  let finalDraft: number | undefined
   const sample = (
-    inputs: { at: number; ev: number; observed?: number }[],
+    inputs: { at: number; ev: number; observed?: number; imageAt?: number }[],
     now: number,
     released: boolean,
     draft?: {
@@ -33,6 +34,7 @@ export function preparedFeedback() {
       stale++
       return
     }
+    if (image && image !== lastImage && serial !== latest) point.imageAt ??= now
     if (
       serial === latest ||
       image === lastImage ||
@@ -49,8 +51,17 @@ export function preparedFeedback() {
     lastImage = image
     if (released) postRelease++
     else point.observed = now
+    if (serial === inputs.length) finalDraft = now
   }
-  return { sample, read: () => ({ stale, postRelease, held }) }
+  return {
+    sample,
+    read: (inputs?: { at: number }[]) => ({
+      stale,
+      postRelease,
+      held,
+      ...(inputs && { finalDraft: latest === inputs.length ? finalDraft : undefined }),
+    }),
+  }
 }
 
 /** Split by delivered inputs, not the requested schedule. A queued

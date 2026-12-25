@@ -82,7 +82,8 @@ for (const name of ['Exposure', 'Temperature'] as const) {
     test.skip(process.platform !== 'darwin', 'Mac editable Fit')
     test.setTimeout(120000)
     const { app, page } = irodori
-    const id = await prepare(irodori)
+    const large = process.env.IRODORI_LIVE_A900 === '1'
+    const id = await prepare(irodori, 4, large)
     await openInspectorTool(page, name === 'Exposure' ? 'Light' : 'Color')
     const history = () => page.evaluate((id) => window.irodori.getEditHistory(id), id)
     const original = await history()
@@ -121,7 +122,7 @@ for (const name of ['Exposure', 'Temperature'] as const) {
     const paths: string[] = []
     try {
       await range.focus()
-      const inputs = name === 'Exposure' ? ['1', '-0.5', '1'] : ['6300', '4400', '6300']
+      const inputs = name === 'Exposure' ? ['1', '0', '-0.5', '1'] : ['6300', '4400', '6300']
       for (const [i, value] of inputs.entries()) {
         // A controlled input, not a foreground pointer measurement.
         await range.evaluate((e, value) => {
@@ -134,6 +135,7 @@ for (const name of ['Exposure', 'Temperature'] as const) {
           { timeout: 5000 },
         )
         await expect(draft).toBeVisible()
+        await expect(main).not.toBeVisible()
         await expect(draft).toHaveAttribute('data-target-generation', generation!)
         const edit = JSON.parse((await draft.getAttribute('data-fit-edit'))!)
         expect(edit).toMatchObject({ photoId: id, requestId: token, revision: 1, serial: i + 1 })
@@ -160,9 +162,9 @@ for (const name of ['Exposure', 'Temperature'] as const) {
         expect((await history()).revision).toBe(1)
       }
       expect(hashes[0]).not.toBe(hashes[1])
-      expect(hashes[0]).toBe(hashes[2])
+      expect(hashes[0]).toBe(hashes.at(-1))
       expect(paths[0]).not.toBe(paths[1])
-      expect(paths[0]).toBe(paths[2])
+      expect(paths[0]).toBe(paths.at(-1))
       await range.evaluate((e) => (e as HTMLInputElement).blur())
       await navigationReady(page, id, 2)
       expect((await history()).cursor).toBe(original.cursor + 1)
@@ -178,7 +180,15 @@ for (const name of ['Exposure', 'Temperature'] as const) {
       const { conversions, timeline, reopen } = await jobs.evaluate((read) => read())
       info.annotations.push({
         type: 'prepared-correctness',
-        description: JSON.stringify({ name, hashes, conversions, timeline, reopen, inventory }),
+        description: JSON.stringify({
+          name,
+          large,
+          hashes,
+          conversions,
+          timeline,
+          reopen,
+          inventory,
+        }),
       })
     }
   })
@@ -471,6 +481,35 @@ for (const mode of ['active', 'paused', 'escape'] as const) {
       const move = (ratio: number) =>
         page.mouse.move(box.x + box.width * ratio, box.y + box.height / 2)
       const jobs = await rawTimeline(app, id, true)
+      const observed = await page.evaluateHandle(async () => {
+        const start = performance.now()
+        const events: { at: number; event: string; value?: number }[] = []
+        const mark = (event: string, value?: number) =>
+          events.push({ event, at: performance.now() - start, value })
+        mark('display', (await window.irodori.getDisplayState()).generation)
+        const off = window.irodori.onDisplayState((target) => mark('display', target.generation))
+        const unlisten = window.irodori.onLibraryEvent((e) => {
+          if (e.editsChanged) mark('revision', e.editsChanged.revision)
+        })
+        const input = (e: Event) => {
+          if (e.isTrusted) mark(e.type, (e.target as HTMLInputElement)?.valueAsNumber)
+        }
+        const kinds = [
+          'input',
+          'pointerup',
+          'pointercancel',
+          'lostpointercapture',
+          'blur',
+          'keydown',
+        ]
+        for (const k of kinds) window.addEventListener(k, input, true)
+        return () => {
+          off()
+          unlisten()
+          for (const k of kinds) window.removeEventListener(k, input, true)
+          return events
+        }
+      })
       try {
         await move(0.61)
         await page.mouse.down()
@@ -506,11 +545,16 @@ for (const mode of ['active', 'paused', 'escape'] as const) {
         expect((await history()).settings).toEqual(original.settings)
         await expect
           .poll(() =>
-            jobs.evaluate((read) => read(false).timeline.some((t) => t.kind === 'release-fit')),
+            jobs.evaluate((read) => read(false).timeline.some((t) => t.kind === 'released-fit')),
           )
           .toBe(true)
       } finally {
-        await jobs.evaluate((read) => read())
+        const { timeline, conversions, reopen } = await jobs.evaluate((read) => read())
+        const events = await observed.evaluate((read) => read())
+        test.info().annotations.push({
+          type: 'fit-lifetime',
+          description: JSON.stringify({ mode, timeline, conversions, reopen, events }),
+        })
       }
     },
   )

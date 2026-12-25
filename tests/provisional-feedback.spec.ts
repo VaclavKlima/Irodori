@@ -32,6 +32,37 @@ test('prepared feedback rejects frozen, mismatched and late changes; no held fra
   expect(live.read().stale).toBe(1)
 })
 
+for (const fault of [
+  'frozen',
+  'same pixels',
+  'stale graph',
+  'wrong occurrence',
+  'post-release',
+  'none',
+] as const) {
+  test(`directional acceptance independently checks ${fault}`, () => {
+    const inputs = [1, 2, 1, -1, 1, 2].map((ev, i) => ({ ev, at: 10 * i }))
+    const probe = preparedFeedback()
+    for (const [i, p] of inputs.entries()) {
+      if (fault === 'frozen') continue
+      probe.sample(inputs, p.at + 1, fault === 'post-release', {
+        authorized: true,
+        serial: fault === 'wrong occurrence' ? 1 : i + 1,
+        value: p.ev,
+        graphSerial: i + 1,
+        graph: fault === 'stale graph' ? 'unchanged' : `graph:${p.ev}`,
+        image: fault === 'same pixels' ? 'frozen' : `image:${p.ev}`,
+      })
+    }
+    const segments = directionalResponses(inputs, 60)
+    const accepted =
+      segments.length === 3 && segments.every((s) => s.count > 0) && !probe.read().stale
+    expect(accepted).toBe(fault === 'none')
+    if (fault === 'frozen') expect(segments.every((s) => s.firstMs === null)).toBe(true)
+    if (fault === 'none') expect(probe.read().held).toBe(0)
+  })
+}
+
 test('a native delivery barrier holds every completed request without delaying dispatch or cancellation', async () => {
   const gate = nativeDelivery()
   const dispatched: number[] = []
