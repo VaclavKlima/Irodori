@@ -14,9 +14,10 @@ export const MAX_EDITED_VIEW_BYTES = 48 * 1024 ** 2
 /** Worker texture, staging, window and bridge copies for a live conversion. */
 export const FIT_REDISPLAY_RESERVE = { ramBytes: 768 * 1024 ** 2, vramBytes: 512 * 1024 ** 2 }
 
-/** Separate renderer charge for the upload and double-buffered canvas. */
+/** One upload texture plus two swapchain backings for each of the
+ * displayed and staging canvases. Both can survive a submission fence. */
 export function fitCanvasGpuBytes(planeBytes: number) {
-  return 3 * planeBytes
+  return 5 * planeBytes
 }
 
 /** A Fit-only entry is a navigation aid, never a finished presentation.

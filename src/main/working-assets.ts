@@ -39,6 +39,8 @@ export interface WorkingGridSource {
   maskGeometry?: import('../shared/mask-geometry').MaskGeometry
 }
 export interface WorkingAssetLease {
+  /** Optional, separately pinned native point result. Never replaces the linear asset. */
+  preparedMaskStack?: import('./processing/prepared-mask-stack').PreparedMaskStack
   /** Native pre-crop geometry of an already prepared working grid. */
   gridSource?: WorkingGridSource
   identity: string

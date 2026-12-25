@@ -2,11 +2,64 @@ import { createHash } from 'node:crypto'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PreparedMaskPresentation } from '../../shared/hdr'
-import type { PreparedMaskStackRequest } from './prepared-mask-stack'
+import { adjustmentPixelKey } from '../../shared/adjustments'
+import { maskedTextureKey } from '../../shared/masked-texture'
+import {
+  PREPARED_MASK_STACK_GRID_POLICY,
+  PREPARED_MASK_STACK_POLICY,
+  preparedMaskStackContext,
+  preparedMaskStackKey,
+  type PreparedMaskStack,
+  type PreparedMaskStackContext,
+  type PreparedMaskStackRequest,
+} from './prepared-mask-stack'
 
 export type PreparedMaskFiles = Omit<PreparedMaskPresentation, 'candidate' | 'union'> & {
   candidate: Omit<PreparedMaskPresentation['candidate'], 'url'>
   union: Omit<PreparedMaskPresentation['union'], 'url'>
+}
+
+/** Rebind only the original full-resolution receipt to main-owned cache
+ * paths. The export reader still validates the job and hashes all three
+ * streams before publication. No Fit or browser pixels are eligible. */
+export function leasedMaskStack(
+  directory: string,
+  files: PreparedMaskFiles,
+  context: PreparedMaskStackContext,
+): PreparedMaskStack | undefined {
+  const { parent, adjustments } = context
+  const texture = maskedTextureKey(adjustments)
+  if (
+    !texture ||
+    files.parentSha256 !== parent.asset.sha256 ||
+    files.pointKey !== adjustmentPixelKey(adjustments) ||
+    files.context !== preparedMaskStackContext(context)
+  )
+    return
+  const stack: PreparedMaskStack = {
+    key: files.key,
+    policy: PREPARED_MASK_STACK_POLICY,
+    state: 'complete',
+    consumed: files.consumed,
+    gridPolicy: PREPARED_MASK_STACK_GRID_POLICY,
+    domain: context.domain,
+    parent,
+    context: files.context,
+    textureIdentity: createHash('sha256').update(texture).digest('hex'),
+    candidate: {
+      path: join(directory, 'mask-stack.f32'),
+      width: parent.asset.width,
+      height: parent.asset.height,
+      byteLength: files.candidate.byteLength,
+      sha256: files.candidate.sha256,
+    },
+    union: {
+      path: join(directory, 'mask-union.f32'),
+      byteLength: files.union.byteLength,
+      sha256: files.union.sha256,
+    },
+  }
+  return preparedMaskStackKey(stack) === files.key ? stack : undefined
 }
 
 /** Hash bounded native bands for the existing browser stream-validation contract. */

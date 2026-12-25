@@ -52,6 +52,7 @@ import { preparedToneCurves } from '../shared/tone-curves'
 import { hasMaskedTexture, pointOnlyMaskAdjustments } from '../shared/masked-texture'
 import { validatePreparedMaskStack } from './processing/prepared-mask-stack'
 import {
+  leasedMaskStack,
   maskStackPresentationFiles,
   validateMaskStackPresentationFiles,
   validateMaskStackPresentationBytes,
@@ -229,6 +230,7 @@ interface Request {
     adjustments: NonNullable<ProcessingOptions['adjustments']>
   }
   lastFitEdit?: FitEdit
+  queuedFitEdit?: FitEdit
   fit?: {
     lease: string
     key: string
@@ -438,6 +440,19 @@ export class FullPreviews {
     }, 20_000).unref()
   }
   fitGesture(token: string, active: boolean) {
+    // Ordinary preview cleanup also runs on a successful save, before
+    // the final input necessarily leaves the renderer. Only the gesture
+    // owner can tell us it has discarded that unsent input.
+    const final = this.finalFit
+    if (active === false && final?.request.token === token) {
+      const { queuedFitEdit, lastFitEdit } = final.request
+      if (
+        !(queuedFitEdit && sameFitPoint(queuedFitEdit, final.point)) &&
+        !(lastFitEdit && sameFitPoint(lastFitEdit, final.point))
+      )
+        final.finish()
+      return
+    }
     const request = this.active
     if (!request || request.token !== token || typeof active !== 'boolean' || this.closed) return
     request.fitGesture = active
@@ -497,7 +512,14 @@ export class FullPreviews {
     }
     const fit = request.fit
     if (!fit?.editable || fit.revision !== revision || this.closed) return null
-    if (this.redisplaying) await this.redisplaying
+    if (this.redisplaying) {
+      request.queuedFitEdit = edit
+      try {
+        await this.redisplaying
+      } finally {
+        if (request.queuedFitEdit === edit) request.queuedFitEdit = undefined
+      }
+    }
     const target = this.firstConfiguration?.target?.()
     if (
       !target ||
@@ -4714,11 +4736,14 @@ export class FullPreviews {
     if (!entry?.linear) return
     // Pin synchronously before the first disk await, including validation itself.
     entry.pins++
+    let maskOwner: Entry | undefined
+    let sourceVerified = false
     let released = false
     const release = () => {
       if (released) return
       released = true
       entry.pins--
+      if (maskOwner) maskOwner.pins--
       void this.enqueue(() => this.prune()).catch(() => undefined)
     }
     const asset = {
@@ -4729,15 +4754,56 @@ export class FullPreviews {
     }
     try {
       await validateWorkingAsset(asset, signal)
+      sourceVerified = true
       signal.throwIfAborted()
       if (this.closed || this.blocked.has(id) || entry.invalid || !this.original(id)) {
         release()
         return
       }
       entry.usedAt = Date.now()
+      // Only a displayed native stack on this exact unmodified working
+      // grid can share the source lease. A cropped or filtered export
+      // establishes its own parent in the rendition worker.
+      const current =
+        this.active?.preparedFit && this.active.linearEntry === entry
+          ? this.active.entry
+          : undefined
+      let preparedMaskStack
+      if (
+        current?.maskStackFiles &&
+        !current.invalid &&
+        current.id === id &&
+        asset.hdr &&
+        !asset.hdr.source.display &&
+        !entry.workingGrid &&
+        !entry.detailSource &&
+        !entry.crop &&
+        (!frozen.crop || isUncropped(frozen.crop)) &&
+        frozen.adjustments &&
+        hasMaskedTexture(frozen.adjustments)
+      ) {
+        const adjustments = {
+          ...frozen.adjustments,
+          maskGeometry:
+            asset.hdr.maskGeometry ??
+            asset.maskGeometry ??
+            identityMaskGeometry(asset.width, asset.height),
+        }
+        preparedMaskStack = leasedMaskStack(current.path, current.maskStackFiles, {
+          parent: { identity: entry.sourceKey!, asset },
+          adjustments,
+          domain: 'scene-linear',
+          whiteBalance: hdrAdjustmentMatrix(adjustments, asset.hdr.whiteBalance) ?? undefined,
+        })
+        if (preparedMaskStack) {
+          maskOwner = current
+          maskOwner.pins++
+        }
+      }
       return {
         identity: entry.sourceKey!,
         asset,
+        preparedMaskStack,
         gridSource:
           entry.workingGrid && entry.crop
             ? {
@@ -4753,7 +4819,8 @@ export class FullPreviews {
         release,
       }
     } catch {
-      if (!signal.aborted) entry.invalid = true
+      // Failure to bind an optional rendition is not source corruption.
+      if (!signal.aborted && !sourceVerified) entry.invalid = true
       release()
       signal.throwIfAborted()
       return

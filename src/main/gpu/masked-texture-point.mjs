@@ -353,10 +353,19 @@ export async function createOrderedPointGpu(borrowed, programs) {
         ),
       0,
     )
-    const gpuBytes =
+    let gpuBytes =
       inputBytes +
       spec.outputs.reduce((n, x) => n + (x.buffer ? 0 : x.bytes + (x.copyTo ? 4 : x.bytes)), 0) +
       (spec.maskAtlas?.texture ? 0 : (spec.maskAtlas?.plan.bytes ?? 0))
+    // On the last native pass only, the consumed prefix can receive
+    // the output instead of allocating a concurrent full readback.
+    if (
+      spec.recycle &&
+      gpuBytes + job.admission.reservation.vramBytes > job.admission.policy.vram.effectiveBytes
+    ) {
+      spec.outputs[0].copyTo = spec.recycle
+      gpuBytes -= spec.outputs[0].bytes - 4 // still read the status word
+    }
     const backings = [...new Set(spec.inputs.flatMap(partsOf).map((part) => part.buffer))]
     const ramBytes =
       backings.reduce((n, b) => n + b.byteLength, 0) +
@@ -660,6 +669,7 @@ export async function createOrderedPointGpu(borrowed, programs) {
     }
     const result = await execute(job, signal, {
       point: true,
+      recycle: kind === 'legacy' && !destination ? resident?.previous : undefined,
       group: root ? resident?.group : undefined,
       timer: resident?.timer,
       shader: shaderFor(
@@ -681,7 +691,10 @@ export async function createOrderedPointGpu(borrowed, programs) {
     })
     return {
       ...result,
-      data: destination || resident?.group ? undefined : new Float32Array(result.results[0].buffer),
+      data:
+        destination || outputs[0].copyTo || resident?.group
+          ? undefined
+          : new Float32Array(result.results[0].buffer),
       ...(root && !resident
         ? { coverage: new Float32Array(copyWords(result.results[1]).buffer) }
         : {}),
@@ -936,6 +949,8 @@ export async function createOrderedPointGpu(borrowed, programs) {
       // including hidden RGB. Selection happens before the only final readback.
       const final = await point('legacy', pass, signal, resident, destination)
       remember(final)
+      // Deferred readback now fits alongside the prefix and union alone.
+      const data = destination ? undefined : (final.data ?? (await readPlane(resident.previous)))
       if (resident.timer) {
         const { index, queries, resolve, read } = resident.timer
         const encoder = device.createCommandEncoder()
@@ -958,7 +973,7 @@ export async function createOrderedPointGpu(borrowed, programs) {
       const union = destination ? undefined : await readPlane(resident.union)
       await checkScopes()
       return {
-        data: final.data,
+        data,
         union,
         saved,
         reconstructed,

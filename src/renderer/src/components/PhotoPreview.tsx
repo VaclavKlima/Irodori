@@ -1262,7 +1262,7 @@ function CurrentPhotoPreview({
         }
       : undefined
   const {
-    canvas: editCanvas,
+    canvases: editCanvases,
     shown: fitPaint,
     available: fitAvailable,
   } = useFitEdit(
@@ -3163,27 +3163,34 @@ function CurrentPhotoPreview({
                   }}
                 />
               ))}
-              <canvas
-                ref={editCanvas}
-                aria-hidden="true"
-                className={styles.canvas}
-                data-fit-edit={
-                  fitPaint &&
-                  JSON.stringify({
-                    photoId: fitPaint.source.photoId,
-                    requestId: fitPaint.source.requestId,
-                    sha256: fitPaint.sha256,
-                    ...fitPaint.edit,
-                  })
-                }
-                data-target-generation={fitPaint?.source.target.generation}
-                style={{
-                  width: model.viewport.width || undefined,
-                  height: model.viewport.height || undefined,
-                  visibility: fitPaint ? 'visible' : 'hidden',
-                  pointerEvents: 'none',
-                }}
-              />
+              {editCanvases.map((canvas, index) => (
+                <canvas
+                  key={index}
+                  ref={canvas}
+                  data-fit-buffer={index}
+                  aria-hidden="true"
+                  className={styles.canvas}
+                  data-fit-edit={
+                    fitPaint?.slot === index
+                      ? JSON.stringify({
+                          photoId: fitPaint.source.photoId,
+                          requestId: fitPaint.source.requestId,
+                          sha256: fitPaint.sha256,
+                          ...fitPaint.edit,
+                        })
+                      : undefined
+                  }
+                  data-target-generation={
+                    fitPaint?.slot === index ? fitPaint.source.target.generation : undefined
+                  }
+                  style={{
+                    width: model.viewport.width || undefined,
+                    height: model.viewport.height || undefined,
+                    visibility: fitPaint?.slot === index ? 'visible' : 'hidden',
+                    pointerEvents: 'none',
+                  }}
+                />
+              ))}
               <canvas
                 ref={retainedSurface}
                 className={styles.canvas}

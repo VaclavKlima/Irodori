@@ -318,6 +318,7 @@ interface FitLayers {
 
 interface FitLease {
   id: string
+  gpuLimit: number
   job: DisplayJob
   device: GPUDevice
   texture: GPUTexture
@@ -417,7 +418,7 @@ async function convertFit(owner: FitLease, fit: FitDisplay, output?: string) {
   const policy = {
     ...job.policy,
     ram: { ...job.policy.ram, effectiveBytes: FIT_REDISPLAY_RESERVE.ramBytes },
-    vram: { ...job.policy.vram, effectiveBytes: FIT_REDISPLAY_RESERVE.vramBytes },
+    vram: { ...job.policy.vram, effectiveBytes: owner.gpuLimit },
   }
   // The filtered input, retained texture, padded staging, point scratch
   // and transfer all fit inside the previously charged redisplay reserve.
@@ -1110,10 +1111,14 @@ async function renderFit(
     // scratch have already been destroyed behind the queue fence. The
     // one retained texture is covered by convertFit's three-plane reserve.
     // A borrowed RAW/Detail job can still own its full source.
-    const leaseGpu =
-      uploaded && !spatial && fit.displayed && sourceReady
-        ? rendererReservation.vramBytes
-        : reservation.vramBytes
+    const reopened = uploaded && !spatial && fit.displayed && sourceReady
+    const leaseGpu = reopened ? rendererReservation.vramBytes : reservation.vramBytes
+    // On a source-only reopen the renderer still owns the native image.
+    // Bound every later conversion (including its tile planner) to the
+    // remaining space rather than requiring the entire optional allowance.
+    const gpuLimit = reopened
+      ? Math.min(FIT_REDISPLAY_RESERVE.vramBytes, policy.vram.effectiveBytes - leaseGpu)
+      : FIT_REDISPLAY_RESERVE.vramBytes
     if (
       !error &&
       !signal.aborted &&
@@ -1123,7 +1128,8 @@ async function renderFit(
       displayJob &&
       texture &&
       reservation.ramBytes + FIT_REDISPLAY_RESERVE.ramBytes <= policy.ram.effectiveBytes &&
-      leaseGpu + FIT_REDISPLAY_RESERVE.vramBytes <= policy.vram.effectiveBytes
+      gpuLimit >= Math.ceil((width * 16) / 256) * 256 * height * 3 &&
+      leaseGpu + gpuLimit <= policy.vram.effectiveBytes
     ) {
       await releaseFit()
       if (signal.aborted) {
@@ -1133,6 +1139,7 @@ async function renderFit(
       const id = randomUUID()
       retained = {
         id,
+        gpuLimit,
         device,
         texture,
         job: displayJob,

@@ -3,6 +3,7 @@ import { expect, test, type DesktopSession } from './electron.fixture'
 import { activateButton } from './button.helpers'
 import { setEditorContentSize } from './editor-window-size.helpers'
 import { observeFitDraftPixels } from './fit-draft-pixels.helpers'
+import { nativePair, visiblePhoto, watchFitHandoff } from './fit-handoff.helpers'
 import { foregroundTest } from './foreground'
 import { importPhotos } from './import.helpers'
 import { openInspectorTool } from './inspector.helpers'
@@ -12,6 +13,8 @@ import { focusPreviewWindow } from './preview-pan.helpers'
 import { rawTimeline } from './raw-timeline.helpers'
 import { directionalResponses, preparedFeedback } from './prepared-feedback.helpers'
 import type { InteractiveFit } from '../src/shared/edited-view'
+import { a900Frame, a900Policy, orderedRawMasks } from './sony-a900.helpers'
+import fixture from '../assets/tests/images/raw/sony-dslr-a900/manifest.json' with { type: 'json' }
 
 async function prepare(
   { app, page }: DesktopSession,
@@ -19,12 +22,13 @@ async function prepare(
   large = false,
   switchable = false,
 ) {
+  test.skip(
+    large && (process.platform !== 'darwin' || process.arch !== 'arm64'),
+    'Apple Silicon camera qualification',
+  )
   await setEditorContentSize(app, page, 1440, 900)
   await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
-  if (large)
-    await page.evaluate(() =>
-      window.irodori.setResourceSettings({ version: 1, ramMiB: null, vramMiB: 6144 }),
-    )
+  if (large) await a900Policy(page)
   await importPhotos(
     app,
     page,
@@ -43,35 +47,18 @@ async function prepare(
   const photo = await page.evaluate(async () =>
     (await window.irodori.listPhotos()).photos.find((p) => p.filename.endsWith('.ARW'))!,
   )
-  await page.evaluate(
-    ({ photo, count }) =>
-      window.irodori.mutateMasks(photo.id, 0, {
-        operations: Array.from({ length: count }, (_, i) => {
-          const id = crypto.randomUUID()
-          return [
-            {
-              kind: 'create' as const,
-              id,
-              name: `Layer ${i + 1}`,
-              gradient: {
-                kind: 'linear' as const,
-                start: { x: 0.1 + i * 0.05, y: 0.1 },
-                end: { x: 0.8, y: 0.7 },
-              },
-            },
-            {
-              kind: 'update' as const,
-              id,
-              texture: i === Math.min(count - 1, 1) ? 12 : 0,
-              light: { exposureEv: i % 2 ? 0.3 : -0.15 },
-              color: { temperature: 8, saturation: 5 },
-            },
-          ]
-        }).flat(),
-      }),
-    { photo, count },
-  )
-  await navigationReady(page, photo.id, 1)
+  if (large) expect(photo.sourceSha256).toBe(fixture.sha256)
+  const jobs = large ? await rawTimeline(app, photo.id, true) : undefined
+  try {
+    await orderedRawMasks(page, photo.id, count)
+    await navigationReady(page, photo.id, 1)
+  } finally {
+    if (jobs) {
+      const { stacks } = await jobs.evaluate((read) => read())
+      test.info().annotations.push({ type: 'a900-stack', description: JSON.stringify(stacks) })
+    }
+  }
+  if (large) expect((await a900Frame(page)).image).toEqual([6080, 4048])
   return photo.id
 }
 
@@ -193,6 +180,279 @@ for (const name of ['Exposure', 'Temperature'] as const) {
     }
   })
 }
+
+test(
+  'prepared Fit keeps the last image and histogram through a superseded fence',
+  foregroundTest(
+    'Observe the actual window and submitted draft planes with a held GPU completion.',
+  ),
+  async ({ irodori }, info) => {
+    test.setTimeout(120000)
+    const { app, page } = irodori
+    const id = await prepare(irodori, 4, true)
+    await openInspectorTool(page, 'Light')
+    const original = await nativePair(irodori, id, 1)
+    const range = page.getByRole('slider', { name: 'Exposure', exact: true })
+    const draft = page.locator('[data-fit-edit]')
+    const input = (value: string) =>
+      range.evaluate((el, v) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, v)
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+      }, value)
+    const ipc = await watchFitHandoff(app, true)
+    const pixels = await page.evaluateHandle(observeFitDraftPixels)
+    const pair = async (serial: number) => {
+      await expect(draft).toHaveAttribute('data-fit-edit', new RegExp(`"serial":${serial}([,}])`))
+      await expect(draft).toBeVisible()
+      const graph = page.locator(
+        `[data-preview-samples] svg[data-fit-edit-serial="${serial}"][data-animating="false"] path[d]`,
+      )
+      const bins = (await ipc.evaluate((o, n) => o.bins(n), serial))!
+      const max = Math.max(1, ...bins.flat())
+      const expected = bins.map(
+        (channel) =>
+          `M0,96 ${channel.map((v, i) => `L${(i * 256) / channel.length},${96 - (v / max) * 94}`).join(' ')} L255,96Z`,
+      )
+      await expect
+        .poll(() => graph.evaluateAll((nodes) => nodes.map((p) => p.getAttribute('d'))))
+        .toEqual(expected)
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      )
+      return { ...(await pixels.evaluate((o) => o.visible())), window: await visiblePhoto(irodori) }
+    }
+    try {
+      await range.focus()
+      await input('0.5')
+      const first = await pair(1)
+      expect(first.hash).toMatch(/^[a-f0-9]{64}$/)
+      await pixels.evaluate((o) => o.holdNext())
+      await input('-1')
+      await expect.poll(() => pixels.evaluate((o) => o.held())).toBe(true)
+      const second = await pixels.evaluate((o) => o.read())
+      expect(second.hash).not.toBe(first.hash)
+      await input('1.5')
+      await range.evaluate((el) => (el as HTMLInputElement).blur())
+      await expect.poll(() => ipc.evaluate((o) => o.read().saved)).toEqual([3])
+      await pixels.evaluate((o) => o.resume())
+      await expect.poll(() => ipc.evaluate((o) => o.read().converted)).toEqual([1, 2, 3])
+      const waiting = await pair(1)
+      expect.soft(waiting).toEqual(first)
+      await ipc.evaluate((o) => o.deliver())
+      const last = await pair(3)
+      const displayed = await pixels.evaluate((o) => o.pairs())
+      expect(displayed).toEqual({
+        mismatches: 0,
+        samples: [
+          { serial: 1, hash: first.hash },
+          { serial: 3, hash: last.hash },
+        ],
+      })
+      expect(last.hash).toBe((await pixels.evaluate((o) => o.read())).hash)
+      expect(last.hash).not.toBe(first.hash)
+      expect(last.window).not.toBe(first.window)
+      expect((await pixels.evaluate((o) => o.read())).errors).toEqual([])
+      const trace = await ipc.evaluate((o) => o.read())
+      info.annotations.push({
+        type: 'fit-race',
+        description: JSON.stringify({ first, second: second.hash, waiting, last, trace }),
+      })
+      expect(trace.saved).toEqual([3])
+      expect(trace.expired).toBe(0)
+    } finally {
+      await pixels.evaluate((o) => o.close())
+      await ipc.evaluate((o) => o.close())
+    }
+    const settled = await nativePair(irodori, id, 2)
+    const saved = await page.evaluate((id) => window.irodori.getEditHistory(id), id)
+    expect(saved.settings.exposureEv).toBe(1.5)
+    await page.getByRole('button', { name: 'Undo', exact: true }).click()
+    expect(await nativePair(irodori, id, 3)).toEqual(original)
+    await page.evaluate((id) => window.irodori.updateEdits(id, { exposureEv: 1.5 }, 3), id)
+    expect(await nativePair(irodori, id, 4)).toEqual(settled)
+  },
+)
+
+test(
+  'prepared Exposure repeats a saved endpoint then changes it after Undo',
+  foregroundTest('Use trusted pointer reversals and observe the final draft or native handoff.'),
+  async ({ irodori }, info) => {
+    test.setTimeout(180000)
+    const { app, page } = irodori
+    const id = await prepare(irodori, 4, true)
+    await openInspectorTool(page, 'Light')
+    const original = await nativePair(irodori, id, 1)
+    const history = () => page.evaluate((id) => window.irodori.getEditHistory(id), id)
+    const initial = await history()
+    const range = page.getByRole('slider', { name: 'Exposure', exact: true })
+    let first: typeof original | undefined
+    let firstValue: number | undefined
+    for (const [index, end] of [18, 18, 30].entries()) {
+      const revision = 2 + 2 * index
+      await focusPreviewWindow(app, page)
+      await range.scrollIntoViewIfNeeded()
+      const box = (await range.boundingBox())!
+      const move = (dx: number) =>
+        page.mouse.move(Math.round(box.x + box.width / 2) + dx, Math.round(box.y + box.height / 2))
+      await move(0)
+      const jobs = await rawTimeline(app, id, true)
+      const ipc = await watchFitHandoff(app)
+      const trace = await range.evaluateHandle((el, revision) => {
+        const range = el as HTMLInputElement
+        let inputs = 0,
+          up = 0,
+          frame = 0,
+          last = 0,
+          blank = 0,
+          stale = 0
+        let final: number | undefined, normal: number | undefined
+        const main = document.querySelector<HTMLElement>('[data-testid="main-preview"]')!
+        const token = main.dataset.previewRequestId
+        const input = (e: Event) => {
+          if (e.isTrusted) inputs++
+        }
+        const release = () => {
+          up = performance.now()
+        }
+        range.addEventListener('input', input)
+        range.addEventListener('pointerup', release)
+        const visible = (c: Element) =>
+          c.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+        const tick = () => {
+          const now = performance.now()
+          const draft = document.querySelector<HTMLElement>('[data-fit-edit]')
+          if (draft && visible(draft)) {
+            const edit = JSON.parse(draft.dataset.fitEdit!)
+            if (edit.requestId !== token || edit.revision !== revision - 1 || edit.serial < last)
+              stale++
+            last = edit.serial
+            if (
+              up &&
+              last === inputs &&
+              edit.exposureEv === range.valueAsNumber &&
+              document.querySelectorAll(
+                `svg[data-fit-edit-serial="${last}"][data-animating="false"] path[d]`,
+              ).length === 3
+            )
+              final ??= now - up
+          } else if (up) {
+            const current = document.querySelector<HTMLElement>('[data-testid="main-preview"]')!
+            if (
+              current &&
+              visible(current) &&
+              current.dataset.quality === 'normal' &&
+              current.dataset.presentedSettingsRevision === String(revision)
+            )
+              normal ??= now - up
+            if (
+              !Array.from(
+                document.querySelectorAll(
+                  '[data-testid="main-preview"],[data-testid="edited-view"],[data-testid="retained-preview"]',
+                ),
+              ).some(visible)
+            )
+              blank++
+          }
+          frame = requestAnimationFrame(tick)
+        }
+        tick()
+        return () => {
+          cancelAnimationFrame(frame)
+          range.removeEventListener('input', input)
+          range.removeEventListener('pointerup', release)
+          return { inputs, up, last, final, normal, blank, stale }
+        }
+      }, revision)
+      try {
+        await page.mouse.down()
+        try {
+          // Two sustained reversals, no delay after the final movement.
+          for (const [from, to] of [
+            [0, 36],
+            [36, -36],
+            [-36, end],
+          ])
+            for (let x = from; x !== to;) {
+              await wait(1000 / 60)
+              x += Math.sign(to - x) * 2
+              await move(x)
+            }
+        } finally {
+          await page.mouse.up()
+        }
+        const value = Number(await range.inputValue())
+        const pair = await nativePair(irodori, id, revision)
+        const diagnostics = await page.evaluate(() => window.irodori.getPreviewDiagnostics())
+        const timing = await trace.evaluate((stop) => stop())
+        const receipt = await ipc.evaluate((o) => o.read())
+        const { stacks, conversions, timeline, reopen } = await jobs.evaluate((read) => read(false))
+        const releases = timeline.filter((t) => t.kind === 'released-fit').length
+        const route =
+          timing.final !== undefined
+            ? 'draft'
+            : diagnostics?.cacheHit
+              ? 'cached native'
+              : 'native only'
+        info.annotations.push({
+          type: 'fit-handoff',
+          description: JSON.stringify({
+            index,
+            value,
+            ...timing,
+            route,
+            cacheHit: diagnostics?.cacheHit,
+            serial: receipt.saved[0],
+            dispatched: receipt.dispatch.includes(timing.inputs),
+            converted: receipt.converted.includes(timing.inputs),
+            cancelled: receipt.dispatch.filter((n) => !receipt.converted.includes(n)),
+            retired: receipt.retired,
+            armed: receipt.armed,
+            expired: receipt.expired,
+            releases,
+            pair,
+            stacks,
+            reopen,
+            conversions: conversions.length,
+          }),
+        })
+        expect(diagnostics?.revision).toBe(revision)
+        expect(timing.inputs).toBeGreaterThan(0)
+        expect(timing.up).toBeGreaterThan(0)
+        expect(timing.last).toBeGreaterThan(0)
+        expect(timing.normal).toBeDefined()
+        expect(timing.stale).toBe(0)
+        expect(timing.blank).toBe(0)
+        expect(receipt.saved).toEqual([timing.inputs])
+        expect(receipt.expired).toBe(0)
+        expect(receipt.retired).toBeGreaterThan(0)
+        expect(releases).toBeGreaterThan(0)
+        const saved = await history()
+        expect(saved.cursor).toBe(initial.cursor + 1)
+        expect(saved.settings).toEqual({ ...initial.settings, exposureEv: value })
+        expect(pair.pixels).not.toBe(original.pixels)
+        expect(pair.graph).not.toBe(original.graph)
+        if (index === 0) {
+          first = pair
+          firstValue = value
+        } else if (index === 1) {
+          expect(value).toBe(firstValue)
+          expect(pair).toEqual(first)
+        } else {
+          expect(value).not.toBe(firstValue)
+          expect(pair.pixels).not.toBe(first!.pixels)
+          expect(pair.graph).not.toBe(first!.graph)
+        }
+      } finally {
+        await trace.evaluate((stop) => stop())
+        await ipc.evaluate((o) => o.close())
+        await jobs.evaluate((read) => read())
+      }
+      await page.getByRole('button', { name: 'Undo', exact: true }).click()
+      expect(await nativePair(irodori, id, revision + 1)).toEqual(original)
+      expect((await history()).settings).toEqual(initial.settings)
+    }
+  },
+)
 
 // A hidden-window regression, not a substitute for trusted pointer timing.
 // Includes a second gesture on the restored native owner after Undo.

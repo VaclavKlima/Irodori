@@ -4,10 +4,18 @@
 export function observeFitDraftPixels() {
   const proto = GPUCanvasContext.prototype
   const { configure, getCurrentTexture } = proto
-  const { submit } = GPUQueue.prototype
+  const { submit, onSubmittedWorkDone } = GPUQueue.prototype
   const devices = new WeakMap<GPUCanvasContext, GPUDevice>()
-  const pending = new Map<GPUQueue, { device: GPUDevice; texture: GPUTexture }>()
+  const pending = new Map<
+    GPUQueue,
+    { device: GPUDevice; texture: GPUTexture; canvas: GPUCanvasContext['canvas'] }
+  >()
+  const drawn = new WeakMap<GPUCanvasContext['canvas'], Promise<string>>()
+  const pairs = new Map<Promise<string>, number>()
+  let tick = 0,
+    mismatches = 0
   let latest: Promise<string> | undefined
+  let gate: { wait: Promise<void>; open: () => void; queue?: GPUQueue; held?: boolean } | undefined
   let count = 0
   const errors: string[] = []
   const copy = async (device: GPUDevice, texture: GPUTexture) => {
@@ -37,10 +45,13 @@ export function observeFitDraftPixels() {
     }
   }
   proto.configure = function (configuration) {
-    // On both builds the draft slot immediately precedes the retained
-    // canvas. It receives data-fit-edit only *after* its submission fence.
+    // The reviewed single-buffer build has no slot marker.
     const retained = document.querySelector('[data-testid="retained-preview"]')
-    if (this.canvas !== retained?.previousElementSibling) return configure.call(this, configuration)
+    if (
+      this.canvas !== retained?.previousElementSibling &&
+      !(this.canvas instanceof HTMLCanvasElement && this.canvas.hasAttribute('data-fit-buffer'))
+    )
+      return configure.call(this, configuration)
     devices.set(this, configuration.device)
     configure.call(this, {
       ...configuration,
@@ -50,7 +61,7 @@ export function observeFitDraftPixels() {
   proto.getCurrentTexture = function () {
     const texture = getCurrentTexture.call(this)
     const device = devices.get(this)
-    if (device) pending.set(device.queue, { device, texture })
+    if (device) pending.set(device.queue, { device, texture, canvas: this.canvas })
     return texture
   }
   GPUQueue.prototype.submit = function (commands) {
@@ -63,14 +74,72 @@ export function observeFitDraftPixels() {
       errors.push(String(error))
       return ''
     })
+    drawn.set(frame.canvas, latest)
+    if (gate && !gate.held) gate.queue = this
   }
   return {
     read: async () => ({ count, hash: await latest, errors }),
+    // Delay only the hook's completion callback. The real queue, including
+    // the copy of the exact surface submitted, has already completed.
+    holdNext: () => {
+      let open!: () => void
+      const wait = new Promise<void>((resolve) => {
+        open = resolve
+      })
+      gate = { open, wait }
+      const observe = () => {
+        const canvas = document.querySelector<HTMLCanvasElement>('[data-fit-edit]')
+        const serial = canvas && JSON.parse(canvas.dataset.fitEdit!).serial
+        const pixels = canvas && drawn.get(canvas)
+        const graph = document.querySelector<SVGSVGElement>('svg[data-fit-edit-serial]')
+        if (
+          !canvas?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ||
+          !pixels ||
+          (serial !== 1 && serial !== 3) ||
+          graph?.dataset.fitEditSerial !== String(serial) ||
+          graph.querySelectorAll('path[d]').length !== 3 ||
+          (pairs.has(pixels) && pairs.get(pixels) !== serial)
+        )
+          mismatches++
+        else pairs.set(pixels, serial)
+        tick = requestAnimationFrame(observe)
+      }
+      observe()
+      GPUQueue.prototype.onSubmittedWorkDone = async function () {
+        const hold = gate?.queue === this ? gate : undefined
+        if (hold) GPUQueue.prototype.onSubmittedWorkDone = onSubmittedWorkDone
+        await onSubmittedWorkDone.call(this)
+        if (hold) {
+          hold.held = true
+          await hold.wait
+        }
+      }
+    },
+    held: () => !!gate?.held,
+    resume: () => gate?.open(),
+    pairs: async () => {
+      cancelAnimationFrame(tick)
+      return {
+        mismatches,
+        samples: await Promise.all(
+          Array.from(pairs, async ([hash, serial]) => ({ serial, hash: await hash })),
+        ),
+      }
+    },
+    visible: async () => {
+      const canvas = document.querySelector<HTMLCanvasElement>('[data-fit-edit]')
+      if (!canvas?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))
+        throw Error('No visible draft')
+      return { hash: await drawn.get(canvas), serial: JSON.parse(canvas.dataset.fitEdit!).serial }
+    },
     close() {
+      cancelAnimationFrame(tick)
+      gate?.open()
       pending.clear()
       proto.configure = configure
       proto.getCurrentTexture = getCurrentTexture
       GPUQueue.prototype.submit = submit
+      GPUQueue.prototype.onSubmittedWorkDone = onSubmittedWorkDone
     },
   }
 }

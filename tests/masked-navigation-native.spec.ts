@@ -12,6 +12,7 @@ import { activateButton } from './button.helpers'
 import { measureMaskedExposure } from './masked-exposure.helpers'
 import { measureLocalControl } from './masked-controls.helpers'
 import { photoVisibility } from './photo-feedback.helpers'
+import { a900Frame, a900Policy, orderedRawMasks } from './sony-a900.helpers'
 import { maskDetailTab } from './mask-panel.helpers'
 import { navigateInspector } from './inspector.helpers'
 import {
@@ -45,10 +46,7 @@ async function prepareFixture(
       ? Number(process.env.IRODORI_LIVE_ROOTS ?? 4)
       : 4
   expect([1, 4, 6, 12]).toContain(roots)
-  if (source.includes('sony-dslr-a900'))
-    await page.evaluate(() =>
-      window.irodori.setResourceSettings({ version: 1, ramMiB: null, vramMiB: 6144 }),
-    )
+  if (source.includes('sony-dslr-a900')) await a900Policy(page)
   const sourceSha256 = sha(await readFile(source))
   const native = await app.browserWindow(page)
   await native.evaluate((window, size) => {
@@ -91,34 +89,7 @@ async function prepareFixture(
       { photoId: photo.id, root },
     )
   } else if (configuration === 'raw-ordered' || configuration === 'raw-prepared') {
-    await page.evaluate(
-      ({ photoId, prepared, roots }) =>
-        window.irodori.mutateMasks(photoId, 0, {
-          operations: Array.from({ length: roots }, (_, i) => {
-            const id = crypto.randomUUID()
-            return [
-              {
-                kind: 'create' as const,
-                id,
-                name: `Layer ${i + 1}`,
-                gradient: {
-                  kind: 'linear' as const,
-                  start: { x: 0.1 + i * 0.05, y: 0.1 },
-                  end: { x: 0.8, y: 0.7 },
-                },
-              },
-              {
-                kind: 'update' as const,
-                id,
-                texture: prepared && i === Math.min(1, roots - 1) ? 12 : 0,
-                light: { exposureEv: i % 2 ? 0.3 : -0.15 },
-                color: { temperature: 8, saturation: 5 },
-              },
-            ]
-          }).flat(),
-        }),
-      { photoId: photo.id, prepared: configuration === 'raw-prepared', roots },
-    )
+    await orderedRawMasks(page, photo.id, roots, configuration === 'raw-prepared')
   } else if (configuration !== 'bird-no-masks' && configuration !== 'raw-bare') {
     model = await page.evaluate(async (photoId) => {
       const context = await window.irodori.getObjectSelectionContext(photoId, 0)
@@ -257,6 +228,7 @@ async function prepareFixture(
   const bare = configuration === 'bird-no-masks' || configuration === 'raw-bare'
   const revision = bare ? 0 : source === raw ? 1 : 2
   await navigationReady(page, photo.id, revision)
+  if (source.includes('sony-dslr-a900')) expect((await a900Frame(page)).image).toEqual([6080, 4048])
   const history = await page.evaluate((id) => window.irodori.getEditHistory(id), photo.id)
   expect(history.revision).toBe(revision)
   expect(history.settings.maskStack).toHaveLength(

@@ -136,6 +136,9 @@ for (const mode of [
   'wrong viewport',
   'wrong target',
   'deadline',
+  'renderer abandoned',
+  'renderer in flight',
+  'renderer queued',
 ]) {
   test(`only the saved Fit point can finish across a local acceptance: ${mode}`, async () => {
     test.skip(process.platform !== 'darwin', 'Mac linear Fit edits only.')
@@ -151,6 +154,7 @@ for (const mode of [
     const pixels = new Uint8Array(image.width * image.height * 8)
     const sha256 = digest(pixels)
     let revision = 7
+    let releases = 0
     const cache = new FullPreviews(
       root,
       () => photoId,
@@ -166,6 +170,7 @@ for (const mode of [
         },
         releaseFit: async (id) => {
           expect(id).toBe(lease)
+          releases++
           released.resolve()
         },
       },
@@ -203,14 +208,20 @@ for (const mode of [
       )
       const invalid = mode.startsWith('wrong') || mode === 'external'
       const delayed =
-        mode === 'before dispatch' || mode === 'deadline' || mode === 'behind retarget'
-      if (mode === 'behind retarget') {
+        mode === 'before dispatch' ||
+        mode === 'deadline' ||
+        mode === 'behind retarget' ||
+        mode === 'renderer abandoned' ||
+        mode === 'renderer queued'
+      const retarget = mode === 'behind retarget' || mode === 'renderer queued'
+      if (mode.startsWith('renderer')) cache.fitGesture(token, true)
+      if (retarget) {
         target.generation++
         cache.displayChanged()
       }
       const first = delayed || invalid ? undefined : edit(1, mode === 'queued' ? 1 : 2)
-      if (first || mode === 'behind retarget') await entered.promise
-      const queued = mode === 'behind retarget' ? edit(1, 2) : undefined
+      if (first || retarget) await entered.promise
+      const queued = retarget ? edit(1, 2) : undefined
       const serial = mode === 'queued' || mode === 'repeated' ? 3 : 1
       cache.settingsChanged(photoId, {
         revision: ++revision,
@@ -235,11 +246,32 @@ for (const mode of [
         return
       }
       expect(cache.redisplayReservation).toBeDefined()
+      if (mode.startsWith('renderer')) {
+        // A preview token is normally released on save, even while the
+        // renderer still intends to submit its final value.
+        await cache.release(token)
+        cache.fitGesture(randomUUID(), false)
+        const owner = cache['finalFit']!
+        expect(owner).toBeDefined()
+        cache.fitGesture(token, false)
+        if (mode === 'renderer abandoned') {
+          expect(cache['finalFit']).toBeUndefined()
+          cache.fitGesture(token, false)
+          await owner.done
+          await cache['retiringFit']
+          expect(releases).toBe(1)
+          expect(await edit(1, 2)).toBeNull()
+          expect(cache.redisplayReservation).toBeUndefined()
+          return
+        }
+        expect(cache['finalFit']).toBe(owner)
+      }
       if (mode === 'superseded') cache.settingsChanged(photoId)
       const close = mode === 'closed' ? cache.close() : undefined
       if (mode === 'expired' || mode === 'deadline') await released.promise
       converted.resolve()
-      if (mode === 'in-flight') expect((await first)?.pixels).toEqual(pixels)
+      if (mode === 'in-flight' || mode === 'renderer in flight')
+        expect((await first)?.pixels).toEqual(pixels)
       else if (first) expect(await first).toBeNull()
       if (mode === 'deadline') expect(await edit(1, 2)).toBeNull()
       else if (delayed) {
@@ -257,6 +289,7 @@ for (const mode of [
       }
       await released.promise
       await close
+      expect(releases).toBe(1)
       expect(await edit(4, 2)).toBeNull()
       await expect.poll(() => cache.redisplayReservation).toBeUndefined()
     } finally {

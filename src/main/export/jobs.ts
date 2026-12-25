@@ -453,6 +453,25 @@ export class ExportJobs {
                     (manifest.options.output === 'auto' && source.hdr),
                   workerProgressIdentity,
                 }
+                // A second native Texture pass needs at least the rolling
+                // RGBA prefix and union alongside the displayed image.
+                // When even those cannot fit, use the matching fenced files
+                // with this attempt's admission, never an old reservation.
+                const stack = workingAsset?.preparedMaskStack
+                if (
+                  stack &&
+                  admission &&
+                  textureActive &&
+                  !renderJob.hdr &&
+                  !detailActive &&
+                  !cropActive &&
+                  !isUpscaled(source.processing.upscaling) &&
+                  admission.reservation.vramBytes +
+                    stack.candidate.byteLength +
+                    stack.union.byteLength >
+                    admission.policy.vram.effectiveBytes
+                )
+                  renderJob.preparedMaskStack = { stack, admission }
                 const owner = exportProgressOwner(
                   renderJob,
                   performance.timeOrigin + performance.now(),

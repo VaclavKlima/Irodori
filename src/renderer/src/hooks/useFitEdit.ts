@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import type { AdjustmentParameters } from '../../../shared/adjustments'
 import {
   fitBacking,
@@ -17,6 +18,7 @@ import { presentationBlit } from '../preview/hdr-pipelines'
 import { editedViewOwners, liveRendererImageBytes } from '../preview/hdr-preview-resources'
 
 interface Painted {
+  slot: number
   source: FitSourceReady
   edit: FitEdit
   sha256?: string
@@ -32,7 +34,8 @@ export function useFitEdit(
   commit: EditGestureCommit | null | undefined,
   handoff: FitViewport | undefined,
 ) {
-  const canvas = useRef<HTMLCanvasElement>(null)
+  const first = useRef<HTMLCanvasElement>(null)
+  const second = useRef<HTMLCanvasElement>(null)
   const submit = useRef<((edit: FitEdit) => void) | undefined>(undefined)
   const [paint, setPaint] = useState<Painted>()
   const [failed, setFailed] = useState<string>()
@@ -54,11 +57,13 @@ export function useFitEdit(
     source &&
     JSON.stringify([
       source.requestId,
+      source.photoId,
+      source.sourceSha256,
       source.revision,
       source.viewport.width,
       source.viewport.height,
       source.dpr,
-      source.target.generation,
+      source.target,
     ])
   const serial =
     source &&
@@ -82,13 +87,14 @@ export function useFitEdit(
     finalSerial.current = commit ? serial : undefined
   }, [commit, serial])
   useLayoutEffect(() => {
-    const surface = canvas.current
-    if (!active || !source || !surface) return
+    if (!active || !source || !first.current || !second.current) return
+    const surfaces = [first.current, second.current]
+    const contexts: GPUCanvasContext[] = []
+    let staging = 0
     void window.irodori.fitGesture(source.requestId, true).catch(() => undefined)
     let retired = false
     let next: FitEdit | undefined
     let work: Promise<void> | undefined
-    let context: GPUCanvasContext | null = null
     let release: ReturnType<typeof editedViewOwners.register> | undefined
     let off: (() => void) | undefined
     const fail = () => {
@@ -138,12 +144,16 @@ export function useFitEdit(
           JSON.stringify(offer.edit.whiteBalance) !== JSON.stringify(edit.whiteBalance)
         )
           return fail()
-        if (!context) {
+        // A queue fence can outlive pointer-up. Never let a submission
+        // mutate the displayed canvas until its graph can be published too.
+        if (!contexts[staging]) {
+          const surface = surfaces[staging]
           surface.width = width
           surface.height = height
-          context = surface.getContext('webgpu')
-          if (!context) return fail()
-          configureHdrCanvas(context, device, source.target)
+          const acquired = surface.getContext('webgpu')
+          if (!acquired) return fail()
+          contexts[staging] = acquired
+          configureHdrCanvas(acquired, device, source.target)
         }
         const texture = device.createTexture({
           size: [width, height],
@@ -159,7 +169,7 @@ export function useFitEdit(
           const pass = encoder.beginRenderPass({
             colorAttachments: [
               {
-                view: context.getCurrentTexture().createView(),
+                view: contexts[staging].getCurrentTexture().createView(),
                 loadOp: 'clear',
                 storeOp: 'store',
               },
@@ -177,12 +187,20 @@ export function useFitEdit(
           pass.end()
           device.queue.submit([encoder.finish()])
           await device.queue.onSubmittedWorkDone()
-          if (
-            !retired &&
-            source.dpr === window.devicePixelRatio &&
-            (finalSerial.current === undefined || edit.serial === finalSerial.current)
+          if (retired || !matchingFit(offer, source, window.devicePixelRatio || 1)) return
+          if (finalSerial.current !== undefined && edit.serial !== finalSerial.current) continue
+          // Commit visibility and the histogram layout effects before the
+          // next queued conversion can reuse the previous front buffer.
+          flushSync(() =>
+            setPaint({
+              slot: staging,
+              source,
+              edit,
+              histogram: offer.histogram,
+              sha256: offer.sha256,
+            }),
           )
-            setPaint({ source, edit, histogram: offer.histogram, sha256: offer.sha256 })
+          staging = 1 - staging
         } finally {
           texture.destroy()
         }
@@ -206,7 +224,7 @@ export function useFitEdit(
       void window.irodori.fitGesture(source.requestId, false).catch(() => undefined)
       submit.current = undefined
       off?.()
-      context?.unconfigure()
+      for (const context of contexts) context.unconfigure()
       release?.retire(work ?? Promise.resolve())
       setPaint(undefined)
     }
@@ -240,5 +258,5 @@ export function useFitEdit(
         JSON.stringify(paint.edit.whiteBalance) === wbKey))
       ? paint
       : undefined
-  return { canvas, shown, available: !!live && failed !== key }
+  return { canvases: [first, second], shown, available: !!live && failed !== key }
 }

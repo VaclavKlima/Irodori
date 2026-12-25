@@ -8,7 +8,8 @@ import { activateButton } from './button.helpers'
 import { expect, test } from './electron.fixture'
 import { importPhotos } from './import.helpers'
 import { openInspectorTool } from './inspector.helpers'
-import { assertHdrMemory, readHdrMemory } from './hdr-memory-policy.helpers'
+import type { HdrMemoryObservation } from './hdr-memory-policy.helpers'
+import { a900Frame, a900Policy, automaticA900, orderedRawMasks } from './sony-a900.helpers'
 import {
   acceptedExport,
   completedTask,
@@ -27,10 +28,8 @@ test('A900 native Fit, Texture, WB, Undo, full-size export and restart', async (
   )
   test.setTimeout(240_000)
   let { page } = irodori
-  await page.evaluate(async () => {
-    await window.irodori.setResourceSettings({ version: 1, ramMiB: null, vramMiB: 6144 })
-    await window.irodori.setPreviewPreference('sdr')
-  })
+  await a900Policy(page)
+  await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
   await importPhotos(
     irodori.app,
     page,
@@ -46,7 +45,7 @@ test('A900 native Fit, Texture, WB, Undo, full-size export and restart', async (
     width: number
     height: number
     graph: string
-    memory: ReturnType<typeof readHdrMemory>
+    memory: HdrMemoryObservation
   }[] = []
   const ready = async (revision: number, width = 6080, height = 4048) => {
     const main = page.getByTestId('main-preview')
@@ -59,8 +58,7 @@ test('A900 native Fit, Texture, WB, Undo, full-size export and restart', async (
     const view = page.getByTestId('preview-viewport')
     await expect(view).toHaveAttribute('data-image-width', String(width))
     await expect(view).toHaveAttribute('data-image-height', String(height))
-    const memory = await main.evaluate(readHdrMemory)
-    assertHdrMemory(memory)
+    const { memory } = await a900Frame(page)
     const graph = page.locator('#histogram svg[role="slider"][data-animating="false"] path[d]')
     await expect(graph).toHaveCount(3)
     const state = await main.evaluate((c) => ({
@@ -94,21 +92,23 @@ test('A900 native Fit, Texture, WB, Undo, full-size export and restart', async (
       id,
     ),
   ).rejects.toThrow(/2100/)
-  await page.evaluate(
-    ({ id, mask }) =>
-      window.irodori.mutateMasks(id, 0, {
-        operations: [
-          {
-            kind: 'create',
-            id: mask,
-            name: 'A900 region',
-            gradient: { kind: 'linear', start: { x: 0.1, y: 0.1 }, end: { x: 0.8, y: 0.7 } },
-          },
-          { kind: 'update', id: mask, texture: 12, light: { exposureEv: 0.3 } },
-        ],
-      }),
-    { id, mask: randomUUID() },
-  )
+  if (automaticA900 || process.env.IRODORI_LIVE_ROOTS === '4') await orderedRawMasks(page, id, 4)
+  else
+    await page.evaluate(
+      ({ id, mask }) =>
+        window.irodori.mutateMasks(id, 0, {
+          operations: [
+            {
+              kind: 'create',
+              id: mask,
+              name: 'A900 region',
+              gradient: { kind: 'linear', start: { x: 0.1, y: 0.1 }, end: { x: 0.8, y: 0.7 } },
+            },
+            { kind: 'update', id: mask, texture: 12, light: { exposureEv: 0.3 } },
+          ],
+        }),
+      { id, mask: randomUUID() },
+    )
   const original = await ready(1)
   await openInspectorTool(page, 'Color')
   const input = page.getByRole('spinbutton', { name: 'Temperature value' })
@@ -120,6 +120,7 @@ test('A900 native Fit, Texture, WB, Undo, full-size export and restart', async (
   expect(await ready(3)).toEqual(original)
   await page.evaluate((id) => window.irodori.updateEdits(id, { exposureEv: 0.5 }, 3), id)
   expect(await ready(4)).not.toEqual(original)
+  const stack = await page.getByTestId('main-preview').getAttribute('data-prepared-mask-key')
   const directory = join(irodori.userDataDir, 'a900-export')
   await mkdir(directory)
   await irodori.app.evaluate(({ dialog }, path) => {
@@ -142,6 +143,14 @@ test('A900 native Fit, Texture, WB, Undo, full-size export and restart', async (
   const { files } = acceptedExport(irodori.userDataDir, job)
   expect(task.status, files[0]?.message).toBe('completed')
   expect(files).toHaveLength(1)
+  const diagnostics = files[0].diagnostics
+  if (automaticA900) {
+    expect(diagnostics?.preparedMaskStack?.key).toBe(stack)
+    expect(diagnostics?.sourcePreparation).toBe('preview-cache')
+    expect(diagnostics?.renderer).toBe('gpu')
+    expect(diagnostics?.rendererFallback).toBeUndefined()
+    expect(diagnostics?.sourceFallback).toBeUndefined()
+  }
   const file = join(directory, files[0].outputName!)
   const exported = await inspectAcceptedJpeg(file, false, 6080, 4048)
   expect(exported.sha256).toBe(files[0].sha256)
@@ -161,6 +170,6 @@ test('A900 native Fit, Texture, WB, Undo, full-size export and restart', async (
   expect(await ready(5, 6000, 4000)).toEqual(cropped)
   info.annotations.push({
     type: 'sony-a900-ui',
-    description: JSON.stringify({ readings, exported, decoded }),
+    description: JSON.stringify({ readings, exported, decoded, diagnostics }),
   })
 })

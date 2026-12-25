@@ -14,6 +14,11 @@ export function rawTimeline(app: ElectronApplication, id: string, traffic = fals
       const on = prototype.on
       const restore = new Map<Child, () => void>()
       const stages: { kind: string; start: number; end?: number; fit?: number }[] = []
+      const stacks: {
+        reservedGpu: number
+        reservedRam: number
+        memory?: { gpuBytes: number; ramBytes: number }
+      }[] = []
       const timeline: { child: number; kind: string; at: number }[] = []
       const reopen: {
         ram: number
@@ -69,9 +74,12 @@ export function rawTimeline(app: ElectronApplication, id: string, traffic = fals
         const receive = (response: {
           type: string
           id?: string
+          result?: { memory?: { gpuBytes: number; ramBytes: number } }
           progress?: { sha256?: string; pixels?: Uint8Array; timings?: Record<string, number> }
         }) => {
           note(response.type)
+          if (active?.kind === 'mask-stack-working' && response.result?.memory && stacks.length)
+            stacks[stacks.length - 1].memory = response.result.memory
           if (pending && response.type === 'retargeted-fit' && response.id === pending.id) {
             conversions.push({
               serial: pending.serial,
@@ -100,6 +108,10 @@ export function rawTimeline(app: ElectronApplication, id: string, traffic = fals
             const kind = args[0]?.type
             note(kind)
             const mask = traffic && args[0]?.frame?.maskStack
+            if (mask && !mask.interactiveFit?.fitOnly) {
+              const { vramBytes, ramBytes } = mask.admission.reservation
+              stacks.push({ reservedGpu: vramBytes, reservedRam: ramBytes })
+            }
             if (mask?.interactiveFit?.fitOnly) {
               const { reservation, policy } = mask.admission
               reopen.push({
@@ -159,6 +171,7 @@ export function rawTimeline(app: ElectronApplication, id: string, traffic = fals
           request,
           ipcMs: end - start,
           stages,
+          stacks,
           foreground,
           reopen,
           conversions,

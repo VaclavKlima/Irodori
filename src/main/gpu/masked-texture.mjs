@@ -242,10 +242,14 @@ export async function createTextureGpu(borrowed) {
       const pyramidBytes = sizes.reduce((sum, [w, h]) => sum + w * h * 8, 0)
       const temporaryBytes = width * Math.ceil(height / 2) * 8
       const bandsBytes = (sizes[1][0] * sizes[1][1] * 2 + sizes[2][0] * sizes[2][1]) * 8
-      // Borrowed input and output are already charged to the ordered GPU pass.
+      // The resident output is already charged, and remains unused until
+      // composite. The remap pass can borrow its first two channels' worth
+      // of storage; the final pass overwrites every RGBA pixel.
+      const remapBytes = pyramidBytes - (resident ? pixels * 8 : 0)
       const estimatedGpuBytes =
         (resident ? 8 : rgbaBytes * 3 + pixels * 12) +
-        2 * pyramidBytes +
+        pyramidBytes +
+        remapBytes +
         temporaryBytes +
         bandsBytes +
         1024 * 1024
@@ -304,7 +308,9 @@ export async function createTextureGpu(borrowed) {
           return { estimatedGpuBytes, estimatedRamBytes }
         }
         current.original = sizes.map(([w, h]) => allocate(w * h * 8, storage))
-        current.remapped = sizes.map(([w, h]) => allocate(w * h * 8, storage))
+        current.remapped = sizes.map(([w, h], level) =>
+          resident && level === 0 ? current.output : allocate(w * h * 8, storage),
+        )
         current.temporary = allocate(temporaryBytes, storage)
         current.delta = [
           undefined,
