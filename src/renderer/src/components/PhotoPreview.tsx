@@ -1963,6 +1963,7 @@ function CurrentPhotoPreview({
     setRasterGesture(undefined)
   const canvasVisible =
     canShowPhoto &&
+    !fitPaint &&
     ((sourceReady && ready) ||
       cachedDisplayReady ||
       firstSurfaceReady ||

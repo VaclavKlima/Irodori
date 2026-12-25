@@ -258,6 +258,43 @@ const redisplayWorker = workerSource.replace(
    requests++`,
 )
 
+test('a live Fit lease outlasts child idle retirement, then releases the exact owner', async () => {
+  const instance = await fixture(
+    redisplayWorker.replace(
+      "status: 'declined', reason: 'ipc-fixture'",
+      "status: 'fit-source', lease: 'active', editable: true",
+    ),
+    75,
+  )
+  const worker = instance.process
+  const output = await instance.output('held')
+  try {
+    const result = await worker.renderFull(
+      'offer',
+      output,
+      new AbortController().signal,
+      undefined,
+      async (progress) => {
+        expect(progress).toMatchObject({ status: 'fit-source', lease: 'active' })
+      },
+    )
+    const pid = resultPid(result)
+    await worker.releaseFit('stale')
+    // Exceed the general process idle timeout with no other IPC work.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(isAlive(pid)).toBe(true)
+    const display = { viewport: { width: 64, height: 48 }, target: SDR_TARGET, dpr: 1 }
+    expect(await worker.redisplayFit('active', display, output)).toEqual({
+      status: 'declined',
+      reason: 'active',
+    })
+    await worker.releaseFit('active')
+    await expect.poll(() => isAlive(pid)).toBe(false)
+  } finally {
+    await worker.close(true)
+  }
+})
+
 for (const mode of [
   'hung',
   'too-late',

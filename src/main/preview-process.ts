@@ -67,6 +67,10 @@ function validWarmResult(
 
 export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, ThumbnailProcessor {
   private child?: ChildProcess
+  // A published Fit belongs to the interactive request even after the
+  // native job completes. Only its matching disposal receipt makes this
+  // worker idle again. A replacement child cannot inherit that pin.
+  private fitLeases = new WeakMap<ChildProcess, string>()
   private retiring = new WeakMap<ChildProcess, Promise<void>>()
   private retirements = new Set<Promise<void>>()
   private nativeOwners = new WeakMap<ChildProcess, NativeRawOwner>()
@@ -178,7 +182,12 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
         resolve()
       }
       const receive = (response: PreviewWorkerResponse) => {
-        if (response.type === 'released-fit' && response.lease === lease) finish()
+        if (response.type !== 'released-fit' || response.lease !== lease) return
+        if (this.fitLeases.get(child) === lease) {
+          this.fitLeases.delete(child)
+          if (this.child === child) this.scheduleIdle()
+        }
+        finish()
       }
       // A send callback confirms delivery, not disposal. If the owner
       // stops answering, keep its charge through actual process exit.
@@ -258,7 +267,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
   private scheduleIdle(): void {
     clearTimeout(this.idle)
     const child = this.child
-    if (!child || this.busy) return
+    if (!child || this.busy || this.fitLeases.has(child)) return
     this.idle = setTimeout(() => {
       if (this.child === child && !this.busy) void this.retireChild(child, false)
     }, this.idleMs)
@@ -857,6 +866,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
               return
             }
             const progress = value.progress
+            if ('lease' in progress && progress.lease) this.fitLeases.set(worker, progress.lease)
             publication = publication.then(() => {
               if (job && signal.aborted) {
                 if ('lease' in progress && progress.lease) return this.releaseFit(progress.lease)
