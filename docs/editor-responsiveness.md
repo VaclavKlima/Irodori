@@ -2,7 +2,17 @@
 
 ## Ordinary editor preview policy
 
-The unset Linux build selects one frozen policy from main's `AppInfo.platform`: Float32 gesture feedback, exact completed-presentation reuse, 512-tile dispatch chunks, and the final presentation fence. macOS also enables [completed-view reuse for edited photos and mask comparison](features/edited-preview-reuse.md), retaining canonical gesture arithmetic, 32-tile chunks and separate completion. Windows and unconfirmed platforms retain the reference policy without completed-presentation reuse. App passes that policy to each preview owner; browser platform guesses and build environment variables do not choose it.
+Main's `AppInfo.platform` selects the [preview policy](../src/shared/editor-preview-policy.ts),
+not browser hints or build flags. Both macOS and Linux reuse exact completed
+views, dispatch up to 512 tiles per batch and use a final presentation fence.
+
+- **macOS** keeps reference arithmetic and enables editable Fit for eligible
+  RAWs. See [edited photos and mask comparisons](features/edited-preview-reuse.md#current-results).
+- **Linux** uses Float32 for eligible gestures, without editable Fit.
+  [Bazzite verification](https://github.com/VaclavKlima/Irodori/issues/253) remains open.
+- **Windows and unconfirmed platforms** keep the reference policy: 32-tile
+  batches, separate completion, no completed-view reuse and no editable Fit.
+  The Mac measurements do not establish Windows performance.
 
 The former precision, presentation-cache, tile-batch, interactive-fence and kernel `VITE_IRODORI_HDR_*` selectors are retired. Production uses the linear64 kernel; the exact grid8 program remains a research/test reference. The dated commands and comparisons below preserve their original builds and results; they no longer configure an ordinary build. `VITE_IRODORI_HDR_GPU_TIMINGS` remains optional diagnostics.
 

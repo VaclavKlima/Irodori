@@ -10,6 +10,46 @@ seconds; a preview that cannot be identified must not be used to hide a miss.
 For comparing unpredicted mask combinations rather than revisiting a
 finished pair, see the [mask visibility study](mask-visibility-performance.md).
 
+## Current results
+
+[PR #252](https://github.com/VaclavKlima/Irodori/pull/252) reuses matching views
+when you return to an edited photo or toggle a mask. On Mac, eligible Exposure
+and Temperature drags also update the Fit image and histogram together.
+**Mac performance acceptance remains open.** These results come from one M4 Pro.
+
+- **Navigation and masks.** In [Round 7](edited-preview-round-7.md#returning-to-edited-photos),
+  40/40 warm visits showed the right view within 100 ms, versus 0/40 cold.
+  Median time to see a mask change was 25 ms from GPU memory, 71 ms from disk
+  and 205 ms for a new combination. The new combination took 2.75 s to reach
+  full detail.
+- **Live adjustments.** In [Round 8](edited-preview-round-8.md#what-changed-on-screen),
+  dragging Exposure at 60 Hz on a ZV-1 RAW with four masks and local Texture
+  went from 0 to 10.56 useful changes/s. Median time from release to normal
+  rendering rose from 1.30 to 1.60 s. None of the 160 prepared drags met
+  [all three live targets](edited-preview-round-8.md#existing-workflows).
+  [Failed checks](edited-preview-round-8.md#verification-and-first-attempts)
+  included display transitions, warmed adjustments and HDR sliders.
+- **Final Mac checks.** Round 8 used a 6 GiB GPU budget for the α900. The
+  [focused follow-up](edited-preview-mac-stabilization.md) passed on Automatic
+  (2 GiB) without rerunning the benchmarks. With GPU completion deliberately
+  delayed, the image and histogram stayed in sync. The active, uncropped
+  6080 × 4048 SDR JPEG and decoded RGB matched a separate 6 GiB control.
+  The test checked the crop after restart, not a cropped export.
+
+An **exact final draft** shows the saved value and its matching histogram at
+Fit, not full resolution. Round 8 observed one on 80/160 drags. In the focused
+repeat test the cached native result appeared directly, without a separate
+final draft. That is not a zero-latency draft or evidence of a timeout.
+
+**Measurements and reproduction:** [Round 6](edited-preview-round-6.md#method-and-reproduction)
+([JSON](edited-preview-round-6.json)) · [Round 7](edited-preview-round-7.md#reproduction-and-identities)
+([JSON](edited-preview-round-7.json)) · [Round 8](edited-preview-round-8.md#reproduction)
+([JSON](edited-preview-round-8.json), [Node check](edited-preview-round-8.md#reading-and-checking-the-json)) ·
+[Focused Mac checks](edited-preview-mac-stabilization.md#focused-reproduction) ·
+[Platform scope](../editor-responsiveness.md#ordinary-editor-preview-policy).
+
+The implementation notes and measurements below describe earlier checkpoints.
+
 ## What is reused
 
 - The existing HDR presenter retains completed normal `rgba16float` views
