@@ -2,7 +2,7 @@
 
 **The photograph now changes while dragging. Mac performance acceptance is still on hold.** The final build showed a distinct image and matching histogram in all 480 directions across 160 sustained drags with local Texture. The controls showed none. Not one candidate drag met all three live goals. At four masks the first change took about 194–214 ms, useful feedback ran at 7.64–10.71 changes/s and the median release-to-normal time **increased** in every camera/control/cadence cell.
 
-[PR #252](https://github.com/VaclavKlima/Irodori/pull/252) · [Issue #46](https://github.com/VaclavKlima/Irodori/issues/46) · [Review and seven inline requests](https://github.com/VaclavKlima/Irodori/pull/252#pullrequestreview-6500846003) · [Camera addendum](https://github.com/VaclavKlima/Irodori/pull/252#issuecomment-8045878496) · [Measurements](edited-preview-round-8.json) · [Round 7](edited-preview-round-7.md)
+[PR #252](https://github.com/VaclavKlima/Irodori/pull/252) · [Issue #46](https://github.com/VaclavKlima/Irodori/issues/46) · [Review and seven inline requests](https://github.com/VaclavKlima/Irodori/pull/252#pullrequestreview-6500846003) · [Camera addendum](https://github.com/VaclavKlima/Irodori/pull/252#issuecomment-8045878496) · [Measurements ZIP](https://github.com/VaclavKlima/Irodori/releases/download/evidence-pr252-r6-r8/irodori-pr252-benchmarks-r6-r8.zip) · [SHA-256 and extraction](edited-preview-reuse.md#benchmark-archive) · [Round 7](edited-preview-round-7.md)
 
 Measured `561f0d7` against `fcf2845` production for the common cameras, and against `86e42fc` production for the same α900 file. **Pristine α900: unsupported → supported**, not a latency improvement. Four first-attempt pairs per performance comparison on one M4 Pro, 24–25 December 2026. The original processing/presentation gate passed. No Linux, Windows, external-monitor or physical HDR-output acceptance.
 
@@ -345,9 +345,14 @@ For the display diagnostic only, build with `VITE_IRODORI_HDR_GPU_TIMINGS=1` and
 
 ### Reading and checking the JSON
 
+Follow the [download and SHA-256 checks](edited-preview-reuse.md#benchmark-archive).
+Run the block below in the same shell from the **extraction root** (beside
+`SHA256SUMS`), not the checkout. It needs only Node.js and exits silently on success.
+
 `runs` is the final direct ledger; `verification` is registered work. `records` points to `titles`; `grid` uses `dragFields`. `probes` comes from `node scripts/benchmark-fit-report.mjs <playwright.json> ...`. `implementation` contains the frozen earlier evidence, and `earlier` isolates the superseded review series and failures. SHA-256 witnesses are not pictures. Values are rounded only for reporting. This example recomputes the paired rows from the recorded launch values, keeping absent observations out of the denominator:
 
-```js
+```sh
+node <<'NODE'
 const data = require('./docs/features/edited-preview-round-8.json')
 const median = (a) => {
   const b = a.filter(Number.isFinite).sort((x, y) => x - y)
@@ -372,4 +377,5 @@ for (const [group, rows] of Object.entries(data.series)) {
       throw Error(`${group}: ${metric}`)
   }
 }
+NODE
 ```

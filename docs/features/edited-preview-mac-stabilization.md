@@ -1,6 +1,10 @@
 # PR #252 · Final Mac stabilization
 
-**The focused checks passed. Mac performance sign-off remains open.** This is a diagnostic addendum to [Round 8](edited-preview-round-8.md), not a replacement for its [measurements](edited-preview-round-8.json) or its display-target, warmed adjustment and HDR failures. [Review S1–S3](https://github.com/VaclavKlima/Irodori/pull/252#pullrequestreview-6509821708) · [#46](https://github.com/VaclavKlima/Irodori/issues/46).
+**The focused checks passed. Mac performance sign-off remains open.** This is a diagnostic addendum to [Round 8](edited-preview-round-8.md), not a replacement for its measurements or its display-target, warmed adjustment and HDR failures. [Review S1–S3](https://github.com/VaclavKlima/Irodori/pull/252#pullrequestreview-6509821708) · [#46](https://github.com/VaclavKlima/Irodori/issues/46).
+
+The [measurements ZIP](https://github.com/VaclavKlima/Irodori/releases/download/evidence-pr252-r6-r8/irodori-pr252-benchmarks-r6-r8.zip)
+covers Rounds 6–8, not the focused checks below. [Verify its SHA-256 and extract it](edited-preview-reuse.md#benchmark-archive)
+outside the checkout to read `docs/features/edited-preview-round-8.json`.
 
 Before `44c406b0e5e07f68b8e038cb1987147a05d419a3`; tested Git `src` tree `67dd45b4e0b2d69216cff7f10ca6f97a6fcaef3d`. The Before bundle matched Round 8. Apple M4 Pro, 24 GiB, macOS 27.2.1, AC, built-in Retina XDR, foreground Electron, Apple `metal-3`, no fallback adapter. Isolated profiles; [original `_DSC7969.ARW`](../../assets/tests/images/raw/sony-dslr-a900/README.md) verified against `SHA256SUMS`.
 

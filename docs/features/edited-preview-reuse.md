@@ -42,21 +42,38 @@ repeat test the cached native result appeared directly, without a separate
 final draft. That is not a zero-latency draft or evidence of a timeout.
 
 **Measurements and reproduction:** [Round 6](edited-preview-round-6.md#method-and-reproduction)
-([JSON](edited-preview-round-6.json)) · [Round 7](edited-preview-round-7.md#reproduction-and-identities)
-([JSON](edited-preview-round-7.json)) · [Round 8](edited-preview-round-8.md#reproduction)
-([JSON](edited-preview-round-8.json), [Node check](edited-preview-round-8.md#reading-and-checking-the-json)) ·
+· [Round 7](edited-preview-round-7.md#reproduction-and-identities)
+· [Round 8](edited-preview-round-8.md#reproduction) · [Benchmark archive](#benchmark-archive) ·
 [Focused Mac checks](edited-preview-mac-stabilization.md#focused-reproduction) ·
 [Platform scope](../editor-responsiveness.md#ordinary-editor-preview-policy).
 
-**Round 6–8 archive: publication pending.** The three JSON files above remain
-in Git until a permanent download is available to contributors. Before removing
-the tracked copies, extract a fresh download into an empty directory and verify
-the original hashes below. Restore those files at the same paths in a clean
-checkout and run the [Round 8 Node check](edited-preview-round-8.md#reading-and-checking-the-json).
-Keep the [licensed α900 RAW](../../assets/tests/images/raw/sony-dslr-a900/README.md) in Git.
+### Benchmark archive
+
+[Download the Round 6–8 measurements (ZIP)](https://github.com/VaclavKlima/Irodori/releases/download/evidence-pr252-r6-r8/irodori-pr252-benchmarks-r6-r8.zip).
+The three JSON files come from `5c0b3a5c50063120b92b86c766fc659721584302`.
+The [evidence tag](https://github.com/VaclavKlima/Irodori/releases/tag/evidence-pr252-r6-r8)
+points to the mainline base, so GitHub’s source archives do not contain the
+measurements. The [licensed α900 RAW](../../assets/tests/images/raw/sony-dslr-a900/README.md)
+remains in Git.
+
+Run this in a shell to download the ZIP, check its SHA-256 and restore the
+original relative paths in a new directory outside the checkout:
+
+```sh
+dir=$(mktemp -d "${TMPDIR:-/tmp}/irodori-pr252.XXXXXXXX") &&
+  cd "$dir" &&
+  curl -q -fsSLO https://github.com/VaclavKlima/Irodori/releases/download/evidence-pr252-r6-r8/irodori-pr252-benchmarks-r6-r8.zip &&
+  printf '%s\n' '7a39d1ec9465ea04bcb6c1b6581f40a97c8027f2ff38f493e49633631736bf72  irodori-pr252-benchmarks-r6-r8.zip' | shasum -a 256 -c - &&
+  unzip -q irodori-pr252-benchmarks-r6-r8.zip &&
+  shasum -a 256 -c SHA256SUMS
+```
+
+Once the ZIP and all three JSON files report `OK`, run the
+[Round 8 Node check](edited-preview-round-8.md#reading-and-checking-the-json)
+in the same directory. No application build or package install is needed.
 
 <details>
-<summary>Verify the measurements from the repository or extraction root</summary>
+<summary>Check the extracted files independently against the original Git blobs</summary>
 
 ```sh
 shasum -a 256 -c <<'SHA256SUMS'

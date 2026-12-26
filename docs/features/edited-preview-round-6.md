@@ -1,6 +1,10 @@
 # Round 6: editing a RAW while it loads
 
-**[PR #252](https://github.com/VaclavKlima/Irodori/pull/252) · 23 December 2026 · M4 Pro, Metal.** [Original head](https://github.com/VaclavKlima/Irodori/commit/974435642331dadda847531953bb14487a17c03e) versus [measured implementation](https://github.com/VaclavKlima/Irodori/commit/2a61e9d3236d20e38512de471a88f4ed7e52f3ca). [Results JSON](edited-preview-round-6.json) · [all nine dispositions](#review-dispositions) · [GPU and transfer experiment](#what-changed-the-cost-of-a-provisional-edit) · [reproduction](#method-and-reproduction) · [per-pair tables](#detailed-paired-results).
+**[PR #252](https://github.com/VaclavKlima/Irodori/pull/252) · 23 December 2026 · M4 Pro, Metal.** [Original head](https://github.com/VaclavKlima/Irodori/commit/974435642331dadda847531953bb14487a17c03e) versus [measured implementation](https://github.com/VaclavKlima/Irodori/commit/2a61e9d3236d20e38512de471a88f4ed7e52f3ca). [All nine dispositions](#review-dispositions) · [GPU and transfer experiment](#what-changed-the-cost-of-a-provisional-edit) · [reproduction](#method-and-reproduction) · [per-pair tables](#detailed-paired-results).
+
+Extract the [measurements ZIP](https://github.com/VaclavKlima/Irodori/releases/download/evidence-pr252-r6-r8/irodori-pr252-benchmarks-r6-r8.zip)
+outside the checkout ([SHA-256 and commands](edited-preview-reuse.md#benchmark-archive)).
+This report uses `docs/features/edited-preview-round-6.json` in the extracted directory.
 
 **A quick release now shows the value the photographer actually saved.** The original provisional result survived 0/16 quick releases before and 16/16 after. The replacement path previously took a median 818.6 ms from pointer-up to the correct pixels. That fell to **267.85 ms** (-67.28%). These were post-release responses, not live updates. With native detail held, 32/32 cached attempts supported editing instead of 0/32. A hit still does not make the slider immediately available.
 
@@ -750,7 +754,7 @@ All 16 warmed cases and their 16 isolated retries still failed the 33 ms limit. 
 
 `before` used original source and tests. `control` is the detached test-only checkout. `pilot` exposed the redundant cached offer. `firstFactorial` includes its fix; `firstSeries` differs only in the preload inventory test. The mask trials changed just the source LRU touch and warm-up policy. The final factorial and all four reported pairs use the actual `after` production build and the same 27-file common harness. The subsequent report commit is not part of the measured source or tests. Final order: **B05 → A05, A06 → B06, B07 → A07, A08 → B08**. One earlier commissioning run on `680cf1b` is excluded because the expanded harness was subsequently corrected; that run also passed 29/30, missed the HDR gate and refused all eight cache probes.
 
-Git trees for both arms: `assets/tests/images` `57ff8ddd2c085f84dbdbb332716cda185bd3fdf8`, `tests/fixtures` `22c3e28f11a4fda748d2743a462a2a089eaaadf0`. The following are SHA-256 values of the ordered `shasum` manifests, except for individual JSON digests. The [machine-readable summary](edited-preview-round-6.json) lists paths and hashes for the input set and ordinary bundles.
+Git trees for both arms: `assets/tests/images` `57ff8ddd2c085f84dbdbb332716cda185bd3fdf8`, `tests/fixtures` `22c3e28f11a4fda748d2743a462a2a089eaaadf0`. The following are SHA-256 values of the ordered `shasum` manifests, except for individual JSON digests. The [archived Round 6 JSON](edited-preview-reuse.md#benchmark-archive) lists paths and hashes for the input set and ordinary bundles.
 
 | Identity             | SHA-256                                                            |
 | -------------------- | ------------------------------------------------------------------ |

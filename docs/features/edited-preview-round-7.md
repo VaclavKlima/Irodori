@@ -1,6 +1,10 @@
 # Round 7: editing a Sony RAW before native detail arrives
 
-**[PR #252](https://github.com/VaclavKlima/Irodori/pull/252) · 24 December 2026 · Apple M4 Pro, Metal.** [Reviewed production](https://github.com/VaclavKlima/Irodori/commit/e7695d752c0b2bd8300f37878d1fa2c6c6af670b) → [measured implementation](https://github.com/VaclavKlima/Irodori/commit/0dc40b1f1713f9c40b067437cb8ea85c1ceea904). [Measurements](edited-preview-round-7.json) · [review dispositions](#review-dispositions) · [paired outcomes](#matched-outcomes) · [additional controls](#additional-controlled-launches) · [verification](#registered-verification) · [reproduction](#reproduction-and-identities) · [per-run tables](#detailed-paired-results).
+**[PR #252](https://github.com/VaclavKlima/Irodori/pull/252) · 24 December 2026 · Apple M4 Pro, Metal.** [Reviewed production](https://github.com/VaclavKlima/Irodori/commit/e7695d752c0b2bd8300f37878d1fa2c6c6af670b) → [measured implementation](https://github.com/VaclavKlima/Irodori/commit/0dc40b1f1713f9c40b067437cb8ea85c1ceea904). [Review dispositions](#review-dispositions) · [paired outcomes](#matched-outcomes) · [additional controls](#additional-controlled-launches) · [verification](#registered-verification) · [reproduction](#reproduction-and-identities) · [per-run tables](#detailed-paired-results).
+
+Extract the [measurements ZIP](https://github.com/VaclavKlima/Irodori/releases/download/evidence-pr252-r6-r8/irodori-pr252-benchmarks-r6-r8.zip)
+outside the checkout ([SHA-256 and commands](edited-preview-reuse.md#benchmark-archive)).
+This report uses `docs/features/edited-preview-round-7.json` in the extracted directory.
 
 **The three preview races are fixed in the tested cases. The Mac path is not ready for acceptance.** A write can finish before the first conversion starts, a slider can return to an earlier value, and the window can change after a cache hit. The final image now has to belong to the right input, request and display. The extra controls went from **25/36 to 36/36**, including a GPU-warm drag that previously never saved. All 12 controlled committed drafts matched the entire worker image and all three graph paths. These are digital checks, not a physical HDR calibration.
 
@@ -862,7 +866,7 @@ The baseline binary was built before changing tests. Reconstruct the local detac
 | Original preview benchmark and copied gate baseline | `62c61e18225f112f0e69fc9562eff775825f8e5e387ddb0a470dfb9d9a9de193` |
 | Read-only audit on reviewed commit                  | `03e3d405182d7a93b65117efc55fbb457f8e678efe46a2dc6effd2d744dd84b1` |
 
-The accompanying JSON contains ordered relative-path → digest maps. A manifest hashes the UTF-8 `shasum -a 256` output in that order (two spaces, relative name, LF). `inputs` contains the lockfile, eight benchmark ARWs and two raster inputs. `sony.sha` covers the 24 unique tracked ARWs including the additional stress sources. They are one ZV-1 and 23 ZV-1A originals, stored header dimensions 5504 × 3672, EXIF 5472 × 3648. Actual verified working dimensions can differ. The original 17 and 27 file hashes reproduce Round 6; the 36-file common manifest adds the corrected observer helpers, controls and reducer. The experiment manifests are identifiers of diagnostic snapshots, not alternative production builds.
+The [archived Round 7 JSON](edited-preview-reuse.md#benchmark-archive) contains ordered relative-path → digest maps. A manifest hashes the UTF-8 `shasum -a 256` output in that order (two spaces, relative name, LF). `inputs` contains the lockfile, eight benchmark ARWs and two raster inputs. `sony.sha` covers the 24 unique tracked ARWs including the additional stress sources. They are one ZV-1 and 23 ZV-1A originals, stored header dimensions 5504 × 3672, EXIF 5472 × 3648. Actual verified working dimensions can differ. The original 17 and 27 file hashes reproduce Round 6; the 36-file common manifest adds the corrected observer helpers, controls and reducer. The experiment manifests are identifiers of diagnostic snapshots, not alternative production builds.
 
 ### Setup and benchmark commands
 
