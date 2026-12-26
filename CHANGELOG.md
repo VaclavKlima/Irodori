@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.14 — Revisit edited photos and compare masks
+
+- Return to an edited RAW or toggle a mask to see a matching saved preview while full detail loads. A first visit or a new combination of masks can still take longer.
+- On Mac, drag **Exposure** or **Temperature** at Fit on supported Sony RAWs to see the photo and histogram update together, including with local Texture. The final image can take longer to settle after release. [Measurements and limitations](docs/features/edited-preview-reuse.md#current-results).
+- Apple Silicon now supports the verified [Sony DSLR-A900 packed 12-bit mode](docs/raw-processing.md#dslr-a900-packed-12-bit-mode) for single photos, including full-size 6080 × 4048 SDR JPEG export.
+- Installation remains manual. No catalog or folder format change since 0.3.9. If upgrading from an earlier version, read the [shared-folder warning](docs/install.md#before-upgrading).
+
 ## 0.3.13 — Open and export HEIC photos
 
 - Open and edit **HEIC and HEIF** photos, including supported Apple and ISO HDR gain maps. Choose **Export → Custom… → File format → HEIC** to save an SDR or HDR copy. Quick presets still write JPEGs.
