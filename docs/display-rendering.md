@@ -1,6 +1,14 @@
 # Default scene-to-display rendering
 
-The ordinary Linux editor uses the shared [preview policy](editor-responsiveness.md#ordinary-editor-preview-policy): existing versioned Float32 After-gesture feedback, exact presentation reuse, 512-tile dispatch chunks and the final presentation fence. Other and unconfirmed platforms retain reference/32-tile/separate/cache-disabled behavior pending separate verification. Canonical settled/comparison/navigation/export arithmetic and the independent numerical references are unchanged. Dated opt-in and 32-tile comparisons below retain their historical scope; the five former policy/kernel build selectors no longer choose the ordinary behavior. Production cache kernels use linear64; exact grid8 remains an independent research/test reference.
+The [ordinary editor preview policy](editor-responsiveness.md#ordinary-editor-preview-policy)
+defines gesture precision, completed-view reuse, tile batching and fences for
+each platform. Settled images, comparisons, navigation and exports retain
+their canonical arithmetic. The independent numerical references are unchanged.
+
+The opt-in and 32-tile comparisons below describe earlier builds. The five
+former policy and kernel build flags no longer select ordinary editor behavior.
+Production cache kernels use linear64; exact grid8 remains an independent
+research and test reference.
 
 Supported Sony RAWs and merge masters use **linear preparation → white balance and Light edits → ACES 2 → canvas encoding**. Neutral settings preserve capture exposure and As Shot white balance. There is one automatic rendering model, with the existing SDR comparison. JPEG, PNG and other raster inputs are already display-referred: their color-managed pixels bypass the scene-rendering transform.
 

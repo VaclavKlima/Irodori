@@ -48,6 +48,26 @@ final draft. That is not a zero-latency draft or evidence of a timeout.
 [Focused Mac checks](edited-preview-mac-stabilization.md#focused-reproduction) ·
 [Platform scope](../editor-responsiveness.md#ordinary-editor-preview-policy).
 
+**Round 6–8 archive: publication pending.** The three JSON files above remain
+in Git until a permanent download is available to contributors. Before removing
+the tracked copies, extract a fresh download into an empty directory and verify
+the original hashes below. Restore those files at the same paths in a clean
+checkout and run the [Round 8 Node check](edited-preview-round-8.md#reading-and-checking-the-json).
+Keep the [licensed α900 RAW](../../assets/tests/images/raw/sony-dslr-a900/README.md) in Git.
+
+<details>
+<summary>Verify the measurements from the repository or extraction root</summary>
+
+```sh
+shasum -a 256 -c <<'SHA256SUMS'
+2fb23e475b02ca1215e317a8469baac55c4b91c28a7ce708083700c442bef859  docs/features/edited-preview-round-6.json
+1adf99b18aee2cc1cd2ec951ea40a6a34f0404a5857ec263053c56c5c4b2076f  docs/features/edited-preview-round-7.json
+0954b05af532fdb154c0ac976ea0da1cf14e901f463637d76efe996eead9fbc3  docs/features/edited-preview-round-8.json
+SHA256SUMS
+```
+
+</details>
+
 The implementation notes and measurements below describe earlier checkpoints.
 
 ## What is reused
