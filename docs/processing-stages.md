@@ -68,6 +68,11 @@ All live prefix/coverage/readback/transport/renderer/crop/edge owners count
 against existing admissions. The 24 MP ceiling is not guaranteed admission.
 GPU/domain/resource failures refuse explicitly, preserve edits and drain work;
 no CPU feature backend, precision repair or reduced-resolution fallback is added.
+For interactive preview only, a mask visibility change can reuse one
+verified, pre-mask Fit mip and independently keyed projected edges in
+the existing worker. Native preparation still verifies its full input,
+recomputes the ordered stack and produces the only applicable final
+receipt. See [mask visibility performance](features/mask-visibility-performance.md#mac-implementation-decision).
 UI/API/MCP and settings 20/catalog 30 history wiring are implemented. During
 uncropped framing, Texture is omitted while Light/Color remain; Apply rebuilds
 it on the committed grid. Exact HDR service statistics/pixels and native clipping

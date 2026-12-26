@@ -48,8 +48,10 @@ export function useDepthMapSurface(
     setAttempt((v) => v + 1)
   }
   const mapVisible = draft.view === requested && draft.view !== 'photo'
+  const needSource =
+    mapVisible || (draft.owner === 'editor' && draft.view === 'photo' && requested === 'photo')
   useEffect(() => {
-    if (!mapVisible) return
+    if (!needSource) return
     let live = true
     const previous = known.current
     void (async () => {
@@ -68,7 +70,7 @@ export function useDepthMapSurface(
     return () => {
       live = false
     }
-  }, [target, mapVisible, attempt])
+  }, [target, needSource, attempt])
   const pixels = source?.basePixels
   useEffect(() => {
     if (!canvas.current || !pixels) return

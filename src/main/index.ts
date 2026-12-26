@@ -183,12 +183,14 @@ async function cropAdmission(
       scope === 'replace-editor-raster' ? adapter : null,
     )
     active.throwIfAborted()
+    const fit = library?.fullPreviews.redisplayReservation
     return {
       policy,
       reservation: {
-        ...reservation,
+        vramBytes: reservation.vramBytes + (fit?.vramBytes ?? 0),
         ramBytes:
           reservation.ramBytes +
+          (fit?.ramBytes ?? 0) +
           (library?.agentPreviews?.bytes ?? 0) +
           (library?.outputProofs?.bytes ?? 0),
       },
@@ -743,6 +745,7 @@ app
       (state) => {
         if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())
           mainWindow.webContents.send('display:state', state)
+        library?.fullPreviews.displayChanged()
       },
       { refresh: refreshDisplay, compositorMode: outputModes?.forMonitor, sdrCompatibility },
     )
@@ -802,6 +805,13 @@ app
         (active.revision !== undefined && active.revision !== value.revision)
       )
         return
+      if (
+        value.stage === 'presented' &&
+        value.targetGeneration === displayState.get().generation &&
+        typeof value.requestId === 'string' &&
+        value.timings.nativeEditingReadyMs !== undefined
+      )
+        library!.fullPreviews.nativePresented(value.requestId)
       displayState.reportPresentation(value)
     })
     handleLibraryRequest('display:get', (event) => {
@@ -818,6 +828,14 @@ app
     })
     handleLibraryRequest('display:capabilities', (event, capabilities) => {
       trusted(event)
+      // Chromium can report the physical panel's wide gamut for seconds
+      // after a forced sRGB window opens. Never select P3 against an
+      // explicitly constrained compositor profile.
+      if (
+        capabilities?.p3 === true &&
+        app.commandLine.getSwitchValue('force-color-profile') === 'srgb'
+      )
+        return displayState.report({ ...capabilities, p3: false })
       return displayState.report(capabilities)
     })
     async function mergeReply<T>(operation: () => T | Promise<T>) {
@@ -915,10 +933,19 @@ app
     )
     library.fullPreviews.installFirstSurface({
       policy: () => resourceService!.getJobPolicy(),
+      target: () => displayState.get(),
       publish: (offer) => {
         if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed())
           throw new Error('The first HDR surface renderer is unavailable.')
         mainWindow.webContents.send('preview:first-surface', offer)
+      },
+      publishFit: (offer) => {
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())
+          mainWindow.webContents.send('preview:interactive-fit', offer)
+      },
+      sourceReady: (source) => {
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())
+          mainWindow.webContents.send('preview:fit-source-ready', source)
       },
     })
     library.fullPreviews.installCropAdmission(cropAdmission, () => {
@@ -929,7 +956,19 @@ app
       return { width: Math.ceil(bounds.width * scale), height: Math.ceil(bounds.height * scale) }
     })
     library.fullPreviews.installDetailAdmission(cropAdmission)
-    library.cropAdmission = cropAdmission
+    // Serialized preview jobs account for their own reusable scratch in the
+    // worker. Independent jobs (including export) share the same RAM budget
+    // but do not replace those buffers when the editor becomes idle.
+    library.cropAdmission = async (signal) => {
+      const { policy, reservation } = await cropAdmission(signal)
+      return {
+        policy,
+        reservation: {
+          ...reservation,
+          ramBytes: reservation.ramBytes + library!.fullPreviews.retainedMaskBytes,
+        },
+      }
+    }
     library.displayTarget = () => displayState.get()
     library.flushEditorEdits = flushEditorEdits
     await library.open()
@@ -1439,6 +1478,10 @@ app
       trusted(event)
       return library!.editTransfers.store.results(id, offset)
     })
+    handleLibraryRequest('edits:recipe', (event, id) => {
+      trusted(event)
+      return library!.getEditRecipe(id)
+    })
     handleLibraryRequest('edits:get', (event, id) => {
       trusted(event)
       return library!.getEdits(id)
@@ -1574,8 +1617,8 @@ app
       trusted(event)
       library!.cancelUpscaling(id, token)
     })
-    handleLibraryRequest('edits:update', (event, id, patch, revision, token) =>
-      editReply(event, () => library!.updateEdits(id, patch, revision, token)),
+    handleLibraryRequest('edits:update', (event, id, patch, revision, token, fit) =>
+      editReply(event, () => library!.updateEdits(id, patch, revision, token, fit)),
     )
     handleLibraryRequest('edits:history', (event, id) => {
       trusted(event)
@@ -1611,16 +1654,37 @@ app
     )
     handleLibraryRequest(
       'preview:hdr',
-      (event, id, token, regenerate = false, mode = 'hdr', firstSurface, rendererReservation) => {
+      (
+        event,
+        id,
+        token,
+        regenerate = false,
+        mode = 'hdr',
+        firstSurface,
+        rendererReservation,
+        fit,
+      ) => {
         trusted(event)
         return library!.fullPreviews
-          .requestHdr(id, token, regenerate, mode, firstSurface, rendererReservation)
+          .requestHdr(id, token, regenerate, mode, firstSurface, rendererReservation, fit)
           .then(
             (preview) => ({ preview }),
             (error: unknown) => ({ error: String(error) }),
           )
       },
     )
+    handleLibraryRequest('preview:fit-viewport', (event, token, extent) => {
+      trusted(event)
+      library!.fullPreviews.updateFitViewport(token, extent)
+    })
+    handleLibraryRequest('preview:fit-gesture', (event, token, active) => {
+      trusted(event)
+      return library!.fullPreviews.fitGesture(token, active)
+    })
+    handleLibraryRequest('preview:edit-fit', (event, token, edit) => {
+      trusted(event)
+      return library!.fullPreviews.editFit(token, edit)
+    })
     handleLibraryRequest('preview:first-surface-release', (event, requestId, surfaceId) => {
       trusted(event)
       return library!.fullPreviews.releaseFirstSurface(requestId, surfaceId)
@@ -1664,6 +1728,29 @@ app
         (preview) => ({ preview }),
         (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
       )
+    })
+    handleLibraryRequest(
+      'preview:idle-view',
+      (event, parent, id, revision, token, reservation, toggle) => {
+        trusted(event)
+        // Interrupting lookahead on a real eye click is normal. As with the
+        // foreground request, return errors to the owner rather than throwing
+        // them through Electron's IPC handler.
+        return library!.fullPreviews
+          .prepareIdleView(parent, id, revision, token, reservation, toggle)
+          .then(
+            (preview) => ({ preview }),
+            (error: unknown) => ({ error: String(error) }),
+          )
+      },
+    )
+    handleLibraryRequest('preview:edited-view', (event, ref, exactOnly) => {
+      trusted(event)
+      return library!.fullPreviews.getEditedView(ref, exactOnly === true)
+    })
+    handleLibraryRequest('preview:save-edited-view', (event, ref, pixels, bins, provisional) => {
+      trusted(event)
+      return library!.fullPreviews.saveEditedView(ref, pixels, bins, provisional)
     })
     handleLibraryRequest('preview:cached', (event, id: string, token: string) => {
       trusted(event)

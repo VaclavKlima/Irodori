@@ -119,6 +119,15 @@ export function Inspector({
   onApplyPreset: (preset: EditingPreset, selection: boolean) => Promise<void>
 }) {
   const navigation = useRef(0)
+  // A provisional source supports only global point controls. Sampling,
+  // local masks, geometry, analysis and resets still require native pixels.
+  const pointReady =
+    previewReady ||
+    (!suspended &&
+      !checkpoints.active &&
+      edits.confirmed &&
+      tools.fitSource !== undefined &&
+      tools.fitSource.revision === edits.state?.revision)
   const [resetting, setResetting] = useState(false)
   const [resetError, setResetError] = useState('')
   const switchTo = async (change: () => void) => {
@@ -225,7 +234,7 @@ export function Inspector({
               expanded={sections.light}
               onToggle={() => toggle('light')}
             >
-              <Exposure edits={edits} previewReady={previewReady} />
+              <Exposure edits={edits} previewReady={pointReady} />
               <Contrast edits={edits} previewReady={previewReady} />
               <Highlights edits={edits} previewReady={previewReady} />
               <Shadows edits={edits} previewReady={previewReady} />
@@ -266,7 +275,7 @@ export function Inspector({
                 expanded={sections.color}
                 onToggle={() => toggle('color')}
               >
-                <WhiteBalance edits={edits} previewReady={previewReady} />
+                <WhiteBalance edits={edits} previewReady={pointReady} />
                 <WhiteBalancePicker picker={whiteBalancePicker} />
               </InspectorSection>
               <InspectorSection

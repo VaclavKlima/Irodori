@@ -3,12 +3,24 @@ import { LibRaw } from '@irodori/libraw-wasm'
 import type { RawDecoder, LinearFrame } from '../contracts'
 import { readGpuSource } from '../../gpu/raw-source'
 import { expectedLibRaw, rawDecoderDefinitions } from '../formats'
-import { cameraProfile } from '../cameras'
+import { verifiedBayerMode } from '../cameras'
 
 export async function initializeLibRaw() {
   await LibRaw.initialize()
   if (LibRaw.version() !== expectedLibRaw)
     throw new Error(`The bundled WASM decoder must use LibRaw ${expectedLibRaw}.`)
+}
+
+/** Only for a newly read, exclusively owned file. Do not pass a shared
+ * backing store or unrelated pooled bytes to the WASM decoder. */
+export function ownedRawBytes(bytes: Uint8Array): ArrayBuffer {
+  if (
+    bytes.buffer instanceof ArrayBuffer &&
+    !bytes.byteOffset &&
+    bytes.byteLength === bytes.buffer.byteLength
+  )
+    return bytes.buffer
+  return new Uint8Array(bytes).buffer
 }
 
 export const librawDecoder: RawDecoder = {
@@ -21,7 +33,7 @@ export const librawDecoder: RawDecoder = {
     await decoder.waitUntilReady()
     try {
       const bytes = await readFile(path)
-      decoder.open(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+      decoder.open(ownedRawBytes(bytes))
       decoder.setHalfSize(0)
       decoder.setDemosaic(3)
       decoder.setUseCameraWb(1)
@@ -43,10 +55,7 @@ export const librawDecoder: RawDecoder = {
       return {
         metadata: {
           hdrEligible:
-            !!cameraProfile(camera.normalized_make, camera.normalized_model)?.gpu &&
-            decoder.unpackFunctionName() === 'sony_arw2_load_raw()' &&
-            decoder.getColors() === 3 &&
-            decoder.getPixelAspect() === 1 &&
+            verifiedBayerMode(decoder, false) &&
             dimensions.width * 2 > dimensions.height * 2.9 &&
             dimensions.width * 2 < dimensions.height * 3.1,
           color: {

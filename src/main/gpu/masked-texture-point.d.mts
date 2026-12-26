@@ -1,5 +1,10 @@
 import type { AdjustmentParameters, DisplayTransform } from '../../shared/adjustments'
 import type { DetailAdmission } from '../../shared/detail-resources'
+import type { PreparedMaskCoverage } from '../../shared/masks'
+export interface OrderedPrefix {
+  data: Float32Array<ArrayBuffer>
+  union: Float32Array<ArrayBuffer>
+}
 export interface TexturePointJob {
   width: number
   height: number
@@ -10,6 +15,10 @@ export interface TexturePointJob {
   transform?: DisplayTransform
   whiteBalance?: readonly number[]
   admission: DetailAdmission
+  timings?: Record<string, number>
+  groupFitRoots?: boolean
+  retainFitAtlas?: boolean
+  edgeCache?: Map<string, PreparedMaskCoverage>
 }
 export interface TexturePointResult {
   data: Float32Array<ArrayBuffer>
@@ -18,8 +27,42 @@ export interface TexturePointResult {
   backend: 'gpu'
   cpuFeatureFallback: false
 }
-export function createOrderedPointGpu(): Promise<{
+export type PointPrograms = Map<
+  string,
+  {
+    shader: string
+    entry: string
+    layoutEntries: GPUBindGroupLayoutEntry[]
+  }
+>
+export function warmPointPrograms(device: GPUDevice, programs: PointPrograms): Promise<void>
+export function createOrderedPointGpu(
+  borrowed?: { device: GPUDevice; adapter: string },
+  programs?: PointPrograms,
+): Promise<{
   adapter: string
+  readonly retainedFit: { ramBytes: number; vramBytes: number }
+  composeFit(
+    job: TexturePointJob,
+    level: number,
+    signal: AbortSignal,
+    destination: GPUTexture,
+  ): Promise<void>
+  compose(
+    job: TexturePointJob,
+    signal: AbortSignal,
+    checkpoint?: { index: number; saved?: OrderedPrefix },
+    field?: { index: number; data?: Float32Array<ArrayBuffer> },
+  ): Promise<{
+    data?: Float32Array<ArrayBuffer>
+    union?: Float32Array<ArrayBuffer>
+    saved?: OrderedPrefix
+    reconstructed?: Float32Array<ArrayBuffer>
+    memory: TexturePointResult['memory']
+    textureJobs: number
+    evaluatedAnchors: number
+    fieldMs: number
+  }>
   global(job: TexturePointJob, signal: AbortSignal): Promise<TexturePointResult>
   legacy(job: TexturePointJob, signal: AbortSignal): Promise<TexturePointResult>
   root(

@@ -2,7 +2,7 @@ import type { WhiteBalanceProfile } from './white-balance'
 import type { AdjustmentParameters } from './adjustments'
 import type { DisplayTransform } from './adjustments'
 import type { ProcessingIdentity, HdrWorkingAsset } from './hdr'
-export const PROCESSING_METADATA_VERSION = 4
+export const PROCESSING_METADATA_VERSION = 5
 export const correctionKinds = ['distortion', 'vignetting', 'chromaticAberration'] as const
 export type CorrectionKind = (typeof correctionKinds)[number]
 export type LensSettings = Record<CorrectionKind, boolean>
@@ -89,7 +89,22 @@ export interface ProcessingOptions {
   crop?: import('./crop').CropSettings
   /** Main-owned admission and display snapshot; never a renderer-supplied path. */
   firstSurface?: import('./hdr-first-surface').HdrFirstSurfacePreparation
+  /** Display-only controls for Fit, before native Detail and crop on a fresh or cached RAW. */
+  interactiveFit?: import('./edited-view').FitViewport & {
+    /** Background generation never acquires the editor's redisplay slot. */
+    background?: true
+    crop: import('./crop').CropSettings
+    noiseReduction: import('./spatial-detail').NoiseReductionSettings
+    detailSharpening: import('./spatial-detail').DetailSharpeningSettings
+  }
   processing?: ProcessingIdentity
+  /** Pinned uncropped RAW pixels before Depth. Unlike workingAsset this
+   * source must be transformed, never presented as the saved result. */
+  rawDepthParent?: {
+    key: string
+    asset: NonNullable<ProcessingOptions['workingAsset']>
+    appliedCorrections?: LensSettings
+  }
   /** Main-process owned cache asset, never accepted from the renderer. */
   workingAsset?: {
     maskGeometry?: import('./mask-geometry').MaskGeometry

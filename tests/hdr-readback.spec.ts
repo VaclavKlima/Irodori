@@ -1,5 +1,38 @@
 import { expect, test } from '@playwright/test'
-import { copyHdrReadbackStrip } from '../src/main/gpu/hdr-readback'
+import { copyHdrReadbackStrip, readbackRing } from '../src/main/gpu/hdr-readback'
+
+test('bounded HDR staging waits for every map, unmaps in order and drains a failed neighbor', async () => {
+  for (const stop of ['none', 'loss', 'cancel']) {
+    const active = new Set<number>(),
+      copies: number[] = [],
+      rows: number[] = []
+    let peak = 0
+    const result = readbackRing(137, 2, (slot, top, count) => {
+      expect(active.has(slot)).toBe(false)
+      active.add(slot)
+      peak = Math.max(peak, active.size)
+      rows.push(count)
+      return {
+        ready:
+          top === 64 && stop === 'loss' ? Promise.reject(Error('device loss')) : Promise.resolve(),
+        copy() {
+          if (stop === 'cancel' && !top) throw Error('cancel')
+          copies.push(top)
+        },
+        release() {
+          expect(active.delete(slot)).toBe(true)
+        },
+      }
+    })
+    if (stop === 'none') {
+      await result
+      expect(rows).toEqual([64, 64, 9])
+      expect(copies).toEqual([0, 64, 128])
+    } else await expect(result).rejects.toThrow(stop)
+    expect(peak).toBe(2)
+    expect(active.size).toBe(0)
+  }
+})
 import {
   HdrRecovery,
   HDR_RECOVERY_VERSION,

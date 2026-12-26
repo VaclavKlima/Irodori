@@ -24,19 +24,21 @@ export function Histogram({
   const [bin, setBin] = useState(128)
   const regional = diagnostics.scope !== 'whole-photo'
   const diagnostic = diagnostics.result?.histogram
+  const preview = !regional && tools.mode === 'after' ? tools.previewHistogram : undefined
   const analysis = regional
     ? diagnostic?.status === 'available'
       ? diagnostic.value.statistics
       : undefined
     : tools.analysis
-  const hdrScale = regional ? diagnostics.result?.target.mode === 'hdr' : tools.hdr
-  const hdr = analysis && 'domain' in analysis ? analysis : undefined
+  const hdrScale = regional ? diagnostics.result?.target.mode === 'hdr' : !!preview || tools.hdr
+  const hdr = !preview && analysis && 'domain' in analysis ? analysis : undefined
   const data = !hdrScale && analysis && !('domain' in analysis) ? analysis : undefined
-  const descriptor = hdr?.rgbHistogram
+  const descriptor = preview ?? hdr?.rgbHistogram
+  const fitSerial = preview && tools.fitEditSerial
   const error = regional
     ? diagnostics.error || (diagnostic?.status === 'unavailable' ? diagnostic.reason : undefined)
     : tools.analysisError
-  const pending = regional ? diagnostics.pending : tools.analysisPending
+  const pending = regional ? diagnostics.pending : !!preview || tools.analysisPending
   const channels = error ? undefined : (descriptor?.rgb ?? data?.rgb)
   const bins = channels?.[0].length ?? (hdrScale ? 512 : 256)
   const activeBin = Math.min(bin, bins - 1)
@@ -77,11 +79,17 @@ export function Histogram({
       curves.current.length && curves.current[0].length === bins
         ? curves.current.map((v) => v.slice())
         : target
+    // A fenced draft and its three channels form one presentation. Never
+    // interpolate an earlier graph over a newer interactive photograph.
+    if (fitSerial !== undefined) {
+      cancelAnimationFrame(frame.current)
+      frame.current = 0
+    }
     animation.current = {
       from,
       target,
       started: performance.now(),
-      reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+      reduced: fitSerial !== undefined || matchMedia('(prefers-reduced-motion: reduce)').matches,
       serial: hdr?.editSerial,
     }
     if (plot) plot.setAttribute('data-animating', 'true')
@@ -92,9 +100,12 @@ export function Histogram({
       const current = animation.current
       if (!current) return
       const fraction = current.reduced ? 1 : Math.min(1, (time - current.started) / 80)
-      curves.current = current.target.map((values, c) =>
-        values.map((v, i) => current.from[c][i] + (v - current.from[c][i]) * fraction),
-      )
+      curves.current =
+        fraction === 1
+          ? current.target
+          : current.target.map((values, c) =>
+              values.map((v, i) => current.from[c][i] + (v - current.from[c][i]) * fraction),
+            )
       curves.current.forEach((values, c) =>
         paths.current[c]?.setAttribute(
           'd',
@@ -102,8 +113,10 @@ export function Histogram({
         ),
       )
       const plot = paths.current[0]?.ownerSVGElement
-      if (plot && current.serial !== undefined)
-        plot.dataset.curveEditSerial = String(current.serial)
+      if (plot) {
+        if (current.serial === undefined) delete plot.dataset.curveEditSerial
+        else plot.dataset.curveEditSerial = String(current.serial)
+      }
       if (fraction < 1) frame.current = requestAnimationFrame(animate)
       else {
         animation.current = null
@@ -112,7 +125,7 @@ export function Histogram({
     }
     // Publish a usable first curve even when a hidden surface has no idle paint.
     animate(performance.now())
-  }, [channels, bins, open, hdr?.editSerial])
+  }, [channels, bins, open, hdr?.editSerial, fitSerial])
   const label = regional
     ? diagnostics.scope === 'region'
       ? 'Inspection region'
@@ -135,11 +148,13 @@ export function Histogram({
       ? regional && !pending
         ? diagnostics.waiting
         : 'Preparing histogram…'
-      : pending
-        ? 'Updating histogram…'
-        : regional
-          ? `${label} · Exact ${hdrScale ? 'HDR' : 'SDR'} · ${analysis?.visiblePixels.toLocaleString()} pixels`
-          : `${label} / ${hdrScale ? 'Rec.2020 · HDR content' : 'sRGB · SDR'}`
+      : preview
+        ? 'Preview / Rec.2020 · HDR content'
+        : pending
+          ? 'Updating histogram…'
+          : regional
+            ? `${label} · Exact ${hdrScale ? 'HDR' : 'SDR'} · ${analysis?.visiblePixels.toLocaleString()} pixels`
+            : `${label} / ${hdrScale ? 'Rec.2020 · HDR content' : 'sRGB · SDR'}`
   return (
     <InspectorSection
       id="histogram"
@@ -253,6 +268,7 @@ export function Histogram({
       bodyClassName={styles.content}
       bodyProps={{
         'data-edit-serial': hdr?.editSerial,
+        'data-preview-samples': preview?.visiblePixels,
         'data-samples': regional ? analysis?.visiblePixels : hdr?.visiblePixels,
         'aria-busy': !!pending,
         'data-pending': !!pending,
@@ -263,6 +279,7 @@ export function Histogram({
       <figure className={styles.figure}>
         <svg
           className={styles.plot}
+          data-fit-edit-serial={fitSerial}
           viewBox="0 0 256 96"
           preserveAspectRatio="none"
           role="slider"

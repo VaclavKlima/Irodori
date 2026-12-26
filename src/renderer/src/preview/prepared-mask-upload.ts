@@ -1,4 +1,5 @@
 import type { HdrWorkingAsset, PreparedMaskPresentation } from '../../../shared/hdr'
+import { validateLinearRgba } from '../../../shared/preview-frame'
 import { HDR_TRANSPORT_CHUNK_BYTES } from './hdr-memory'
 
 export function validatePreparedMaskPresentation(
@@ -39,13 +40,15 @@ export function validatePreparedMaskPresentation(
   return prepared
 }
 
-/** One verified native strip at a time; original-source leases and sample caches remain separate. */
+/** Keep the raster reader at one strip. The HDR upload plan already
+ * admits three input strips, digest snapshots and GPU staging copies. */
 export async function* readPreparedMaskStrips(
   file: PreparedMaskPresentation['candidate'],
   width: number,
   height: number,
   channels: 1 | 4,
   signal: AbortSignal,
+  credits: 1 | 3 = 1,
 ): AsyncGenerator<{ row: number; rows: number; bytes: Uint8Array<ArrayBuffer> }> {
   const response = await fetch(file.url, { signal, cache: 'no-store' })
   if (
@@ -57,8 +60,32 @@ export async function* readPreparedMaskStrips(
     throw new Error('Incomplete prepared mask source.')
   }
   const reader = response.body.getReader()
+  let failure: unknown
   let pending = new Uint8Array(0),
     offset = 0
+  const verify = async (row: number, rows: number, bytes: Uint8Array<ArrayBuffer>) => {
+    const digest = Array.from(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.buffer)),
+      (n) => n.toString(16).padStart(2, '0'),
+    ).join('')
+    if (digest !== file.strips[row / 64].sha256) throw new Error('Damaged prepared mask strip.')
+    const data = new Float32Array(bytes.buffer)
+    if (channels === 4) validateLinearRgba(data, 'Invalid prepared mask sample.')
+    else {
+      const bits = new Uint32Array(bytes.buffer)
+      for (let i = 0; i < bits.length; i++) {
+        if (!(data[i] >= 0 && data[i] <= 1)) throw new Error('Invalid prepared mask sample.')
+        if ((bits[i] & 0x7fffffff) > 0x3f800000) throw new Error('Invalid prepared mask union.')
+      }
+    }
+    return { row, rows, bytes }
+  }
+  const verifying: ReturnType<typeof verify>[] = []
+  const take = async () => {
+    const strip = await verifying.shift()!
+    signal.throwIfAborted()
+    return strip
+  }
   try {
     for (let row = 0; row < height; row += 64) {
       signal.throwIfAborted()
@@ -69,6 +96,7 @@ export async function* readPreparedMaskStrips(
       while (filled < expected) {
         if (offset === pending.length) {
           const next = await reader.read()
+          if (failure) throw failure
           if (next.done || next.value.byteLength > HDR_TRANSPORT_CHUNK_BYTES)
             throw new Error('Incomplete or oversized prepared mask transport.')
           pending = next.value
@@ -79,32 +107,24 @@ export async function* readPreparedMaskStrips(
         filled += count
         offset += count
       }
-      const digest = Array.from(
-        new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.buffer)),
-        (n) => n.toString(16).padStart(2, '0'),
-      ).join('')
-      if (digest !== file.strips[row / 64].sha256) throw new Error('Damaged prepared mask strip.')
-      const data = new Float32Array(bytes.buffer),
-        bits = new Uint32Array(bytes.buffer)
-      for (let i = 0; i < data.length; i++) {
-        if (
-          !Number.isFinite(data[i]) ||
-          (channels === 1 && (data[i] < 0 || data[i] > 1)) ||
-          (channels === 4 && i % 4 === 3 && (data[i] < 0 || data[i] > 1))
-        )
-          throw new Error('Invalid prepared mask sample.')
-        if (channels === 1 && (bits[i] & 0x7fffffff) > 0x3f800000)
-          throw new Error('Invalid prepared mask union.')
-      }
-      signal.throwIfAborted()
-      yield { row, rows, bytes }
+      const work = verify(row, rows, bytes)
+      // A damaged strip cannot wait for the rest of a stalled stream.
+      // Only the original promise, in source order, authorizes an upload.
+      void work.catch((error: unknown) => {
+        failure ??= error
+        void reader.cancel().catch(() => undefined)
+      })
+      verifying.push(work)
+      if (verifying.length === credits) yield await take()
     }
+    while (verifying.length) yield await take()
     if (offset !== pending.length || !(await reader.read()).done)
       throw new Error('Unexpected prepared mask source bytes.')
   } finally {
     try {
       await reader.cancel()
     } finally {
+      await Promise.allSettled(verifying)
       reader.releaseLock()
     }
   }
@@ -120,20 +140,31 @@ export async function uploadPreparedMaskTexture(
   channels: 1 | 4,
   signal: AbortSignal,
 ) {
-  for await (const { row, rows, bytes } of readPreparedMaskStrips(
-    file,
-    width,
-    height,
-    channels,
-    signal,
-  )) {
-    device.queue.writeTexture(
-      { texture, origin: [0, row] },
-      bytes,
-      { bytesPerRow: width * channels * 4 },
-      [width, rows],
-    )
-    await device.queue.onSubmittedWorkDone()
+  // The HDR upload plan charges three staging strips. Pipeline transport
+  // and verification with GPU work, including the final partial batch.
+  let pending = 0
+  try {
+    for await (const { row, rows, bytes } of readPreparedMaskStrips(
+      file,
+      width,
+      height,
+      channels,
+      signal,
+      3,
+    )) {
+      device.queue.writeTexture(
+        { texture, origin: [0, row] },
+        bytes,
+        { bytesPerRow: width * channels * 4 },
+        [width, rows],
+      )
+      if (++pending === 3) {
+        await device.queue.onSubmittedWorkDone()
+        pending = 0
+      }
+    }
+  } finally {
+    if (pending) await device.queue.onSubmittedWorkDone()
   }
 }
 

@@ -67,6 +67,10 @@ test('Texture commits one shared history step, invalidates dependent point edits
     expect(await f.library.getEditHistory(photoId)).toEqual(before)
     const edited = await f.library.updateEdits(photoId, { exposureEv: 0.5 }, reopened.revision)
     expect(f.events.some((event) => event.sourceChanged?.revision === edited.revision)).toBe(true)
+    expect(
+      f.events.find((event) => event.sourceChanged?.revision === edited.revision)?.sourceChanged
+        ?.rasterOverlayOnly,
+    ).toBeUndefined()
     refuseSource = true
     await expect(
       Promise.resolve().then(() =>

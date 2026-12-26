@@ -19,7 +19,7 @@ import {
 import type { PhotoMaskContext } from '../../shared/mask-geometry'
 import type { CropAdmission } from '../../shared/crop-resources'
 import type { EditState } from '../../shared/edits'
-import { verifiedMaskBaseBytes } from '../mask-store'
+import { cachedCoverage, verifiedMaskBaseBytes } from '../mask-store'
 import { maskCoverageNodes, mapMaskCoverage } from '../../shared/masks-gpu'
 import { MaskEdgeProcess } from './process'
 import type { PreviewDiskReservation } from '../preview-types'
@@ -232,8 +232,7 @@ export class MaskEdgeService {
       let data: Buffer, asset: PreparedMaskCoverage
       try {
         data = await readFile(entry.path)
-        asset = { ...entry.asset, pngBase64: data.toString('base64') }
-        verifiedMaskBaseBytes({ ...maskBaseReference(asset), pngBase64: asset.pngBase64 })
+        asset = cachedCoverage(entry, data)
       } catch (error) {
         this.cache.delete(key)
         await rm(join(entry.path, '..'), { recursive: true, force: true })

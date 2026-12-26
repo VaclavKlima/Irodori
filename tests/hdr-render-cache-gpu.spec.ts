@@ -1,14 +1,355 @@
 import { expect, test } from '@playwright/test'
+import { createHash } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { hdrCacheKernel, hdrShader } from '../src/renderer/src/preview/hdr-shader'
+import {
+  hdrCacheKernel,
+  hdrPreparedCacheShader,
+  hdrShader,
+} from '../src/renderer/src/preview/hdr-shader'
+import { HdrRenderCache, hdrCachePlan } from '../src/renderer/src/preview/hdr-render-cache'
 import { grid8ReferenceKernel } from '../scripts/research/pipeline/grid8-reference'
 import { packAces, ACES_DATA_BYTES } from '../src/shared/aces-data'
 import { prepareDisplayRendering } from '../src/shared/display-rendering'
 import { acesRegressionInputs } from './aces-regression-inputs'
 import { renderDisplay } from '../src/shared/display-rendering'
 import { buildAcesReference, referenceAces } from './aces-reference'
+import { generatedMask } from './helpers/generated-mask'
+import { neutralMaskColor, neutralMaskEdge, neutralMaskLight } from '../src/shared/masks'
+import { packLocalMasks } from '../src/shared/masks-gpu'
+import { identityMaskGeometry } from '../src/shared/mask-geometry'
 
 let retainedGpu: GPU | undefined
+
+test('full-coverage exposure follows the pixel at every outer and internal tile halo', async () => {
+  const { create, globals } = await import('webgpu')
+  Object.assign(globalThis, globals)
+  retainedGpu = create([])
+  const adapter = await retainedGpu.requestAdapter()
+  expect(adapter?.info.isFallbackAdapter).toBe(false)
+  const device = await adapter!.requestDevice()
+  try {
+    const width = 67,
+      height = 17,
+      tile = 64,
+      extent = tile + 2
+    const kernel = hdrCacheKernel('reference', false, false, true, true)
+    const buffer = (
+      data: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>,
+      usage: GPUBufferUsageFlags = GPUBufferUsage.STORAGE,
+    ) => {
+      const b = device.createBuffer({
+        size: data.byteLength,
+        usage: usage | GPUBufferUsage.COPY_DST,
+      })
+      device.queue.writeBuffer(b, 0, data)
+      return { buffer: b }
+    }
+    const pixels = new Float32Array(width * height * 4)
+    for (let i = 0; i < width * height; i++)
+      pixels.set([0.125 + (i % 13) / 128, 0.2, 0.3, [0, 0.25, 1][i % 3]], i * 4)
+    const input = device.createTexture({
+      size: [width, height],
+      format: 'rgba32float',
+      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+    })
+    const atlas = device.createTexture({
+      size: [width, height],
+      format: 'r8unorm',
+      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+    })
+    device.queue.writeTexture({ texture: input }, pixels, { bytesPerRow: width * 16 }, [
+      width,
+      height,
+    ])
+    device.queue.writeTexture(
+      { texture: atlas },
+      new Uint8Array(width * height).fill(255),
+      { bytesPerRow: width },
+      [width, height],
+    )
+    const output = device.createTexture({
+      size: [extent, extent, 2],
+      format: 'rgba32float',
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+    })
+    const params = new Float32Array(48)
+    params.set([width, height, width, height])
+    params[14] = 1
+    // Keep scene-linear values observable, without display encoding.
+    params[31] = 1
+    const packet = packLocalMasks(
+      {
+        maskGeometry: identityMaskGeometry(width, height),
+        localMasks: [
+          {
+            id: '00000000-0000-4000-8000-000000000001',
+            name: 'Full',
+            enabled: true,
+            inverted: false,
+            strokes: [],
+            head: null,
+            base: generatedMask(width, height, () => 255),
+            edge: neutralMaskEdge,
+            color: neutralMaskColor,
+            light: { ...neutralMaskLight, exposureEv: 1 },
+          },
+        ],
+      },
+      { width, height },
+    )
+    const status = buffer(new Uint32Array(1), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC)
+    const resources = new Map<number, GPUBindingResource>([
+      [0, buffer(params, GPUBufferUsage.UNIFORM)],
+      [1, input.createView()],
+      [3, output.createView({ dimension: '2d-array' })],
+      [4, buffer(new Float32Array(ACES_DATA_BYTES / 4))],
+      [5, buffer(new Uint32Array([0, 0, 0, 0, 1, 0, 1, 0]))],
+      [16, buffer(packet)],
+      [17, status],
+      [18, atlas.createView({ dimension: '2d-array' })],
+    ])
+    const layout = device.createBindGroupLayout({
+      entries: [...resources.keys()].map((binding): GPUBindGroupLayoutEntry => ({
+        binding,
+        visibility: GPUShaderStage.COMPUTE,
+        ...(binding === 1
+          ? { texture: { sampleType: 'unfilterable-float' } }
+          : binding === 18
+            ? { texture: { viewDimension: '2d-array' } }
+            : binding === 3
+              ? { storageTexture: { format: 'rgba32float', viewDimension: '2d-array' } }
+              : {
+                  buffer: {
+                    type:
+                      binding === 0 ? 'uniform' : binding === 17 ? 'storage' : 'read-only-storage',
+                  },
+                }),
+      })),
+    })
+    const pipeline = await device.createComputePipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      compute: {
+        module: device.createShaderModule({ code: kernel.shader }),
+        entryPoint: 'renderTile',
+      },
+    })
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginComputePass()
+    pass.setPipeline(pipeline)
+    const bound = device.createBindGroup({
+      layout,
+      entries: [...resources].map(([binding, resource]) => ({ binding, resource })),
+    })
+    pass.setBindGroup(0, bound)
+    pass.dispatchWorkgroups(...kernel.dispatch(extent, 2))
+    pass.end()
+    const pitch = Math.ceil((extent * 16) / 256) * 256
+    const read = device.createBuffer({
+      size: 2 * pitch * extent,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    })
+    encoder.copyTextureToBuffer(
+      { texture: output },
+      { buffer: read, bytesPerRow: pitch, rowsPerImage: extent },
+      [extent, extent, 2],
+    )
+    device.queue.submit([encoder.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    const result = new Float32Array(read.getMappedRange())
+    let errors = 0
+    for (let row = 0; row < height + 2; row++)
+      for (let layer = 0; layer < 2; layer++)
+        for (let col = 0; col < extent; col++) {
+          const x = Math.min(width - 1, Math.max(0, layer * tile + col - 1)),
+            y = Math.min(height - 1, Math.max(0, row - 1))
+          const i = 4 * (y * width + x),
+            offset = ((layer * extent + row) * pitch) / 4 + col * 4
+          if (
+            result[offset + 3] !== pixels[i + 3] ||
+            Math.abs(result[offset] - 2 * pixels[i]) > 1e-6
+          )
+            errors++
+        }
+    read.unmap()
+    expect(errors).toBe(0)
+
+    // Repeatable cross-build witness: same halo coordinates, with and without
+    // a local EV. Include the adjusted neutral from interactive sample 407.
+    const observed = async () => {
+      const directory = test.info().outputPath('masked-reference')
+      await mkdir(directory, { recursive: true })
+      const binary = buildAcesReference(directory)
+      const colors = [
+        [0, 0, 0],
+        [1e-8, 1e-7, 1e-6],
+        [-0.1, 16, 4],
+        [32, 0.1, 0.25],
+        Array(3).fill(0.4993468225002289),
+        ...acesRegressionInputs,
+      ]
+      const seeds = Array.from({ length: width * height }, (_, i) =>
+        colors[i % colors.length].map(Math.fround),
+      )
+      seeds.forEach((v, i) => pixels.set(v, i * 4))
+      device.queue.writeTexture({ texture: input }, pixels, { bytesPerRow: width * 16 }, [
+        width,
+        height,
+      ])
+      const bufferAt = (binding: number) => (resources.get(binding) as GPUBufferBinding).buffer
+      for (const [space, peak] of [
+        ['srgb', 1],
+        ['display-p3', 1],
+        ['rec2020', 10],
+      ] as const) {
+        device.queue.writeBuffer(
+          bufferAt(4),
+          0,
+          packAces(
+            prepareDisplayRendering({ mode: peak === 1 ? 'sdr' : 'hdr', colorSpace: space, peak }),
+          ),
+        )
+        params[14] = peak
+        params[31] = 0
+        device.queue.writeBuffer(bufferAt(0), 0, params)
+        for (const masked of [false, true]) {
+          const before = Number(!masked)
+          device.queue.writeBuffer(
+            bufferAt(5),
+            0,
+            new Uint32Array([0, 0, 0, before, 1, 0, 1, before]),
+          )
+          const fresh = referenceAces(
+            binary,
+            seeds.map((rgb) => rgb.map((v) => (masked ? v * 2 : v))),
+            peak,
+            space,
+          )
+          const command = device.createCommandEncoder()
+          const dispatch = command.beginComputePass()
+          dispatch.setPipeline(pipeline)
+          dispatch.setBindGroup(0, bound)
+          dispatch.dispatchWorkgroups(...kernel.dispatch(extent, 2))
+          dispatch.end()
+          command.copyTextureToBuffer(
+            { texture: output },
+            { buffer: read, bytesPerRow: pitch, rowsPerImage: extent },
+            [extent, extent, 2],
+          )
+          device.queue.submit([command.finish()])
+          await read.mapAsync(GPUMapMode.READ)
+          const actual = new Float32Array(read.getMappedRange())
+          const values = new Float32Array(pixels.length)
+          let worst = 0
+          for (let i = 0; i < seeds.length; i++) {
+            const x = i % width,
+              y = Math.floor(i / width)
+            const offset =
+              ((Math.floor(x / tile) * extent + y + 1) * pitch) / 4 + ((x % tile) + 1) * 4
+            values.set(actual.subarray(offset, offset + 4), i * 4)
+            if (actual[offset + 3] !== pixels[i * 4 + 3])
+              throw Error('Masked display changed alpha')
+            for (let c = 0; c < 3; c++) {
+              const v = fresh[i][c]
+              worst = Math.max(
+                worst,
+                Math.abs(actual[offset + c] - v) / (2e-6 + 2e-5 * Math.abs(v)),
+              )
+            }
+          }
+          read.unmap()
+          const hash = createHash('sha256').update(values).digest('hex')
+          test.info().annotations.push({
+            type: 'metal-reference',
+            description: JSON.stringify({ space, peak, masked, hash, worst }),
+          })
+          expect.soft(worst, `${space} masked=${masked}`).toBeLessThanOrEqual(1)
+        }
+      }
+    }
+    await observed()
+    // Faults below exercise the original scene-linear setup.
+    params[31] = 1
+    params[14] = 1
+    device.queue.writeBuffer((resources.get(0) as GPUBufferBinding).buffer, 0, params)
+
+    // Poison the first submitted chunk of a real two-tile dispatch. Even
+    // if the next request clears the GPU status word before observing it,
+    // it must compute that chunk again rather than sampling a cached zero.
+    const plan = hdrCachePlan(
+      { width, height },
+      { width, height },
+      { width, height },
+      { x: 0, y: 0, scale: 1, fit: false },
+      'after',
+      0.5,
+      tile,
+    )
+    const cache = new HdrRenderCache(2)
+    const broken = await device.createComputePipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      compute: {
+        module: device.createShaderModule({
+          code: kernel.shader.replace(
+            'if(!localMaskFinite(rgb)){atomicOr',
+            'rgb.x=bitcast<f32>(0x7f800000u|job.x);if(!localMaskFinite(rgb)){atomicOr',
+          ),
+        }),
+        entryPoint: 'renderTile',
+      },
+    })
+    const prepared = await device.createComputePipelineAsync({
+      layout: 'auto',
+      compute: {
+        module: device.createShaderModule({ code: hdrPreparedCacheShader() }),
+        entryPoint: 'applyPreparedTile',
+      },
+    })
+    const candidate = device.createTexture({
+      size: [width, height],
+      format: 'rgba32float',
+      usage: GPUTextureUsage.TEXTURE_BINDING,
+    })
+    for (const fault of [broken, prepared]) {
+      const bindings = new Map(resources)
+      if (fault === prepared) {
+        bindings.delete(16)
+        bindings.delete(17)
+        bindings.delete(18)
+        bindings.set(1, candidate.createView()) // zero alpha disagrees with the original
+        bindings.set(2, atlas.createView())
+        bindings.set(6, input.createView())
+        bindings.set(7, status)
+      }
+      const group = device.createBindGroup({
+        layout: fault.getBindGroupLayout(0),
+        entries: [...bindings].map(([binding, resource]) => ({ binding, resource })),
+      })
+      cache.reset()
+      await cache.validateWrites(async () => {
+        const batch = cache.batches(plan, false, 1).next().value!
+        expect(batch.renderedTiles).toBe(1)
+        const encoder = device.createCommandEncoder()
+        encoder.clearBuffer(status.buffer)
+        const pass = encoder.beginComputePass()
+        pass.setPipeline(fault)
+        pass.setBindGroup(0, group)
+        pass.dispatchWorkgroups(...kernel.dispatch(extent, 1))
+        pass.end()
+        encoder.copyBufferToBuffer(status.buffer, 0, read, 0, 4)
+        device.queue.submit([encoder.finish()])
+        await device.queue.onSubmittedWorkDone()
+        return false
+      })
+      device.queue.writeBuffer(status.buffer, 0, new Uint32Array(1))
+      await read.mapAsync(GPUMapMode.READ, 0, 4)
+      expect(new Uint32Array(read.getMappedRange(0, 4))[0]).toBe(1)
+      read.unmap()
+      expect([...cache.batches(plan, false)].map((b) => b.renderedTiles)).toEqual([2])
+    }
+  } finally {
+    device.destroy()
+  }
+})
 const kind = 'linear64' as const
 for (const tile of [64, 128, 256]) {
   // eslint-disable-next-line no-empty-pattern -- Playwright requires a destructured fixture argument.

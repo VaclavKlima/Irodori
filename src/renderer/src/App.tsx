@@ -246,7 +246,8 @@ export function App() {
   const source = photo?.sourceStatus
   const writable = !source || source === 'online'
   const sourceMissing = source === 'offline' || source === 'changed'
-  const edits = useEdits(photo?.id, workspace === 'editor', writable)
+  const previewTools = usePreviewTools(photo?.id)
+  const edits = useEdits(photo?.id, workspace === 'editor', writable, previewTools.fitSource)
   const checkpoints = useEditCheckpoints(photo?.id, edits, workspace === 'editor')
   const changeFolder = async (id?: string) => {
     try {
@@ -268,7 +269,6 @@ export function App() {
     void flushEdits().catch(() => undefined)
   }, [flushEdits])
   const displayTarget = useDisplayState()
-  const previewTools = usePreviewTools(photo?.id)
   const [interactivePhoto, setInteractivePhoto] = useState<string | null>(null)
   const crop = useCrop(
     edits,
@@ -1703,6 +1703,7 @@ export function App() {
               <PreviewDisplayControls
                 target={displayTarget}
                 photoId={photo?.id}
+                previewTargetGeneration={previewTools.previewTargetGeneration}
                 hdr={edits.state?.settings.processing === 'hdr-v1'}
                 heic={edits.state?.heic}
                 hdrJpeg={edits.state?.hdrJpeg}
@@ -1813,6 +1814,11 @@ export function App() {
               displayTarget={displayTarget}
               key={photo?.id ?? 'empty'}
               photo={photo}
+              adjacent={
+                library.galleryWindow.controller
+                  .getSnapshot()
+                  .records.get(position + (library.direction ?? 1))?.photo
+              }
               initialView={restoringPreview?.photoId === photo?.id ? restoringPreview : null}
               onViewChange={savePreviewView}
               adjustments={maskEdgeCoverage.parameters}
@@ -1821,6 +1827,7 @@ export function App() {
               }
               tools={previewPresentationTools}
               gesturing={edits.gesturing || masks.gesturing}
+              fitIntent={edits.fitIntent}
               editingEpoch={edits.epoch + masks.epoch}
               gestureCommit={
                 edits.gestureCommit?.photoId === photo?.id ? edits.gestureCommit : null

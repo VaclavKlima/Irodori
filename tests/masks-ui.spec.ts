@@ -211,7 +211,22 @@ test(
     await create.focus()
     await create.press('ArrowDown')
     const menu = page.getByRole('menu', { name: 'Create mask', exact: true })
-    await expect(menu.getByRole('menuitem')).toHaveCount(4)
+    const tools = [
+      'sky',
+      'background',
+      'object',
+      'brush',
+      'linear',
+      'color-range',
+      'luminance-range',
+      'radial',
+    ]
+    await expect(menu.getByRole('menuitem')).toHaveCount(tools.length)
+    expect(
+      await menu
+        .getByRole('menuitem')
+        .evaluateAll((items) => items.map((item) => item.getAttribute('data-action-id'))),
+    ).toEqual(tools)
     await expect(menu.getByRole('menuitem').first()).toBeFocused()
     await page.keyboard.press('End')
     await expect(menu.getByRole('menuitem').last()).toBeFocused()
@@ -250,7 +265,7 @@ test(
     const list = page.getByTestId('masks-list')
     await expect(list.locator('[data-mask-id]')).toHaveCount(32)
     await activateButton(create)
-    await expect(menu.getByRole('menuitem')).toHaveCount(4)
+    await expect(menu.getByRole('menuitem')).toHaveCount(tools.length)
     for (const item of await menu.getByRole('menuitem').all())
       await expect(item).toHaveAttribute('aria-disabled', 'true')
     await expect(menu).toContainText(/32/)

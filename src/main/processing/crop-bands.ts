@@ -1,12 +1,14 @@
 import { setImmediate } from 'node:timers/promises'
+import { validateLinearRgba } from '../../shared/preview-frame'
 import type { CropGeometry } from '../../shared/crop'
 import {
   copyCropTile,
+  cropBandWidth,
   CROP_TILE_EDGE,
   cropTileSourceBounds,
   type CropSourceWindow,
 } from '../../shared/crop-filter'
-import type { CropMemoryPlan } from '../../shared/crop-resources'
+import { CROP_WINDOW_BYTES, type CropMemoryPlan } from '../../shared/crop-resources'
 import { createCropGpu, type CropGpu } from '../gpu/crop'
 
 export type CropBackend = 'auto' | 'gpu'
@@ -54,21 +56,24 @@ export async function* cropBands(
     }
     signal.throwIfAborted()
     const strip = new Float32Array(geometry.width * Math.min(64, geometry.height) * 4)
+    const scratch = gpu && new Float32Array(CROP_WINDOW_BYTES / 4)
+    const tileWidth =
+      gpu && process.platform === 'darwin' ? cropBandWidth(geometry) : CROP_TILE_EDGE
     for (let y = 0; y < geometry.height; y += 64) {
       const height = Math.min(64, geometry.height - y)
-      for (let x = 0; x < geometry.width; x += CROP_TILE_EDGE) {
+      for (let x = 0; x < geometry.width; x += tileWidth) {
         if (!gpu) await setImmediate()
         signal.throwIfAborted()
         const tile = {
           left: x,
           top: y,
-          width: Math.min(CROP_TILE_EDGE, geometry.width - x),
+          width: Math.min(tileWidth, geometry.width - x),
           height,
         }
         let result: Float32Array
         if (gpu) {
           const bounds = cropTileSourceBounds(geometry, tile),
-            pixels = new Float32Array(bounds.width * bounds.height * 4)
+            pixels = scratch!.subarray(0, bounds.width * bounds.height * 4)
           for (let row = 0; row < bounds.height; row++) {
             const start = ((bounds.top + row) * source.width + bounds.left) * 4
             pixels.set(
@@ -84,9 +89,7 @@ export async function* cropBands(
         }
         if (!(result instanceof Float32Array) || result.length !== tile.width * tile.height * 4)
           throw new Error('Invalid crop tile result.')
-        for (let i = 0; i < result.length; i++)
-          if (!Number.isFinite(result[i]) || (i % 4 === 3 && (result[i] < 0 || result[i] > 1)))
-            throw new Error('Invalid crop tile pixels.')
+        validateLinearRgba(result, 'Invalid crop tile pixels.')
         for (let row = 0; row < height; row++)
           strip.set(
             result.subarray(row * tile.width * 4, (row + 1) * tile.width * 4),

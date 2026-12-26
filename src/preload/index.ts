@@ -375,6 +375,7 @@ const api: IrodoriApi = {
     return result.statistics
   },
   getEdits: (id) => ipcRenderer.invoke('edits:get', id),
+  getEditRecipe: (id) => ipcRenderer.invoke('edits:recipe', id),
   getEditCapabilities: () => ipcRenderer.invoke('edits:capabilities'),
   getEditingGuidance: (request) => ipcRenderer.invoke('agent:guidance', request),
   getPhotoPresentationContext: async (request) => {
@@ -440,8 +441,8 @@ const api: IrodoriApi = {
   mutateMasks: (id, revision, mutation) =>
     editTransferResult(ipcRenderer.invoke('masks:mutate', id, revision, mutation)),
   cancelUpscaling: (id, token) => ipcRenderer.invoke('edits:cancel-upscaling', id, token),
-  updateEdits: (id, patch, revision, token) =>
-    editTransferResult(ipcRenderer.invoke('edits:update', id, patch, revision, token)),
+  updateEdits: (id, patch, revision, token, fit) =>
+    editTransferResult(ipcRenderer.invoke('edits:update', id, patch, revision, token, fit)),
   getEditHistory: (id) => ipcRenderer.invoke('edits:history', id),
   undoEdit: (id, revision) => editTransferResult(ipcRenderer.invoke('edits:undo', id, revision)),
   redoEdit: (id, revision) => editTransferResult(ipcRenderer.invoke('edits:redo', id, revision)),
@@ -520,6 +521,22 @@ const api: IrodoriApi = {
   getEditSaveStatus: () => ipcRenderer.invoke('edits:save-status'),
   dismissEditSaveFailure: (attempt) => ipcRenderer.invoke('edits:dismiss-save-failure', attempt),
   listPhotos: (offset = 0) => ipcRenderer.invoke('library:list', offset),
+  getEditedView: (ref, exactOnly) => ipcRenderer.invoke('preview:edited-view', ref, exactOnly),
+  saveEditedView: (ref, pixels, bins, provisional) =>
+    ipcRenderer.invoke('preview:save-edited-view', ref, pixels, bins, provisional),
+  prepareIdleView: async (parent, id, revision, token, reservation, toggle) => {
+    const result = await ipcRenderer.invoke(
+      'preview:idle-view',
+      parent,
+      id,
+      revision,
+      token,
+      reservation,
+      toggle,
+    )
+    if (result.error) throw new Error(result.error)
+    return result.preview
+  },
   requestHdrPreview: async (
     id,
     token,
@@ -527,6 +544,7 @@ const api: IrodoriApi = {
     mode = 'hdr',
     firstSurface,
     rendererReservation,
+    fit,
   ) => {
     const result = await ipcRenderer.invoke(
       'preview:hdr',
@@ -536,6 +554,7 @@ const api: IrodoriApi = {
       mode,
       firstSurface,
       rendererReservation,
+      fit,
     )
     if (result.error) throw new Error(result.error)
     return result.preview
@@ -561,6 +580,25 @@ const api: IrodoriApi = {
     return result.preview
   },
   releaseFullPreview: (token) => ipcRenderer.invoke('preview:release', token),
+  updateFitViewport: (token, extent) => ipcRenderer.invoke('preview:fit-viewport', token, extent),
+  fitGesture: (token, active) => ipcRenderer.invoke('preview:fit-gesture', token, active),
+  editFit: (token, edit) => ipcRenderer.invoke('preview:edit-fit', token, edit),
+  onInteractiveFit: (listener, sourceReady) => {
+    const receive = (
+      _event: Electron.IpcRendererEvent,
+      offer: import('../shared/edited-view').InteractiveFit,
+    ) => listener(offer)
+    const ready = (
+      _event: Electron.IpcRendererEvent,
+      source: import('../shared/edited-view').FitSourceReady,
+    ) => sourceReady?.(source)
+    ipcRenderer.on('preview:interactive-fit', receive)
+    if (sourceReady) ipcRenderer.on('preview:fit-source-ready', ready)
+    return () => {
+      ipcRenderer.removeListener('preview:interactive-fit', receive)
+      ipcRenderer.removeListener('preview:fit-source-ready', ready)
+    }
+  },
   onHdrFirstSurface: (listener) => {
     const receive = (
       _event: Electron.IpcRendererEvent,

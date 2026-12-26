@@ -15,6 +15,51 @@ import { maskBaseReference, resolveMasks } from '../src/shared/masks'
 import { maskBaseAtlasPlan, localMaskPixelData, packLocalMasks } from '../src/shared/masks-gpu'
 import { catalogTransaction } from '../src/main/catalog/transaction'
 
+test('one isolated mask snapshot reads each generated base once and authenticates a fresh request', () => {
+  const db = new DatabaseSync(':memory:')
+  const photo = 'd'.repeat(64),
+    store = new MaskContentStore(db)
+  try {
+    store.initialize()
+    const ids = Array.from({ length: 8 }, () => randomUUID())
+    const bases = ids.map((_, index) => generatedMask(8, 6, () => 1 + index))
+    let stack = prepareMaskMutation([], {
+      operations: ids.map((id, i) => ({ kind: 'create' as const, id, name: `Base ${i}` })),
+    }).stack
+    for (const [i, id] of ids.entries()) stack = prepareMaskBaseReplacement(stack, id, bases[i])
+    store.publish(photo, stack, [], bases)
+    const prepare = db.prepare.bind(db)
+    let reads = 0
+    db.prepare = (sql) => {
+      const statement = prepare(sql)
+      if (sql.includes('SELECT width, height, png')) {
+        const get = statement.get.bind(statement)
+        statement.get = new Proxy(get, {
+          apply(target, receiver, params) {
+            reads++
+            return Reflect.apply(target, receiver, params)
+          },
+        })
+      }
+      return statement
+    }
+    const snapshot = store.snapshot(photo, stack)
+    expect(reads).toBe(8)
+    expect(snapshot.resolved.map((mask) => mask.base?.hash)).toEqual(stack.map((m) => m.base?.hash))
+    expect(snapshot.bases).toHaveLength(8)
+    const damaged = Buffer.from(bases[0].pngBase64, 'base64')
+    damaged[damaged.length - 5] ^= 1
+    db.prepare('UPDATE mask_base_content SET png=? WHERE photo_id=? AND hash=?').run(
+      damaged,
+      photo,
+      bases[0].hash,
+    )
+    expect(() => store.snapshot(photo, stack)).toThrow(/hash|checksum/)
+  } finally {
+    db.close()
+  }
+})
+
 test('generated base replacement preserves ordered Paint/Erase and immutable content across restart and history branches', async () => {
   const root = await mkdtemp(join(tmpdir(), 'irodori-generated-mask-')),
     path = join(root, 'masks.sqlite'),

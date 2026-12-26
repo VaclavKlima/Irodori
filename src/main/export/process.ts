@@ -85,12 +85,17 @@ export class ExportProcess {
     delete env.ELECTRON_RUN_AS_NODE
     delete env.NODE_OPTIONS
     const owner = exportProgressOwner(job, performance.timeOrigin + performance.now())
+    const launching = performance.now()
     const child = fork(this.workerPath, [], {
       execPath: executable,
       execArgv: [],
       env,
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
       detached: process.platform !== 'win32',
+    })
+    let spawnMs: number | undefined
+    child.once('spawn', () => {
+      spawnMs = performance.now() - launching
     })
     let stopping: Promise<void> | undefined
     const stop = () =>
@@ -203,6 +208,7 @@ export class ExportProcess {
                 ? sourcePreparation
                 : (result.diagnostics.sourcePreparation ?? sourcePreparation)
             result.diagnostics.stages.sourcePreparationMs = sourceMs
+            if (spawnMs !== undefined) result.diagnostics.stages.workerSpawnMs = spawnMs
             result.diagnostics.stages.processMs = performance.now() - started
           }
           resolve(result)

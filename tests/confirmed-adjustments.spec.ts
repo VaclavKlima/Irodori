@@ -99,6 +99,12 @@ test('Texture binds matching prepared compound coverage but cannot authorize cha
   const matching = texturePreviewParameters(frozen, prepared, f.source.maskGeometry)
   expect(matching.ready).toBe(true)
   expect(matching.parameters.localMasks![0].operands![0].preparedCoverage).toBe(plane)
+  // Crossing the saved value in a reversal is not a new confirmation. A
+  // temporary matching packet must not replace the detached gesture base.
+  const crossing = texturePreviewParameters(frozen, prepared, f.source.maskGeometry, true)
+  expect(crossing.ready).toBe(false)
+  expect(crossing.parameters.localMasks).toBe(frozen.localMasks)
+  expect(texturePreviewParameters(frozen, prepared, f.source.maskGeometry, false).ready).toBe(true)
   for (const field of ['light', 'coverage', 'texture'] as const) {
     const changed = structuredClone(prepared)
     if (field === 'light') changed.localMasks![0].light.exposureEv = 0.5

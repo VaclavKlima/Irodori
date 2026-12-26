@@ -1,11 +1,17 @@
 /// <reference types="@webgpu/types" />
 
-type Stage = 'tile' | 'offscreen' | 'blit'
+type Stage = 'tile' | 'overlay' | 'offscreen' | 'blit'
 export interface HdrGpuTimingFrame {
   readonly inputSerial: number
   readonly epoch: number
   readonly sourceIdentity: string
-  readonly passes: { stage: Stage; index: number }[]
+  readonly passes: { stage: Stage; index: number; final: boolean }[]
+  jobs: number
+  texels: number
+  sourceMip?: number
+  targetGeneration?: number
+  statusMapMs?: number
+  publishedAt?: number
   droppedPasses: number
 }
 export interface HdrGpuFrameTimings {
@@ -13,6 +19,15 @@ export interface HdrGpuFrameTimings {
   epoch: number
   sourceIdentity: string
   tileGpuMs: number
+  finalTileGpuMs: number
+  overlayGpuMs: number
+  jobs: number
+  texels: number
+  sourceMip?: number
+  targetGeneration?: number
+  statusMapMs?: number
+  publishedAt?: number
+  skippedFrames: number
   offscreenGpuMs: number
   blitGpuMs: number
   measuredPasses: number
@@ -33,6 +48,7 @@ export class HdrGpuTimings {
   private active?: HdrGpuTimingFrame
   private disposed = false
   private enabled = false
+  private skippedFrames = 0
   readonly ready: Promise<boolean>
 
   constructor(
@@ -102,19 +118,31 @@ export class HdrGpuTimings {
   }
 
   begin(inputSerial: number, epoch: number, sourceIdentity: string) {
-    if (this.active || this.disposed || !this.enabled) return undefined
-    this.active = { inputSerial, epoch, sourceIdentity, passes: [], droppedPasses: 0 }
+    if (this.disposed || !this.enabled) return undefined
+    if (this.active) {
+      this.skippedFrames++
+      return undefined
+    }
+    this.active = {
+      inputSerial,
+      epoch,
+      sourceIdentity,
+      passes: [],
+      droppedPasses: 0,
+      jobs: 0,
+      texels: 0,
+    }
     return this.active
   }
 
-  writes(frame: HdrGpuTimingFrame | undefined, stage: Stage) {
+  writes(frame: HdrGpuTimingFrame | undefined, stage: Stage, final = false) {
     if (!frame || frame !== this.active || this.disposed) return undefined
     if (frame.passes.length === this.capacity) {
       frame.droppedPasses++
       return undefined
     }
     const index = frame.passes.length * 2
-    frame.passes.push({ stage, index })
+    frame.passes.push({ stage, index, final })
     return {
       querySet: this.query!,
       beginningOfPassWriteIndex: index,
@@ -125,6 +153,7 @@ export class HdrGpuTimings {
   finish(frame: HdrGpuTimingFrame | undefined, imagePresented: boolean) {
     if (!frame || frame !== this.active || this.disposed) return
     if (!frame.passes.length) {
+      this.skippedFrames++
       this.active = undefined
       return
     }
@@ -161,6 +190,15 @@ export class HdrGpuTimings {
         epoch: frame.epoch,
         sourceIdentity: frame.sourceIdentity,
         tileGpuMs: 0,
+        finalTileGpuMs: 0,
+        overlayGpuMs: 0,
+        jobs: frame.jobs,
+        texels: frame.texels,
+        sourceMip: frame.sourceMip,
+        targetGeneration: frame.targetGeneration,
+        statusMapMs: frame.statusMapMs,
+        publishedAt: frame.publishedAt,
+        skippedFrames: this.skippedFrames,
         offscreenGpuMs: 0,
         blitGpuMs: 0,
         measuredPasses: frame.passes.length,
@@ -168,10 +206,13 @@ export class HdrGpuTimings {
         complete: Number(!frame.droppedPasses),
         imagePresented: Number(imagePresented),
       }
-      for (const { stage, index } of frame.passes) {
+      for (const { stage, index, final } of frame.passes) {
         const elapsed = Number(values[index + 1] - values[index]) / 1e6
         if (elapsed < 0 || !Number.isFinite(elapsed)) result.complete = 0
-        else result[`${stage}GpuMs`] += elapsed
+        else {
+          result[`${stage}GpuMs`] += elapsed
+          if (final && stage === 'tile') result.finalTileGpuMs += elapsed
+        }
       }
       this.publish(result)
     } catch (error) {

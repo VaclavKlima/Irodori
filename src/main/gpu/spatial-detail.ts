@@ -22,11 +22,7 @@ import {
   type NoiseReductionSettings,
   type DetailSharpeningSettings,
 } from '../../shared/spatial-detail'
-import {
-  packDetailTile,
-  packResidentDetailTile,
-  spatialDetailWgsl,
-} from '../../shared/spatial-detail-wgsl'
+import { packResidentDetailTile, spatialDetailWgsl } from '../../shared/spatial-detail-wgsl'
 import type { ColorPrimaries } from '../../shared/color-model'
 
 export interface DetailGpuJob {
@@ -57,6 +53,7 @@ export function createSpatialDetailGpu(
     throw new Error('Detail processing requires the isolated Node worker.')
   const buffers: GPUBuffer[] = []
   let renderer: Renderer | undefined,
+    snapshot: Float32Array<ArrayBuffer> | undefined,
     device: GPUDevice | undefined,
     adapter: string | undefined,
     disposed = false,
@@ -113,6 +110,7 @@ export function createSpatialDetailGpu(
   const release = async () => {
     await device?.queue.onSubmittedWorkDone().catch(() => undefined)
     for (const buffer of buffers) buffer.destroy()
+    snapshot = undefined
     buffers.length = 0
     programs.clear()
     renderer?.close()
@@ -173,13 +171,17 @@ export function createSpatialDetailGpu(
           }
           return result
         }
+        // Preserve the pre-await copy even for mutable callers, but keep
+        // one bounded backing for this single-flight owner.
+        snapshot ??= new Float32Array(DETAIL_WINDOW_BYTES / 4)
         const source = {
           left: job.source.left,
           top: job.source.top,
           width: job.source.width,
           height: job.source.height,
-          data: new Float32Array(job.source.data),
+          data: snapshot.subarray(0, job.source.data.length),
         }
+        source.data.set(job.source.data)
         // Coverage products below the supported GPU precision domain can underflow.
         for (let i = 3; i < source.data.length; i += 4)
           if (source.data[i] > 0 && source.data[i] < 2 ** -20)
@@ -188,9 +190,11 @@ export function createSpatialDetailGpu(
           throw new Error('Detail GPU processing exceeds the frozen managed image budgets.')
         await initialize(signal)
         signal.throwIfAborted()
-        const prepare = await program('prepareDetailFeatures'),
-          n = noise.active ? await program('denoiseDetail') : undefined,
-          s = sharp.active ? await program('sharpenDetail') : undefined
+        const [prepare, n, s] = await Promise.all([
+          program('prepareDetailFeatures'),
+          noise.active ? program('denoiseDetail') : undefined,
+          sharp.active ? program('sharpenDetail') : undefined,
+        ])
         signal.throwIfAborted()
         const dev = device!,
           encoder = dev.createCommandEncoder(),
@@ -223,7 +227,16 @@ export function createSpatialDetailGpu(
           sharpInput = input
         if (n) {
           const padded = s ? detailSourceBounds(image, tile, sharp.support) : tile,
-            parameters = packDetailTile(image, padded, source, noise, sharp, primaries, 'noise'),
+            // This detached window was validated before the first await.
+            parameters = packResidentDetailTile(
+              image,
+              padded,
+              source,
+              noise,
+              sharp,
+              primaries,
+              'noise',
+            ),
             destination = s ? intermediate : output
           dev.queue.writeBuffer(uniformN, 0, parameters)
           dispatch(prepare, group(prepare, uniformN, input), source.width, source.height, 'prepare')
@@ -273,11 +286,14 @@ export function createSpatialDetailGpu(
               at = ((tile.top + y - source.top) * source.width + tile.left + x - source.left) * 4
             if (actualWords[i + 3] !== sourceWords[at + 3])
               throw new Error('The GPU detail result changed source alpha.')
-            for (let c = 0; c < 3; c++)
-              if (!Number.isFinite(result[i + c]))
-                throw new Error(
-                  'The GPU detail result contains non-finite RGB; this precision domain is unsupported.',
-                )
+            if (
+              !Number.isFinite(result[i]) ||
+              !Number.isFinite(result[i + 1]) ||
+              !Number.isFinite(result[i + 2])
+            )
+              throw new Error(
+                'The GPU detail result contains non-finite RGB; this precision domain is unsupported.',
+              )
           }
         signal.throwIfAborted()
         return result

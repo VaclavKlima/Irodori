@@ -3,6 +3,7 @@
 import { RawGpuRenderer } from './raw-renderer.ts'
 import { detailLuminance } from '../../shared/spatial-detail.ts'
 import { localMasksWgsl, packLocalMasks } from '../../shared/masks-gpu.ts'
+import { textureGridFits } from '../processing/texture-grid.ts'
 
 const shader = `
 struct Params { inputSize:vec4u, outputSize:vec4u, controls:vec4f, luminance:vec4f }
@@ -71,10 +72,29 @@ fn upB(x:i32,y:i32)->vec2f {
  let x=2*i32(id.x%p.outputSize.x);let y=i32(id.x/p.outputSize.x);let c=readA(x,y);
  destination[id.x]=c+((readA(x-1,y)-c)+3.*(readA(x+1,y)-c)+(readA(x+2,y)-c))*.125;
 }
+fn anchorPosition(v:vec2f)->f32 {return clamp((norm(v)+6.)*8.,0.,96.);}
+// Only the two original bands select anchors. Include one guard anchor
+// on either side of the interpolation pair, even at an integer boundary.
+var<workgroup> support:array<atomic<u32>,4>;
+@compute @workgroup_size(64) fn collect(@builtin(global_invocation_id) gid:vec3u,
+ @builtin(local_invocation_index) lane:u32){
+ let i=gid.x+gid.y*16384u;
+ if(i<p.outputSize.x*p.outputSize.y){
+   let j=i32(anchorPosition(a[i]));
+   for(var k=max(j-1,0);k<=min(j+2,96);k++){
+     atomicOr(&support[u32(k)/32u],1u<<(u32(k)%32u));
+   }
+ }
+ workgroupBarrier();
+ if(lane<4u){
+   let flags=atomicLoad(&support[lane]);
+   if(flags!=0u){atomicOr(&invalid[lane+1u],flags);}
+ }
+}
 @compute @workgroup_size(64) fn accumulate(@builtin(global_invocation_id) gid:vec3u){
  let id=vec3u(gid.x+gid.y*16384u,0u,0u);
  let n=p.outputSize.x*p.outputSize.y;if(id.x>=n){return;}
- let v=original[id.x];let position=clamp((norm(v)+6.)*8.,0.,96.);
+ let v=original[id.x];let position=anchorPosition(v);
  let weight=max(0.,1.-abs(position-f32(p.outputSize.w)));
  var delta=0.;if(weight>0.){let x=i32(id.x%p.outputSize.x);let y=i32(id.x/p.outputSize.x);delta=norm(a[id.x])-norm(upB(x,y));}
  destination[id.x]=vec2f(destination[id.x].x+weight*delta*v.y,v.y);
@@ -90,9 +110,10 @@ fn upB(x:i32,y:i32)->vec2f {
  let n=p.outputSize.x*p.outputSize.y;if(id.x>=n){return;}
  let x=i32(id.x%p.outputSize.x);let y=i32(id.x/p.outputSize.x);
  var coverage=0.;
- if(p.outputSize.z==0u){coverage=numericCoverage[id.x];}
+ if(p.outputSize.z==2u){coverage=1.;}
+ else if(p.outputSize.z==0u){coverage=numericCoverage[id.x];}
  else {coverage=maskCoverage(p.outputSize.w,maskCanonical(vec2f(f32(x)+.5+p.controls.z,f32(y)+.5+p.controls.w)));}
- coverageResult[id.x]=coverage;
+ if(p.outputSize.z!=2u){coverageResult[id.x]=coverage;}
  let bits=source[id.x];let rgba=bitcast<vec4f>(bits);
  if(coverage==0.||p.controls.y==0.||rgba.a==0.){result[id.x]=bits;return;}
  let d=p.controls.y*norm(upA(x,y));if(d==0.){result[id.x]=bits;return;}
@@ -104,15 +125,15 @@ fn upB(x:i32,y:i32)->vec2f {
 }
 `
 
-export async function createTextureGpu() {
+export async function createTextureGpu(borrowed) {
   if (process.versions.electron) throw new Error('Texture processing requires isolated Node.')
-  const renderer = new RawGpuRenderer()
+  const renderer = borrowed ? undefined : new RawGpuRenderer()
   let device, adapter, module
   try {
-    ;({ device, adapter } = await renderer.mergeDevice())
+    ;({ device, adapter } = borrowed ?? (await renderer.mergeDevice()))
     module = device.createShaderModule({ code: shader })
   } catch (error) {
-    await renderer.close()
+    await renderer?.close()
     throw error
   }
   const { GPUBufferUsage, GPUMapMode } = globalThis
@@ -187,13 +208,13 @@ export async function createTextureGpu() {
     current.pending = []
     signal.throwIfAborted()
   }
-  async function invalidCount() {
+  async function readStatus() {
     const encoder = device.createCommandEncoder()
-    encoder.copyBufferToBuffer(current.invalid, 0, current.invalidRead, 0, 4)
+    encoder.copyBufferToBuffer(current.invalid, 0, current.invalidRead, 0, current.invalid.size)
     device.queue.submit([encoder.finish()])
     await current.invalidRead.mapAsync(GPUMapMode.READ)
     try {
-      return new Uint32Array(current.invalidRead.getMappedRange())[0]
+      return new Uint32Array(current.invalidRead.getMappedRange()).slice()
     } finally {
       current.invalidRead.unmap()
     }
@@ -204,15 +225,14 @@ export async function createTextureGpu() {
       if (closed) throw new Error('Texture GPU owner is closed.')
       signal.throwIfAborted()
       await discard()
-      const { data, width, height, admission } = job
+      const { data, width, height, admission, resident } = job
       if (
-        !(data instanceof Float32Array) ||
-        !Number.isSafeInteger(width) ||
-        !Number.isSafeInteger(height) ||
-        width < 1 ||
-        height < 1 ||
-        width * height > 24000000 ||
-        data.length !== width * height * 4
+        !textureGridFits(width, height, !!resident && job.primaries === 'rec2020') ||
+        (resident
+          ? !borrowed ||
+            resident.source.size !== width * height * 16 ||
+            resident.output.size !== width * height * 16
+          : !(data instanceof Float32Array) || data.length !== width * height * 4)
       )
         throw new Error('Invalid or oversized native Texture frame.')
       const sizes = [[width, height]]
@@ -222,10 +242,20 @@ export async function createTextureGpu() {
       const pyramidBytes = sizes.reduce((sum, [w, h]) => sum + w * h * 8, 0)
       const temporaryBytes = width * Math.ceil(height / 2) * 8
       const bandsBytes = (sizes[1][0] * sizes[1][1] * 2 + sizes[2][0] * sizes[2][1]) * 8
+      // The resident output is already charged, and remains unused until
+      // composite. The remap pass can borrow its first two channels' worth
+      // of storage; the final pass overwrites every RGBA pixel.
+      const remapBytes = pyramidBytes - (resident ? pixels * 8 : 0)
       const estimatedGpuBytes =
-        rgbaBytes * 3 + pixels * 12 + 2 * pyramidBytes + temporaryBytes + bandsBytes + 1024 * 1024
-      const estimatedRamBytes =
-        Math.max(data.buffer.byteLength, rgbaBytes) + rgbaBytes * 5 + pixels * 12 + 1024 * 1024
+        (resident ? 8 : rgbaBytes * 3 + pixels * 12) +
+        pyramidBytes +
+        remapBytes +
+        temporaryBytes +
+        bandsBytes +
+        1024 * 1024
+      const estimatedRamBytes = resident
+        ? 1024 * 1024
+        : Math.max(data.buffer.byteLength, rgbaBytes) + rgbaBytes * 5 + pixels * 12 + 1024 * 1024
       if (
         estimatedGpuBytes + admission.reservation.vramBytes >
           admission.policy.vram.effectiveBytes ||
@@ -246,31 +276,48 @@ export async function createTextureGpu() {
         width,
         height,
         sizes,
+        resident,
         estimatedGpuBytes,
         estimatedRamBytes,
         gpuSubmissions: 0,
       }
       try {
-        current.source = allocate(rgbaBytes, storage)
-        current.output = allocate(rgbaBytes, storage)
-        current.read = allocate(rgbaBytes, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST)
-        current.coverage = allocate(pixels * 4, storage)
-        current.coverageRead = allocate(
-          pixels * 4,
-          GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-        )
-        current.numeric = allocate(pixels * 4, storage)
-        current.invalid = allocate(4, storage)
-        current.invalidRead = allocate(4, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST)
+        current.source = resident?.source ?? allocate(rgbaBytes, storage)
+        current.output = resident?.output ?? allocate(rgbaBytes, storage)
+        if (!resident)
+          current.read = allocate(rgbaBytes, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST)
+        current.coverage = allocate(resident ? 4 : pixels * 4, storage)
+        if (!resident)
+          current.coverageRead = allocate(
+            pixels * 4,
+            GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+          )
+        current.numeric = allocate(resident ? 4 : pixels * 4, storage)
+        // The status word and four anchor words share the existing control
+        // allowance and validation readback. No per-pixel allocation or fence.
+        current.invalid = allocate(20, storage)
+        current.invalidRead = allocate(20, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST)
+        const fieldBytes = sizes[1][0] * sizes[1][1] * 8
+        current.reconstructed = allocate(fieldBytes, storage)
+        if (resident?.field) {
+          if (!(resident.field instanceof Float32Array) || resident.field.byteLength !== fieldBytes)
+            throw new Error('Invalid reconstructed Texture field.')
+          device.queue.writeBuffer(current.reconstructed, 0, resident.field)
+          // The feature pass and all 97 anchors ran for this exact input.
+          // Composite still checks the newly scaled result on the device.
+          return { estimatedGpuBytes, estimatedRamBytes }
+        }
         current.original = sizes.map(([w, h]) => allocate(w * h * 8, storage))
-        current.remapped = sizes.map(([w, h]) => allocate(w * h * 8, storage))
+        current.remapped = sizes.map(([w, h], level) =>
+          resident && level === 0 ? current.output : allocate(w * h * 8, storage),
+        )
         current.temporary = allocate(temporaryBytes, storage)
         current.delta = [
           undefined,
           ...[1, 2].map((j) => allocate(sizes[j][0] * sizes[j][1] * 8, storage)),
         ]
-        current.reconstructed = allocate(sizes[1][0] * sizes[1][1] * 8, storage)
-        device.queue.writeBuffer(current.source, 0, data.buffer, data.byteOffset, data.byteLength)
+        if (!resident)
+          device.queue.writeBuffer(current.source, 0, data.buffer, data.byteOffset, data.byteLength)
         const started = performance.now()
         let encoder = device.createCommandEncoder()
         await dispatch(
@@ -306,12 +353,27 @@ export async function createTextureGpu() {
             sizes[j],
           )
         }
+        for (const j of [1, 2])
+          await dispatch(
+            encoder,
+            'collect',
+            [
+              [2, current.original[j]],
+              [6, current.invalid],
+            ],
+            sizes[j],
+            sizes[j],
+          )
         device.queue.submit([encoder.finish()])
         await fence(signal)
-        if (await invalidCount())
+        const status = await readStatus()
+        if (status[0])
           throw new Error('Nonfinite/unsupported signed feature or alpha; no source clipping.')
+        // No root- or tile-local pruning: each contributing anchor still
+        // filters the entire native plane, in the original order.
         for (let anchor = 0; anchor < 97; anchor++) {
           signal.throwIfAborted()
+          if (!(status[1 + (anchor >> 5)] & (1 << (anchor & 31)))) continue
           encoder = device.createCommandEncoder()
           await dispatch(
             encoder,
@@ -363,8 +425,9 @@ export async function createTextureGpu() {
             )
           device.queue.submit([encoder.finish()])
           current.gpuSubmissions++
-          if (anchor % 8 === 7 || anchor === 96) await fence(signal)
+          if (current.gpuSubmissions % 8 === 0) await fence(signal)
         }
+        if (!current.gpuSubmissions) throw new Error('Missing Texture anchor support.')
         encoder = device.createCommandEncoder()
         await dispatch(
           encoder,
@@ -381,11 +444,13 @@ export async function createTextureGpu() {
         await fence(signal)
         current.preparationMs = performance.now() - started
         return {
+          ...(resident?.capture && { reconstructed: current.reconstructed }),
           adapter,
           estimatedGpuBytes,
           estimatedRamBytes,
           preparationMs: current.preparationMs,
           referenceAnchors: 97,
+          evaluatedAnchors: current.gpuSubmissions,
           backend: 'gpu',
           cpuFeatureFallback: false,
         }
@@ -402,7 +467,9 @@ export async function createTextureGpu() {
       const { width, height, sizes } = current
       const numeric = job.coverage !== undefined
       let packed
-      if (numeric) {
+      if (current.resident) {
+        packed = packLocalMasks({ localMasks: [] }, { width, height }, true)
+      } else if (numeric) {
         if (
           !(job.coverage instanceof Float32Array) ||
           job.coverage.length !== width * height ||
@@ -440,10 +507,17 @@ export async function createTextureGpu() {
             [10, current.coverage],
           ],
           sizes[1],
-          [width, height, numeric ? 0 : 1],
+          [width, height, current.resident ? 2 : numeric ? 0 : 1],
           [0, job.amount / 100, 0, 0],
-          numeric ? 0 : job.maskIndex,
+          numeric || current.resident ? 0 : job.maskIndex,
         )
+        if (current.resident) {
+          device.queue.submit([encoder.finish()])
+          await fence(signal)
+          if ((await readStatus())[0])
+            throw new Error('Invalid Texture result; no CPU precision repair or retry.')
+          return
+        }
         encoder.copyBufferToBuffer(current.output, 0, current.read, 0, current.read.size)
         encoder.copyBufferToBuffer(
           current.coverage,
@@ -466,7 +540,7 @@ export async function createTextureGpu() {
           current.read.unmap()
           current.coverageRead.unmap()
         }
-        if (await invalidCount())
+        if ((await readStatus())[0])
           throw new Error('Invalid Texture result; no CPU precision repair or retry.')
         return {
           data,
@@ -482,11 +556,12 @@ export async function createTextureGpu() {
         mask.destroy()
       }
     },
+    discard,
     async close() {
       if (closed) return
       closed = true
       await discard()
-      await renderer.close()
+      await renderer?.close()
     },
   }
 }

@@ -27,6 +27,7 @@ import {
   type RetouchRenderRepair,
 } from '../src/shared/retouch-render'
 import { maskCanonicalPoint } from '../src/shared/mask-geometry'
+import { defaultDepthControls, DEPTH_MODEL } from '../src/shared/depth-blur'
 import { cropAdmission } from './crop-frame.helpers'
 import { sha } from './export.helpers'
 
@@ -325,6 +326,103 @@ test('Retouch preview keeps the committed straightened grid and separates candid
       previews.requestRetouch(id, 5, randomUUID(), [repair], abort.signal),
     ).rejects.toThrow('Retouch settings changed')
   } finally {
+    await previews.close()
+  }
+})
+
+test('Sony RAW Depth reuses the authenticated Retouch parent and matches fresh preparation', async () => {
+  const info = test.info()
+  test.setTimeout(120000)
+  const directory = info.outputPath('depth-parent')
+  await mkdir(directory, { recursive: true })
+  const path = resolve('tests/fixtures/sony-zv1.ARW'),
+    id = sha(await readFile(path))
+  const engine = new PreviewEngine()
+  const admission = cropAdmission()
+  const repair = await fixtureRepair(
+    directory,
+    'depth-candidate',
+    { x: 1024, y: 1024, size: 65 },
+    [28, 94, 186],
+    Buffer.alloc(65 * 65, 255),
+  )
+  const options: ProcessingOptions = {
+    metadata: await engine.inspect(path),
+    processing: 'hdr-v1',
+    settings: automaticLensSettings,
+    revision: 1,
+    sourceSha256: id,
+    retouch: [{ ...repair, hdr: createHdrRetouchMapping(2) }],
+  }
+  const previews = new FullPreviews(
+    directory,
+    (key) => (key === id ? path : undefined),
+    {
+      renderFull: (_, output, signal, options) => {
+        signal.throwIfAborted()
+        return engine.renderFull(path, output, undefined, options)
+      },
+      close: () => engine.close(),
+    },
+    undefined,
+    async () => structuredClone(options),
+  )
+  previews.installCropAdmission(async () => admission)
+  previews.installDetailAdmission(async () => admission)
+  await previews.open()
+  const token = randomUUID()
+  const rows = []
+  try {
+    const parent = await previews.requestHdr(id, token, false, 'hdr')
+    const geometry = parent!.linear.hdr.maskGeometry!
+    const words = Buffer.alloc(2)
+    for (const [i, background] of [19, 32, 21].entries()) {
+      options.revision = i + 2
+      options.depthAdmission = admission
+      options.depthBlur = {
+        words: words.toString('base64'),
+        edit: {
+          version: 1,
+          base: {
+            model: DEPTH_MODEL,
+            sourceHash: id,
+            hash: sha(words),
+            photoWidth: geometry.canonicalWidth,
+            photoHeight: geometry.canonicalHeight,
+            width: 1,
+            height: 1,
+          },
+          strokes: [],
+          controls: { ...defaultDepthControls, far: 37, near: 78, background },
+        },
+      }
+      const render = async (regenerate: boolean) => {
+        const request = randomUUID()
+        try {
+          const start = performance.now()
+          const frame = await previews.requestHdr(id, request, regenerate, 'hdr')
+          return {
+            elapsed: performance.now() - start,
+            hash: frame!.linear.sha256,
+            strips: frame!.linear.hdr.strips.map((s) => s.sha256),
+            timings: previews.getDiagnostics().timings,
+          }
+        } finally {
+          await previews.release(request)
+        }
+      }
+      const warm = await render(false)
+      const fresh = await render(true)
+      rows.push({ warm, fresh })
+      expect(warm.hash).not.toBe(parent!.linear.sha256)
+      expect(warm.hash).toBe(fresh.hash)
+      expect(warm.strips).toEqual(fresh.strips)
+      expect(warm.timings?.workerDepthParentMs).toBeGreaterThan(0)
+      expect(fresh.timings?.workerDepthParentMs).toBeUndefined()
+    }
+  } finally {
+    info.annotations.push({ type: 'retouch-depth', description: JSON.stringify(rows) })
+    await previews.release(token)
     await previews.close()
   }
 })

@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, createReadStream } from 'node:fs'
 import {
   mkdir,
+  mkdtemp,
   open,
   readdir,
   readFile,
@@ -15,6 +16,21 @@ import {
   type FileHandle,
 } from 'node:fs/promises'
 import { join } from 'node:path'
+import { EditedViewCache } from './edited-view-cache'
+import { editedView, diskViewRef, type EditedRecipe } from '../shared/edited-recipe'
+import {
+  editedViewBytes,
+  fitBackingBytes,
+  sameFitDisplay,
+  validateFitViewport,
+  type EditedViewRef,
+  type FitDisplay,
+  type FitEdit,
+  type FitEditIntent,
+  type FitSourceReady,
+  type FitViewport,
+  type InteractiveFit,
+} from '../shared/edited-view'
 import { hdrCacheTileSize } from '../renderer/src/preview/hdr-render-cache'
 import {
   hdrCacheKernel,
@@ -34,7 +50,9 @@ import type { DisplayPreview, FullPreview, HdrPreview } from '../shared/contract
 import { creativeColorActive, prepareCreativeColor } from '../shared/creative-color'
 import { preparedToneCurves } from '../shared/tone-curves'
 import { hasMaskedTexture, pointOnlyMaskAdjustments } from '../shared/masked-texture'
+import { validatePreparedMaskStack } from './processing/prepared-mask-stack'
 import {
+  leasedMaskStack,
   maskStackPresentationFiles,
   validateMaskStackPresentationFiles,
   validateMaskStackPresentationBytes,
@@ -114,6 +132,12 @@ import type {
   PreparedHdrSourceLease,
 } from './native-mask-controller'
 import type { HdrDiagnosticMask } from './native-mask-diagnostics'
+import {
+  DepthParentIntegrityError,
+  FIT_EDIT_POLICY,
+  FIT_REDISPLAY_RESERVE,
+  textureFitsWithDisplay,
+} from './preview-types'
 import type { ClippingCoverageResult } from './clipping-coverage/types'
 import {
   preparedWorkingIdentity,
@@ -167,6 +191,8 @@ export const PREVIEW_VERSION = PREVIEW_ASSET_VERSION
 const hashPattern = /^[a-f0-9]{64}$/
 const tokenPattern = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 interface Entry extends FullPreviewResult, PreparedPreviewLineage {
+  /** Origin of a prepared stack, not work repeated on a cache hit. */
+  maskTimings?: Record<string, number>
   variant: string
   sourceKey?: string
   id: string
@@ -177,6 +203,9 @@ interface Entry extends FullPreviewResult, PreparedPreviewLineage {
   pins: number
   invalid: boolean
 }
+const fitKey = ({ viewport, dpr, target }: FitViewport) =>
+  `${target.generation}:${viewport.width}:${viewport.height}:${dpr}`
+
 interface Request {
   frozenSnapshot?: boolean
   textureDisk?: PreviewDiskReservation
@@ -191,7 +220,34 @@ interface Request {
   work?: Promise<DisplayPreview | null>
   first?: HdrFirstSurfacePreparation
   firstDecline?: string
+  fitExtent?: Pick<FitViewport, 'viewport' | 'dpr'>
+  cancelReopen?: () => void
+  fitGesture?: boolean
+  nativePresented?: boolean
+  preparedFit?: {
+    revision: number
+    sourceSha256?: string
+    adjustments: NonNullable<ProcessingOptions['adjustments']>
+  }
+  lastFitEdit?: FitEdit
+  queuedFitEdit?: FitEdit
+  fit?: {
+    lease: string
+    key: string
+    sourceSha256: string
+    revision: number
+    editable: boolean
+    refresh: (fit: FitDisplay, receive?: (offer: InteractiveFit) => void) => Promise<void>
+    expiry?: ReturnType<typeof setTimeout>
+  }
 }
+const sameFitPoint = (edit: FitEdit, point: FitEdit) =>
+  edit.serial === point.serial &&
+  edit.revision === point.revision &&
+  edit.exposureEv === point.exposureEv &&
+  JSON.stringify(edit.whiteBalance ?? { mode: 'as-shot' }) ===
+    JSON.stringify(point.whiteBalance ?? { mode: 'as-shot' })
+
 interface ComparisonOwner {
   id: string
   abort: AbortController
@@ -218,6 +274,7 @@ interface CropRequestOptions {
   background: boolean
   opensDisplayBitmap: boolean
   firstSurface?: HdrFirstSurfaceRequest
+  fit?: FitViewport
   rendererReservation?: ManagedImageBytes
   started: number
 }
@@ -238,7 +295,10 @@ interface FirstSurfaceLease {
 }
 interface FirstSurfaceConfiguration {
   policy: () => Promise<ResourcePolicySnapshot>
+  target?: () => FitViewport['target']
   publish: (offer: HdrFirstSurfaceOffer) => void
+  publishFit?: (offer: InteractiveFit) => void
+  sourceReady?: (source: FitSourceReady) => void
 }
 
 /** One foreground consumer, with serialized disk changes and independent stream leases. */
@@ -308,9 +368,25 @@ export class FullPreviews {
   private analyses = new Map<AbortController, string>()
   private whiteBalancePicking = false
   private active?: Request
+  private idle?: { token: string; abort: AbortController }
+  private lastExtent?: Pick<FitViewport, 'viewport' | 'dpr'>
+  private savedFits = new Map<
+    string,
+    { revision: number; recipe: () => EditedRecipe | undefined }
+  >()
+  private savedTimer?: ReturnType<typeof setTimeout>
+  private generating?: AbortController
   private editingParent?: { id: string; token: string }
   private cpu?: NativeMaskController
   private firstConfiguration?: FirstSurfaceConfiguration
+  private redisplaying?: Promise<void>
+  private retiringFit?: Promise<void>
+  private finalFit?: {
+    request: Request
+    point: FitEdit
+    done: Promise<void>
+    finish: () => void
+  }
   private cropAdmission?: (
     signal: AbortSignal,
     scope?: 'all' | 'replace-editor-raster',
@@ -322,6 +398,209 @@ export class FullPreviews {
   private firstPrograms = new Map<string, Readonly<Record<string, string>>>()
   installFirstSurface(configuration: FirstSurfaceConfiguration) {
     this.firstConfiguration = configuration
+  }
+  updateFitViewport(token: string, { viewport, dpr }: Pick<FitViewport, 'viewport' | 'dpr'>) {
+    const request = this.active
+    if (this.closed || !tokenPattern.test(token)) return
+    const extent = { viewport: { width: viewport.width, height: viewport.height }, dpr }
+    if (!fitBackingBytes(extent)) return
+    const final = this.finalFit
+    if (final?.request.token === token) {
+      const target = this.firstConfiguration?.target?.()
+      if (!target || fitKey({ ...extent, target }) !== final.request.fit?.key) final.finish()
+      return
+    }
+    if (request?.token !== token && this.editingParent?.token !== token) return
+    this.lastExtent = extent
+    if (!request || request.token !== token || (!request.fitExtent && !request.preparedFit)) return
+    request.fitExtent = extent
+    this.displayChanged()
+  }
+  private acceptedPoint(request: Request, edit?: FitEdit) {
+    const final = this.finalFit
+    if (final?.request !== request || !edit || !sameFitPoint(edit, final.point)) return false
+    const target = this.firstConfiguration?.target?.()
+    return (
+      !!target &&
+      !!request.fitExtent &&
+      request.fit?.key === fitKey({ ...request.fitExtent, target })
+    )
+  }
+
+  /** There is only one deadline. A stationary pointer is not idle. The
+   * worker is still revoked immediately on pressure, detach or disconnect. */
+  private armFitExpiry(request: Request) {
+    const fit = request.fit
+    if (!fit) return
+    clearTimeout(fit.expiry)
+    if (request.fitGesture) return
+    fit.expiry = setTimeout(() => {
+      if (request === this.active && request.fit === fit && !request.fitGesture)
+        void this.retireDisplayFit(request)
+    }, 20_000).unref()
+  }
+  fitGesture(token: string, active: boolean) {
+    // Ordinary preview cleanup also runs on a successful save, before
+    // the final input necessarily leaves the renderer. Only the gesture
+    // owner can tell us it has discarded that unsent input.
+    const final = this.finalFit
+    if (active === false && final?.request.token === token) {
+      const { queuedFitEdit, lastFitEdit } = final.request
+      if (
+        !(queuedFitEdit && sameFitPoint(queuedFitEdit, final.point)) &&
+        !(lastFitEdit && sameFitPoint(lastFitEdit, final.point))
+      )
+        final.finish()
+      return
+    }
+    const request = this.active
+    if (!request || request.token !== token || typeof active !== 'boolean' || this.closed) return
+    request.fitGesture = active
+    if (!active && request.nativePresented) return this.retireDisplayFit(request)
+    this.armFitExpiry(request)
+  }
+  nativePresented(token: string) {
+    const request = this.active
+    if (!request || request.token !== token) return
+    request.nativePresented = true
+    if (!request.fitGesture) return this.retireDisplayFit(request)
+  }
+
+  /** One side-band conversion at a time. The editor keeps a single
+   * replaceable input, not a second native queue or a history writer. */
+  async editFit(token: string, edit: FitEdit): Promise<InteractiveFit | null> {
+    const request = this.finalFit?.request.token === token ? this.finalFit.request : this.active
+    if (
+      !request ||
+      request.token !== token ||
+      this.closed ||
+      !Number.isSafeInteger(edit.serial) ||
+      edit.serial < 1
+    )
+      return null
+    const { serial, revision, exposureEv, whiteBalance } = edit
+    validatePatch({ exposureEv, ...(whiteBalance && { whiteBalance }) })
+    // A prepared rendition has consumed its point controls. Reopen its
+    // already pinned, post-Detail/crop parent on demand, never the overlay.
+    // No additional work or redisplay reservation while just browsing.
+    const prepared = request.preparedFit
+    if (
+      !request.fit &&
+      prepared &&
+      request.fitGesture &&
+      request === this.active &&
+      request.linearEntry &&
+      request.fitExtent &&
+      prepared.revision === revision
+    ) {
+      const target = this.firstConfiguration?.target?.()
+      if (!target) return null
+      await this.retiringFit
+      if (request !== this.active || !request.fitGesture) return null
+      // The first native draw can beat its two-paint report. Cancel a
+      // speculative cache reopen rather than racing two worker offers.
+      request.cancelReopen?.()
+      await this.reopenCachedFit(
+        request,
+        request.linearEntry,
+        prepared,
+        prepared.adjustments,
+        { ...request.fitExtent, target, displayed: true },
+        () => {},
+        true,
+      )
+    }
+    const fit = request.fit
+    if (!fit?.editable || fit.revision !== revision || this.closed) return null
+    if (this.redisplaying) {
+      request.queuedFitEdit = edit
+      try {
+        await this.redisplaying
+      } finally {
+        if (request.queuedFitEdit === edit) request.queuedFitEdit = undefined
+      }
+    }
+    const target = this.firstConfiguration?.target?.()
+    if (
+      !target ||
+      !request.fitExtent ||
+      request.fit !== fit ||
+      serial <= (request.lastFitEdit?.serial ?? 0) ||
+      (request !== this.active && !this.acceptedPoint(request, edit)) ||
+      request.abort.signal.aborted ||
+      this.redisplaying
+    )
+      return null
+    let reply: InteractiveFit | null = null
+    request.lastFitEdit = edit
+    this.redisplaying = fit
+      .refresh(
+        {
+          ...request.fitExtent,
+          target,
+          edit: { serial, revision, exposureEv, whiteBalance },
+        },
+        (offer) => {
+          reply = offer
+        },
+      )
+      // An interrupted optional draft must not poison future admissions.
+      // A null response makes the renderer retire this draft and its input.
+      .catch(() => {
+        reply = null
+      })
+      .finally(() => {
+        this.redisplaying = undefined
+        if (this.acceptedPoint(request, edit)) this.finalFit?.finish()
+        this.displayChanged()
+      })
+    await this.redisplaying
+    return reply
+  }
+  /** One conversion in flight and only the newest target pending. In
+   * particular, changing monitor primaries doesn't enqueue a second RAW. */
+  displayChanged() {
+    const final = this.finalFit
+    if (final && !this.acceptedPoint(final.request, final.point)) final.finish()
+    const fit = this.active?.fit,
+      extent = this.active?.fitExtent
+    const target = this.firstConfiguration?.target?.()
+    if (!fit || !extent || !target || this.closed || this.redisplaying) return
+    const next = { ...extent, target }
+    const key = fitKey(next)
+    if (fit.key === key) return
+    fit.key = key
+    this.redisplaying = fit
+      .refresh(next)
+      .catch(() => {
+        // Optional display-only work never retires the native job.
+      })
+      .finally(() => {
+        this.redisplaying = undefined
+        this.displayChanged()
+      })
+  }
+  releaseDisplayFit(token: string) {
+    if (this.finalFit?.request.token === token) this.finalFit.finish()
+    const request = this.active
+    if (!request || request.token !== token) return this.retiringFit
+    return this.retireDisplayFit(request)
+  }
+  private retireDisplayFit(request: Request) {
+    request.cancelReopen?.()
+    if (!request.fit) return this.retiringFit
+    const { expiry, lease } = request.fit
+    clearTimeout(expiry)
+    request.fit = undefined
+    const drained = Promise.all([
+      this.retiringFit,
+      this.redisplaying,
+      this.processor.releaseFit?.(lease),
+    ]).then(() => {
+      if (this.retiringFit === drained) this.retiringFit = undefined
+    })
+    this.retiringFit = drained
+    return drained
   }
   installCpuController(controller: NativeMaskController) {
     this.cpu = controller
@@ -338,6 +617,14 @@ export class FullPreviews {
   }
   installDetailAdmission(admission: (signal: AbortSignal) => Promise<DetailAdmission>) {
     this.detailAdmission = admission
+  }
+  get retainedMaskBytes() {
+    return this.processor.retainedMaskBytes ?? 0
+  }
+  get redisplayReservation() {
+    return this.active?.fit || this.finalFit || this.redisplaying || this.retiringFit
+      ? FIT_REDISPLAY_RESERVE
+      : undefined
   }
   runCpuForeground<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
     return this.scheduler ? this.scheduler.detached(() => this.foreground(work, signal)) : work()
@@ -560,6 +847,7 @@ export class FullPreviews {
   private closed = false
   private retainedPhoto?: string
   private directory: string
+  private readonly editedViews: EditedViewCache
   private prepareRanges?: (
     id: string,
     options: ProcessingOptions,
@@ -593,8 +881,12 @@ export class FullPreviews {
     private options?: (id: string, signal: AbortSignal) => Promise<ProcessingOptions>,
     private activity?: (busy: boolean) => void,
     private scheduler?: WorkScheduler,
+    private fitIdentity?: (
+      id: string,
+    ) => Pick<ProcessingOptions, 'revision' | 'sourceSha256'> | undefined,
   ) {
     this.directory = join(root, PREVIEW_VERSION)
+    this.editedViews = new EditedViewCache(join(root, 'edited-views'), Math.floor(budget / 4))
   }
 
   private enqueue<T>(work: () => Promise<T>): Promise<T> {
@@ -608,6 +900,7 @@ export class FullPreviews {
 
   async open(): Promise<void> {
     await mkdir(this.directory, { recursive: true })
+    await this.editedViews.open((id) => !!this.original(id))
     for (const entry of await readdir(this.root, { withFileTypes: true })) {
       if (entry.isDirectory() && /^v\d+$/.test(entry.name) && entry.name !== PREVIEW_VERSION)
         await rm(join(this.root, entry.name), { recursive: true, force: true })
@@ -634,7 +927,8 @@ export class FullPreviews {
           )
         } else validatePreparedPreviewLineage(metadata, metadata.sourceKey, metadata)
         const workingOnly = metadata.format === 'hdr-working'
-        if (workingOnly && !metadata.linear?.hdr) throw new Error('Missing HDR source descriptor.')
+        if (workingOnly && !metadata.linear?.hdr && !metadata.maskStackFiles)
+          throw new Error('Missing HDR source descriptor.')
         const file = workingOnly
           ? { size: 0, isFile: () => true, mtimeMs: Date.now() }
           : await stat(join(path, 'full.rgba'))
@@ -741,11 +1035,7 @@ export class FullPreviews {
           sha256: metadata.sha256,
           renderId: metadata.renderId,
           placeholderBytes: metadata.placeholderBytes,
-          bytes:
-            file.size +
-            placeholder.size +
-            (metadata.linear?.byteLength ?? 0) +
-            (metadata.firstSurface?.byteLength ?? 0),
+          bytes: metadata.bytes,
           usedAt: file.mtimeMs,
           pins: 0,
           invalid: false,
@@ -755,6 +1045,234 @@ export class FullPreviews {
       }
     }
     await this.prune()
+  }
+
+  async getEditedView(ref: EditedViewRef, exactOnly = false) {
+    editedViewBytes(ref)
+    return this.diskOperation(async () => {
+      if (this.closed || this.blocked.has(ref.photoId) || !this.original(ref.photoId)) return null
+      if (exactOnly && this.editedViews.isProvisional(ref))
+        return { provisional: true as const, pixels: undefined, bins: undefined }
+      return this.editedViews.get(ref, exactOnly)
+    })
+  }
+
+  /** Coalesce batch edits by photo. Never generate an entire folder or
+   * compete with the visible revision, which owns its own publication. */
+  queueSavedFit(id: string, revision: number, recipe: () => EditedRecipe | undefined) {
+    if (this.closed || !this.scheduler || !this.firstConfiguration || !this.lastExtent) return
+    this.savedFits.delete(id)
+    this.savedFits.set(id, { revision, recipe })
+    if (this.savedFits.size > 8) this.savedFits.delete(this.savedFits.keys().next().value!)
+    this.scheduleSavedFits()
+  }
+
+  private scheduleSavedFits() {
+    // Neither the initial timer nor a retry may inherit the interactive
+    // mutation's AsyncLocalStorage owner and bypass the scheduler checkpoint.
+    clearTimeout(this.savedTimer)
+    this.savedTimer = this.scheduler?.detached(() =>
+      setTimeout(() => this.generateNextFit(), 1000).unref(),
+    )
+  }
+
+  private savedFitBusy() {
+    return !!(
+      this.scheduler?.waitingReason ||
+      this.running ||
+      this.idle ||
+      this.redisplayReservation
+    )
+  }
+
+  private generateNextFit() {
+    const scheduler = this.scheduler
+    if (!scheduler || this.generating || this.closed) return
+    const controller = new AbortController()
+    this.generating = controller
+    const run = async () => {
+      while (this.savedFits.size && !this.closed && !controller.signal.aborted) {
+        await scheduler.checkpoint(controller.signal)
+        if (controller.signal.aborted || !this.savedFits.size || this.savedFitBusy()) return
+        const [id, task] = this.savedFits.entries().next().value!
+        // Keep the task in its bounded slot through every await. A newer
+        // save may replace it or evict it; never put the old one back.
+        let defer = false
+        try {
+          if (this.active?.id === id || !this.lastExtent || this.blocked.has(id)) continue
+          const target = this.firstConfiguration?.target?.()
+          const recipe = task.recipe()
+          if (!target || !recipe) continue
+          const fit = { ...this.lastExtent, target }
+          const view = editedView(
+            recipe,
+            fit.viewport,
+            { fit: true, scale: 1, x: 0, y: 0 },
+            target,
+            fit.dpr,
+          )
+          if (!view) continue
+          const ref = await diskViewRef(view)
+          if (this.editedViews.has(ref)) continue
+          // Resolve metadata before entering the background scheduler: an
+          // old catalog may itself need foreground metadata refresh.
+          const options = await this.options?.(id, controller.signal)
+          if (
+            !options ||
+            options.revision !== task.revision ||
+            options.processing !== 'hdr-v1' ||
+            !options.metadata.hdrEligible ||
+            options.workingAsset ||
+            options.retouch?.length ||
+            isUpscaled(options.upscaling) ||
+            authoredGainMap(options.metadata) ||
+            options.adjustments?.localMasks?.some((mask) =>
+              maskCoverageNodes(mask).some((node) => node.range),
+            )
+          )
+            continue
+          defer =
+            (await scheduler.background(
+              (signal) => this.enqueue(() => this.generateSavedFit(ref, fit, options, signal)),
+              controller.signal,
+              true,
+            )) === 'busy'
+          if (defer) return
+        } finally {
+          if (!defer && !controller.signal.aborted && this.savedFits.get(id) === task)
+            this.savedFits.delete(id)
+        }
+      }
+    }
+    const off = scheduler.onChange(() => {
+      if (scheduler.waitingReason) controller.abort()
+    })
+    void run()
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted && process.env.IRODORI_PREVIEW_DIAGNOSTICS)
+          console.warn('Saved Fit unavailable', error)
+      })
+      .finally(() => {
+        off()
+        this.generating = undefined
+        if (!this.closed && this.savedFits.size) this.scheduleSavedFits()
+      })
+  }
+
+  private async generateSavedFit(
+    ref: EditedViewRef,
+    fit: FitViewport,
+    options: ProcessingOptions,
+    signal: AbortSignal,
+  ) {
+    const id = ref.photoId
+    const current = () => {
+      const live = this.fitIdentity?.(id)
+      return (
+        !signal.aborted &&
+        !this.closed &&
+        !this.blocked.has(id) &&
+        this.active?.id !== id &&
+        live?.revision === options.revision &&
+        live.sourceSha256 === options.sourceSha256 &&
+        this.firstConfiguration?.target?.().generation === fit.target.generation &&
+        !!this.original(id)
+      )
+    }
+    if (!current() || !this.detailAdmission || !this.processor.renderSavedFit) return
+    if (this.savedFitBusy()) return 'busy'
+    const admission = await this.detailAdmission(signal)
+    if (!current()) return
+    if (this.savedFitBusy()) return 'busy'
+    const detail = resolveDetailSettings(options)
+    // Both temporary and destination pixels coexist during atomic save.
+    // Use the ordinary LRU; the active native source remains pinned.
+    const release = await this.reservePreviewDiskBytes(fitBackingBytes(fit), 'Saved Fit')
+    let temp: string | undefined
+    try {
+      const directory = (temp = await mkdtemp(join(this.directory, '.saved-fit-')))
+      if (!current()) return
+      if (this.savedFitBusy()) return 'busy'
+      const input: ProcessingOptions = {
+        ...options,
+        crop: undefined,
+        noiseReduction: undefined,
+        detailSharpening: undefined,
+        workingOnly: true,
+        prepareLinear: true,
+        depthAdmission: options.depthBlur ? admission : undefined,
+        interactiveFit: {
+          ...fit,
+          background: true,
+          crop: options.crop ?? identityCrop,
+          noiseReduction: detail.noiseReduction,
+          detailSharpening: detail.detailSharpening,
+        },
+      }
+      await this.processor.renderSavedFit(
+        this.original(id)!,
+        directory,
+        signal,
+        input,
+        async (progress) => {
+          if (progress.status !== 'interactive-fit' || !progress.histogram || !current()) return
+          const pixels = await readFile(join(directory, 'interactive-fit.rgba16'), { signal })
+          if (
+            pixels.byteLength !== editedViewBytes(ref) ||
+            createHash('sha256').update(pixels).digest('hex') !== progress.sha256
+          )
+            throw new Error('Damaged saved Fit.')
+          const bins = new Uint32Array(progress.histogram.rgb.flat())
+          // Make room for the atomic destination as well as the temporary
+          // plane, without releasing either claim early.
+          await this.prune(pixels.byteLength + bins.byteLength)
+          await this.diskOperation(async () => {
+            if (!current()) return
+            await this.editedViews.put(
+              ref,
+              pixels,
+              this.budget - this.retainedPreviewBytes() - this.externalDiskBytes,
+              bins,
+              true,
+            )
+          })
+        },
+        {
+          policy: admission.policy,
+          rendererReservation: admission.reservation,
+          originalSha256: options.sourceSha256 ?? id,
+          parentWorkingKey: workingSourceIdentity(id, input, true),
+        },
+      )
+    } finally {
+      try {
+        this.processor.releaseFrame?.()
+        if (temp) await rm(temp, { recursive: true, force: true })
+      } finally {
+        release()
+      }
+    }
+  }
+
+  async saveEditedView(
+    ref: EditedViewRef,
+    pixels: Uint8Array,
+    bins?: Uint32Array,
+    provisional?: true,
+  ) {
+    editedViewBytes(ref)
+    if (provisional !== undefined && provisional !== true)
+      throw new Error('Invalid preview quality.')
+    return this.diskOperation(async () => {
+      if (this.closed || this.blocked.has(ref.photoId) || !this.original(ref.photoId)) return
+      await this.editedViews.put(
+        ref,
+        pixels,
+        this.budget - this.retainedPreviewBytes() - this.externalDiskBytes,
+        bins,
+        provisional,
+      )
+    })
   }
 
   request(id: string, token: string, regenerate = false): Promise<FullPreview> {
@@ -797,6 +1315,78 @@ export class FullPreviews {
         throw new Error('A floating-point preview is unavailable.')
       return preview
     })
+  }
+
+  /** One speculative snapshot, under an already completed editor request. Never
+   * mutate history, start a second worker, or let a stale request displace the editor. */
+  async prepareIdleView(
+    parent: string,
+    id: string,
+    revision: number,
+    token: string,
+    reservation: ManagedImageBytes,
+    toggle?: string,
+  ): Promise<HdrPreview | null> {
+    validateManagedImageBytes(reservation)
+    if (
+      typeof id !== 'string' ||
+      !hashPattern.test(id) ||
+      !Number.isSafeInteger(revision) ||
+      typeof token !== 'string' ||
+      !tokenPattern.test(token) ||
+      token === parent ||
+      this.frozenPreviews.has(token) ||
+      this.comparisons.has(token) ||
+      this.idle ||
+      this.running ||
+      !this.active?.entry ||
+      this.active.token !== parent ||
+      this.closed ||
+      this.blocked.has(id) ||
+      (toggle !== undefined && this.active.id !== id)
+    )
+      return null
+    const idle = { token, abort: new AbortController() }
+    this.idle = idle
+    try {
+      const options = await this.options?.(id, idle.abort.signal)
+      if (
+        !options ||
+        options.processing !== 'hdr-v1' ||
+        authoredGainMap(options.metadata) ||
+        options.revision !== revision ||
+        this.active?.token !== parent ||
+        idle.abort.signal.aborted ||
+        this.running
+      )
+        return null
+      const frozen = structuredClone(options)
+      if (toggle !== undefined) {
+        const mask = frozen.adjustments?.localMasks?.find((m) => m.id === toggle)
+        if (!mask) return null
+        mask.enabled = !mask.enabled
+      }
+      const frame = await this.requestFrozen(
+        id,
+        token,
+        frozen,
+        'hdr',
+        reservation,
+        idle.abort.signal,
+      )
+      if (
+        frame.format !== 'hdr-working' ||
+        idle.abort.signal.aborted ||
+        this.active?.token !== parent
+      ) {
+        await this.release(token)
+        return null
+      }
+      return frame
+    } finally {
+      // The speculative slot remains occupied through renderer upload.
+      if (this.idle === idle && !this.frozenPreviews.has(token)) this.idle = undefined
+    }
   }
 
   /** A main-owned immutable edit snapshot with its own independently releasable source lease. */
@@ -1158,8 +1748,40 @@ export class FullPreviews {
     signal?: AbortSignal,
   ) {
     signal?.throwIfAborted()
-    const before = await this.confirmedCropOptions(id, expectedRevision),
-      token = randomUUID(),
+    const before = await this.confirmedCropOptions(id, expectedRevision)
+    signal?.throwIfAborted()
+    // Admission needs the oriented, corrected grid, not a second preview request.
+    // Never use provisional catalog dimensions or an edited/derived grid here.
+    if (before.processing === 'hdr-v1' && !sourceLens) {
+      const key = workingSourceIdentity(id, before, true)
+      for (const entry of this.entries.values()) {
+        const hdr = entry.linear?.hdr
+        if (
+          entry.id !== id ||
+          !hdr ||
+          entry.invalid ||
+          entry.crop ||
+          entry.workingGrid ||
+          entry.detailSource ||
+          entry.sourceKey !== key
+        )
+          continue
+        // A geometry admission is a real use of the corrected parent.
+        // Otherwise new mask combinations evict the grid they all need,
+        // forcing another RAW job before the next eye change can commit.
+        entry.usedAt = Date.now()
+        return {
+          source: { width: hdr.width, height: hdr.height },
+          maskGeometry:
+            hdr.maskGeometry ??
+            entry.linear?.maskGeometry ??
+            identityMaskGeometry(hdr.width, hdr.height),
+          options: before,
+          renderingIdentity: `${hdrSourceVersion(hdr.source)}-${hdr.sha256}`,
+        }
+      }
+    }
+    const token = randomUUID(),
       frame = await this.prepare(
         id,
         token,
@@ -1363,9 +1985,24 @@ export class FullPreviews {
     mode: 'sdr' | 'hdr' = 'hdr',
     firstSurface?: HdrFirstSurfaceRequest,
     rendererReservation?: ManagedImageBytes,
+    fit?: FitViewport,
   ): Promise<HdrPreview | null> {
     if (mode !== 'sdr' && mode !== 'hdr') throw new Error('Invalid preview mode.')
     if (firstSurface !== undefined) validateHdrFirstSurfaceRequest(firstSurface)
+    if (fit !== undefined) {
+      validateFitViewport(fit)
+      if (fit.target.mode !== mode) throw new Error('Interactive Fit target changed.')
+      // The hint may suppress redundant output. Never inherit lease,
+      // draft or background flags from a renderer.
+      fit = {
+        viewport: fit.viewport,
+        dpr: fit.dpr,
+        target: fit.target,
+        ...(fit.displayed === true &&
+          process.platform === 'darwin' &&
+          this.firstConfiguration?.sourceReady && { displayed: true as const }),
+      }
+    }
     if (rendererReservation !== undefined) {
       validateManagedImageBytes(rendererReservation)
       if (
@@ -1384,7 +2021,7 @@ export class FullPreviews {
       false,
       true,
       mode === 'sdr',
-      firstSurface === undefined ? undefined : structuredClone(firstSurface),
+      structuredClone({ firstSurface, fit }),
       rendererReservation === undefined
         ? firstSurface === undefined
           ? undefined
@@ -1403,7 +2040,7 @@ export class FullPreviews {
     background = false,
     workingOnly = false,
     preferPrimary = false,
-    firstSurface?: HdrFirstSurfaceRequest,
+    display?: { firstSurface?: HdrFirstSurfaceRequest; fit?: FitViewport },
     rendererReservation?: ManagedImageBytes,
     sourceSpace = false,
     sourceLens?: LensSettings,
@@ -1425,8 +2062,10 @@ export class FullPreviews {
       return Promise.reject(new Error('Invalid preview request.'))
     if (this.blocked.has(id) || !this.original(id))
       return Promise.reject(new Error('This photo is unavailable.'))
+    if (!background) this.idle?.abort.abort()
     if (!background && editingParentRequestId === undefined) this.editingParent = { id, token }
     if (!background) {
+      if (this.finalFit && (this.finalFit.request.id !== id || regenerate)) this.finalFit.finish()
       if (this.retainedPhoto && this.retainedPhoto !== id) this.processor.releaseFrame?.()
       this.retainedPhoto = id
     }
@@ -1440,6 +2079,7 @@ export class FullPreviews {
           job.abort.abort(new Error('Statistics interrupted by active preview.'))
       this.detach(false)
     }
+    const firstSurface = display?.firstSurface
     const started = performance.now()
     if (!background) this.diagnostics = { photoId: id, loadingStage: 'preparing', timings: {} }
     const request: Request = {
@@ -1450,6 +2090,7 @@ export class FullPreviews {
       unfiltered,
       geometryRead,
       frozenSnapshot: Boolean(frozen),
+      fitExtent: display?.fit && { viewport: display.fit.viewport, dpr: display.fit.dpr },
     }
     const abortRead = () => request.abort.abort(readSignal?.reason)
     if (readSignal?.aborted) abortRead()
@@ -1460,6 +2101,8 @@ export class FullPreviews {
     const work = this.foreground(
       () =>
         this.enqueue(async () => {
+          if (this.finalFit) await this.finalFit.done
+          await this.retiringFit
           this.running = request
           this.activity?.(true)
           try {
@@ -1545,6 +2188,7 @@ export class FullPreviews {
                   background,
                   opensDisplayBitmap: !background && !prepareLinear && !workingOnly,
                   firstSurface,
+                  fit: display?.fit,
                   rendererReservation,
                   started,
                 },
@@ -1716,15 +2360,17 @@ export class FullPreviews {
                     { rendererReservation },
                     request.abort.signal,
                   )
-                const dimensions = await this.processor.renderFull(
-                  this.original(id)!,
-                  temporary,
-                  request.abort.signal,
-                  options,
-                  options?.firstSurface
-                    ? (progress) => this.acceptFirstProgress(request, progress, temporary)
-                    : undefined,
-                  rawPreparation,
+                const dimensions = await this.withDepthParent(id, options, regenerate, (input) =>
+                  this.processor.renderFull(
+                    this.original(id)!,
+                    temporary,
+                    request.abort.signal,
+                    input,
+                    options?.firstSurface
+                      ? (progress) => this.acceptFirstProgress(request, progress, temporary)
+                      : undefined,
+                    rawPreparation,
+                  ),
                 )
                 check()
                 const file = workingOnly ? { size: 0 } : await stat(join(temporary, 'full.rgba'))
@@ -1997,6 +2643,7 @@ export class FullPreviews {
     stage: 'crop' | 'detail' | 'depth',
     flags: Pick<CropRequestOptions, 'rendererReservation'>,
     signal: AbortSignal,
+    texture?: CropSize,
   ): Promise<DetailAdmission> {
     signal.throwIfAborted()
     const provider = stage === 'crop' ? this.cropAdmission : this.detailAdmission,
@@ -2013,7 +2660,80 @@ export class FullPreviews {
       throw new Error(
         `${stage === 'crop' ? 'Crop' : stage === 'depth' ? 'Depth Blur' : 'Detail'} preview requires a current resource admission.`,
       )
+    if (texture && this.redisplayReservation && !textureFitsWithDisplay(texture, admission)) {
+      this.finalFit?.finish()
+      const request = this.active
+      if (request?.fit) await this.releaseDisplayFit(request.token)
+      else await this.retiringFit
+      signal.throwIfAborted()
+      // Re-query the live renderer and policy. Subtracting a constant
+      // here could silently uncharge allocations made while we waited.
+      return this.spatialAdmission(stage, flags, signal)
+    }
     return structuredClone(admission)
+  }
+
+  /** Reuse only an already resident pre-Depth linear source. Do not fork
+   * the cold path or store a second full frame just to warm this cache. */
+  private async withDepthParent<T extends ProcessingOptions | undefined>(
+    id: string,
+    options: T,
+    regenerate: boolean | undefined,
+    render: (input: T) => Promise<FullPreviewResult>,
+  ) {
+    if (
+      regenerate ||
+      !options?.workingOnly ||
+      options.processing !== 'hdr-v1' ||
+      !options.depthBlur ||
+      options.workingAsset ||
+      options.metadata.mergeMaster ||
+      authoredGainMap(options.metadata) ||
+      !options.metadata.hdrEligible
+    )
+      return render(options)
+    const key = workingSourceIdentity(id, { ...options, depthBlur: undefined }, true)
+    const parent = [...this.entries.values()].find(
+      (entry) =>
+        entry.id === id &&
+        !entry.invalid &&
+        !entry.crop &&
+        !entry.detailSource &&
+        !entry.workingGrid &&
+        entry.sourceKey === key &&
+        entry.linear?.hdr?.source.highlightBlend &&
+        !entry.linear.hdr.source.display &&
+        entry.linear.hdr.maskGeometry &&
+        !entry.linear.hdr.maskGeometry.crop,
+    )
+    if (!parent?.linear) return render(options)
+    parent.pins++
+    try {
+      const asset = {
+        ...structuredClone(parent.linear),
+        width: parent.width,
+        height: parent.height,
+        path: join(parent.path, 'linear.f32'),
+      }
+      const result = await render({
+        ...options,
+        sourceSha256: options.sourceSha256 ?? id,
+        rawDepthParent: { key, asset, appliedCorrections: parent.appliedCorrections },
+      })
+      parent.usedAt = Date.now()
+      return result
+    } catch (error) {
+      if (!(error instanceof DepthParentIntegrityError) || error.parentKey !== key) throw error
+      // Invalidate this pinned generation by reference, not a replacement
+      // under the same key. Corruption remains a visible integrity error.
+      parent.invalid = true
+      if (!error.missing) throw error
+    } finally {
+      parent.pins--
+    }
+    // Nothing was written before parent validation. Reuse the same frozen
+    // request and cancellation signal exactly once, without another lookup.
+    return render(options)
   }
 
   /** Runs inside the existing serialized request, with the same deletion/cancellation owner. */
@@ -2034,6 +2754,20 @@ export class FullPreviews {
       selectedOptions = { ...options, crop: settings },
       parameters = options.adjustments ?? neutralAdjustments,
       textureActive = hasMaskedTexture(parameters),
+      publish = this.firstConfiguration?.publishFit,
+      supportsFit =
+        publish &&
+        flags.workingOnly &&
+        !flags.regenerate &&
+        !flags.background &&
+        !gridControls &&
+        !options.retouch?.length &&
+        !options.metadata.mergeMaster &&
+        !authoredGainMap(options.metadata) &&
+        !options.workingAsset &&
+        (detail.active || textureActive) &&
+        !parameters.localMasks?.some((mask) => maskCoverageNodes(mask).some((node) => node.range)),
+      fit = supportsFit ? flags.fit : undefined,
       check = () => {
         signal.throwIfAborted()
         if (this.closed || this.blocked.has(id) || !this.original(id))
@@ -2091,6 +2825,7 @@ export class FullPreviews {
       }
       check()
     }
+    let needsMaskFit = sourceCacheHit
     let base: Entry | undefined
     if (!source) {
       base = recent().find(
@@ -2104,6 +2839,16 @@ export class FullPreviews {
         (entry) =>
           !entry.crop && !entry.detailSource && entry.linear && entry.sourceKey === upstreamKey,
       )
+      // Geometry reads and interrupted selections can leave only an uncropped
+      // parent. Offer Fit at the first missing expensive stage, never twice.
+      const cachedBase = !!base
+      needsMaskFit = cachedBase && (!detail.active || !!base?.detailSource)
+      const spatialFit = fit && {
+        ...fit,
+        crop: settings,
+        noiseReduction: detail.noiseReduction,
+        detailSharpening: detail.detailSharpening,
+      }
       if (!base) {
         if (flags.cachedOnly) return null
         const baseOptions: ProcessingOptions = {
@@ -2139,20 +2884,33 @@ export class FullPreviews {
           }
           check()
         }
+        if (preparation) baseOptions.interactiveFit = spatialFit
         base = await this.createPreparedEntry(
           request,
           upstreamKey,
           `uncropped-source-${upstreamKey}`,
           (directory) =>
-            this.processor.renderFull(
-              this.original(id)!,
-              directory,
-              signal,
-              baseOptions,
-              undefined,
-              preparation,
+            this.withDepthParent(id, baseOptions, flags.regenerate, (input) =>
+              this.processor.renderFull(
+                this.original(id)!,
+                directory,
+                signal,
+                input,
+                baseOptions.interactiveFit && fit && publish
+                  ? (progress) =>
+                      this.acceptInteractiveFit(request, directory, options, fit, progress, publish)
+                  : undefined,
+                preparation,
+              ),
             ),
         )
+        // The corrected source remains valid across a point edit. If its
+        // final frame is still converting, don't start an obsolete Detail
+        // job that would immediately be cancelled and take the worker down.
+        if (this.finalFit?.request === request) {
+          await this.finalFit.done
+          check()
+        }
       }
       if (!gridControls && detail.active && !base.detailSource) {
         if (flags.cachedOnly) return null
@@ -2183,7 +2941,9 @@ export class FullPreviews {
               detailSharpening: detail.detailSharpening,
             },
             key = detailLineageKey(detailSource),
-            admission = await this.spatialAdmission('detail', flags, signal)
+            admission = await this.spatialAdmission('detail', flags, signal),
+            detailFit =
+              cachedBase && asset.hdr && !asset.hdr.source.display ? spatialFit : undefined
           check()
           base = await this.createPreparedEntry(
             request,
@@ -2202,6 +2962,8 @@ export class FullPreviews {
                   options: {
                     ...options,
                     processing: asset.hdr ? 'hdr-v1' : 'display-referred-v1',
+                    sourceSha256: options.sourceSha256 ?? id,
+                    interactiveFit: detailFit,
                     noiseReduction: undefined,
                     detailSharpening: undefined,
                     crop: undefined,
@@ -2211,6 +2973,10 @@ export class FullPreviews {
                   backend: spatialExecutionBackend(process.env.IRODORI_PREVIEW_BACKEND, 'detail'),
                 },
                 signal,
+                detailFit && fit && publish
+                  ? (progress) =>
+                      this.acceptInteractiveFit(request, directory, options, fit, progress, publish)
+                  : undefined,
               ),
             { detailSource },
           )
@@ -2338,6 +3104,7 @@ export class FullPreviews {
         ? sourceEntry
         : undefined)
     const cacheHit = sourceCacheHit && !!entry
+    let maskTimings: Record<string, number> | undefined
     if (!entry) {
       if (flags.cachedOnly) return null
       entry = await this.createPreparedEntry(
@@ -2362,9 +3129,9 @@ export class FullPreviews {
             },
           }
           if (textureActive) {
-            if (!this.processor.prepareMaskStack || !this.processor.renderPreparedFull)
+            if (!this.processor.prepareMaskStack)
               throw new Error('The Texture processing worker is unavailable.')
-            const admission = await this.spatialAdmission('detail', flags, signal)
+            const admission = await this.spatialAdmission('detail', flags, signal, sourceEntry)
             const geometry = textureGeometry
             const point = texturePoint
             preparedOptions.adjustments = point
@@ -2373,39 +3140,62 @@ export class FullPreviews {
               maskGeometry: geometry,
             }
             const reservation = await this.reservePreviewDiskBytes(
-              sourceEntry.width * sourceEntry.height * 24 + 128 * 1024,
+              sourceEntry.width * sourceEntry.height * (flags.workingOnly ? 20 : 24) + 128 * 1024,
               'Texture preview',
               request,
             )
             request.textureDisk = reservation
             {
+              // Cold preparation can seed the next mask interaction from
+              // the real post-Detail parent, but must not publish twice.
+              const maskFit = linear.hdr && !linear.hdr.source.display ? fit : undefined
+              const job: import('./processing/mask-stack-preparation').MaskStackPreparationJob = {
+                parent: { identity: sourceEntry.sourceKey!, asset: preparedOptions.workingAsset },
+                adjustments: point,
+                domain: linear.hdr
+                  ? linear.hdr.source.display
+                    ? 'authored-hdr'
+                    : 'scene-linear'
+                  : 'raster',
+                transform: linear.transform,
+                whiteBalance: linear.hdr
+                  ? (hdrAdjustmentMatrix(point, linear.hdr.whiteBalance) ?? undefined)
+                  : undefined,
+                admission,
+                interactiveFit: maskFit && {
+                  viewport: maskFit,
+                  originalSha256: options.sourceSha256 ?? id,
+                  revision: options.revision,
+                  ...(!needsMaskFit && { primeOnly: true }),
+                },
+              }
               const result = await this.processor.prepareMaskStack(
                 directory,
-                {
-                  parent: { identity: sourceEntry.sourceKey!, asset: preparedOptions.workingAsset },
-                  adjustments: point,
-                  domain: linear.hdr
-                    ? linear.hdr.source.display
-                      ? 'authored-hdr'
-                      : 'scene-linear'
-                    : 'raster',
-                  transform: linear.transform,
-                  whiteBalance: linear.hdr
-                    ? (hdrAdjustmentMatrix(point, linear.hdr.whiteBalance) ?? undefined)
-                    : undefined,
-                  admission,
-                },
+                job,
                 signal,
+                needsMaskFit && maskFit && publish
+                  ? (progress) =>
+                      this.acceptInteractiveFit(
+                        request,
+                        directory,
+                        options,
+                        maskFit,
+                        progress,
+                        publish,
+                      )
+                  : undefined,
               )
               check()
-              const frame = await this.processor.renderPreparedFull(
-                directory,
-                preparedOptions,
-                signal,
-                'gpu',
-                result.request,
-              )
-              check()
+              if (result.request) {
+                const { stack } = result.request
+                validatePreparedMaskStack(stack, job)
+                if (
+                  stack.candidate.path !== join(directory, 'mask-stack.f32') ||
+                  stack.union.path !== join(directory, 'mask-union.f32')
+                )
+                  throw new Error('Texture preview files belong to a different request.')
+              } else if (!result.skipped) throw new Error('Missing completed Texture stack.')
+              const verifying = performance.now()
               const files = result.request
                 ? await maskStackPresentationFiles(
                     result.request,
@@ -2413,6 +3203,43 @@ export class FullPreviews {
                     signal,
                   )
                 : undefined
+              maskTimings = { ...result.timings, maskStripProofMs: performance.now() - verifying }
+              // The HDR presenter consumes the leased parent and two verified Float32
+              // planes. An SDR proof is a different rendition, never an HDR prerequisite.
+              if (flags.workingOnly) {
+                if (!files) return null // All Texture roots had empty coverage.
+                return {
+                  width: sourceEntry.width,
+                  height: sourceEntry.height,
+                  format: 'hdr-working',
+                  byteLength: 0,
+                  placeholderBytes: 0,
+                  sha256: files.candidate.sha256,
+                  renderId: `hdr-masked-${files.key}`,
+                  settingsRevision: options.revision,
+                  maskStackFiles: files,
+                  preparedMaskStack: {
+                    key: files.key,
+                    consumed: files.consumed,
+                    parentSha256: files.parentSha256,
+                  },
+                  detail: sourceEntry.detail,
+                  crop: sourceEntry.crop,
+                  adjustments: parameters,
+                }
+              }
+              if (!this.processor.renderPreparedFull)
+                throw new Error('The prepared preview worker is unavailable.')
+              const rendering = performance.now()
+              const frame = await this.processor.renderPreparedFull(
+                directory,
+                preparedOptions,
+                signal,
+                'gpu',
+                result.request,
+              )
+              maskTimings.maskRasterProofMs = performance.now() - rendering
+              check()
               return {
                 ...frame,
                 maskStackFiles: files,
@@ -2498,6 +3325,32 @@ export class FullPreviews {
       renderId = flags.workingOnly
         ? `${renderingIdentity!}${entry.maskStackFiles ? `-${entry.maskStackFiles.key}` : ''}`
         : entry.renderId
+    // The editing request reopens the just-prepared bitmap's stack.
+    // Preserve the work that produced it, not just the subsequent hit.
+    if (maskTimings && entry.maskStackFiles) entry.maskTimings = maskTimings
+    if (
+      process.platform === 'darwin' &&
+      supportsFit &&
+      entry.maskStackFiles &&
+      linear.hdr &&
+      !linear.hdr.source.display
+    ) {
+      request.preparedFit = {
+        revision: options.revision,
+        sourceSha256: options.sourceSha256,
+        adjustments: texturePoint,
+      }
+    }
+    if (
+      process.platform === 'darwin' &&
+      cacheHit &&
+      fit &&
+      publish &&
+      linear.hdr &&
+      !linear.hdr.source.display
+    ) {
+      this.reopenCachedFit(request, sourceEntry, options, texturePoint, fit, publish)
+    }
     if (!flags.background)
       this.diagnostics = {
         photoId: id,
@@ -2508,6 +3361,7 @@ export class FullPreviews {
         loadingStage: 'prepared',
         timings: {
           ...sourceEntry.diagnostics?.timings,
+          ...entry.maskTimings,
           preparationMs: performance.now() - flags.started,
         },
       }
@@ -2533,6 +3387,7 @@ export class FullPreviews {
       options.retouch?.length
         ? { requiresUnfilteredComparison: true as const }
         : {}),
+      ...(request.preparedFit && { editableTextureFit: true as const }),
       preparedMaskStack: entry.preparedMaskStack,
       settingsRevision: options.revision,
       appliedCorrections: sourceEntry.appliedCorrections,
@@ -2601,7 +3456,7 @@ export class FullPreviews {
     request: Request,
     sourceKey: string,
     variant: string,
-    produce: (directory: string) => Promise<FullPreviewResult>,
+    produce: (directory: string) => Promise<FullPreviewResult | null>,
     lineage?: PreparedPreviewLineage,
   ): Promise<Entry> {
     const revision = randomUUID(),
@@ -2612,6 +3467,10 @@ export class FullPreviews {
       await mkdir(temporary)
       const frame = await produce(temporary)
       request.abort.signal.throwIfAborted()
+      if (!frame) {
+        if (!request.linearEntry?.linear?.hdr) throw new Error('Missing Texture bypass source.')
+        return request.linearEntry
+      }
       const workingOnly = frame.format === 'hdr-working',
         expected = workingOnly ? 0 : frameByteLength(frame.width, frame.height),
         file = workingOnly ? { size: 0 } : await stat(join(temporary, 'full.rgba')),
@@ -2625,7 +3484,8 @@ export class FullPreviews {
         placeholder.size > 128 * 1024
       )
         throw new Error('The worker produced an invalid prepared preview.')
-      if (workingOnly && !frame.linear?.hdr) throw new Error('Missing prepared HDR working source.')
+      if (workingOnly && !frame.linear?.hdr && !frame.maskStackFiles)
+        throw new Error('Missing prepared HDR working source.')
       if (frame.linear) {
         if (
           frame.linear.byteLength !== frameByteLength(frame.width, frame.height) * 4 ||
@@ -2816,7 +3676,10 @@ export class FullPreviews {
     }, external)
   }
 
-  settingsChanged(id: string): void {
+  settingsChanged(id: string, saved?: Omit<FitEdit, 'serial'> & { intent?: FitEditIntent }): void {
+    this.generating?.abort()
+    this.savedFits.delete(id)
+    this.idle?.abort.abort()
     if (this.editingParent?.id === id) this.editingParent = undefined
     for (const [token, owner] of this.comparisons)
       if (owner.id === id) this.retireComparison(token, 'Comparison settings revision changed.')
@@ -2825,7 +3688,62 @@ export class FullPreviews {
     for (const job of this.background)
       if (job.id === id && !job.frozenSnapshot)
         job.abort.abort(new Error('Statistics revision conflict.'))
-    if (this.active?.id === id) this.detach(false)
+    if (this.finalFit?.request.id === id) this.finalFit.finish()
+    const request = this.active
+    if (request?.id !== id) return
+    // Nothing supplied over IPC can change the committed recipe. Retain
+    // only the original editable lease, even if dispatch is still waiting
+    // for a policy reply or a previous viewport conversion.
+    const intent = saved?.intent
+    const target = this.firstConfiguration?.target?.()
+    if (
+      !intent ||
+      !request.fit?.editable ||
+      !request.fitExtent ||
+      !target ||
+      request.abort.signal.aborted ||
+      intent.requestId !== request.token ||
+      intent.sourceSha256 !== request.fit.sourceSha256 ||
+      intent.revision !== request.fit.revision ||
+      saved.revision !== intent.revision + 1 ||
+      !Number.isSafeInteger(intent.serial) ||
+      intent.serial < 1 ||
+      intent.generation !== target.generation ||
+      intent.dpr !== request.fitExtent.dpr ||
+      intent.viewport?.width !== request.fitExtent.viewport.width ||
+      intent.viewport.height !== request.fitExtent.viewport.height ||
+      request.fit.key !== fitKey({ ...request.fitExtent, target })
+    )
+      return this.detach(false)
+
+    const point: FitEdit = {
+      revision: intent.revision,
+      serial: intent.serial,
+      exposureEv: saved.exposureEv,
+      whiteBalance: saved.whiteBalance,
+    }
+    const last = request.lastFitEdit
+    if (last && last.serial >= point.serial && (!this.redisplaying || !sameFitPoint(last, point)))
+      return this.detach(false)
+
+    // Saving is never blocked on GPU work. Move this one token out of
+    // ordinary service: only the exact point just saved may finish, even
+    // if it was queued behind an older input. The next native admission
+    // waits for disposal, not for presentation or a renderer acknowledgment.
+    this.active = undefined
+    let resolve!: () => void
+    const done = new Promise<void>((complete) => {
+      resolve = complete
+    })
+    const finish = () => {
+      if (this.finalFit?.request !== request) return
+      clearTimeout(timer)
+      this.finalFit = undefined
+      this.disposeRequest(request, false)
+      resolve()
+    }
+    const timer = setTimeout(finish, 650).unref()
+    this.finalFit = { request, point, done, finish }
   }
 
   hdrStatistics(
@@ -3307,6 +4225,275 @@ export class FullPreviews {
     }
     if (digest.digest('hex') !== artifact.sha256) throw new Error('Damaged first HDR surface file.')
   }
+  /** A finished rendition skips every cold worker stage. Don't block the
+   * native reply or delay its presentation to regenerate the display. If
+   * still needed, reopen the verified post-Detail parent, never the bitmap. */
+  private reopenCachedFit(
+    request: Request,
+    source: Entry,
+    { sourceSha256, revision }: Pick<ProcessingOptions, 'sourceSha256' | 'revision'>,
+    adjustments: NonNullable<ProcessingOptions['adjustments']>,
+    fit: FitViewport,
+    publish: (offer: InteractiveFit) => void,
+    onIntent = false,
+  ) {
+    const admission = this.detailAdmission
+    if (!admission || !this.processor.prepareMaskStack || request.fit) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const current = () =>
+      !signal.aborted && this.active === request && !source.invalid && !this.closed
+    const reopen = async () => {
+      if (!current() || !source.linear || !source.sourceKey || !request.fitExtent) return
+      source.pins++
+      let temp: string | undefined
+      let release: PreviewDiskReservation | undefined
+      try {
+        const budget = await admission(signal)
+        if (!current()) return
+        const latest = (): FitViewport => ({
+          viewport: request.fitExtent!.viewport,
+          dpr: request.fitExtent!.dpr,
+          target: this.firstConfiguration?.target?.() ?? fit.target,
+        })
+        let viewport = latest()
+        if (fit.displayed && sameFitDisplay(fit, viewport)) viewport.displayed = true
+        if (!viewport.displayed) {
+          temp = await mkdtemp(join(this.directory, '.reopen-fit-'))
+          do {
+            release?.()
+            if (!current()) return
+            viewport = latest()
+            release = await this.reservePreviewDiskBytes(
+              fitBackingBytes(viewport),
+              'Reopen Fit',
+              request,
+            )
+          } while (!sameFitDisplay(viewport, latest()))
+        }
+        if (!current()) return
+        const directory = temp
+        await this.processor.prepareMaskStack!(
+          directory ?? '',
+          {
+            parent: {
+              identity: source.sourceKey,
+              asset: {
+                ...source.linear,
+                maskGeometry: adjustments.maskGeometry,
+                width: source.width,
+                height: source.height,
+                path: join(source.path, 'linear.f32'),
+              },
+            },
+            domain: 'scene-linear',
+            adjustments,
+            admission: budget,
+            interactiveFit: {
+              viewport,
+              originalSha256: sourceSha256 ?? request.id,
+              revision,
+              fitOnly: true,
+            },
+          },
+          signal,
+          async (progress) => {
+            if (current())
+              await this.acceptInteractiveFit(
+                request,
+                directory,
+                { sourceSha256, revision },
+                viewport,
+                progress,
+                publish,
+                signal,
+              )
+            else if ('lease' in progress && progress.lease)
+              await this.processor.releaseFit?.(progress.lease)
+          },
+        )
+      } finally {
+        source.pins--
+        try {
+          if (temp) await rm(temp, { recursive: true, force: true })
+        } finally {
+          release?.()
+        }
+      }
+    }
+    // The renderer already settled the cached selection or observed edit
+    // intent. Yield the native reply, but don't start another dwell timer.
+    const dispatch = () => {
+      if (!current()) return
+      return this.enqueue(reopen)
+        .catch((error) => {
+          if (current() && process.env.IRODORI_PREVIEW_DIAGNOSTICS)
+            console.warn('Editable Fit unavailable', error)
+        })
+        .finally(() => {
+          if (request.cancelReopen === cancel) request.cancelReopen = undefined
+        })
+    }
+    const timer = onIntent ? undefined : setImmediate(dispatch).unref()
+    const cancel = () => {
+      clearImmediate(timer)
+      controller.abort()
+      request.cancelReopen = undefined
+    }
+    request.cancelReopen = cancel
+    if (onIntent) return dispatch()
+  }
+
+  /** One-shot display transfer, never an entry, source URL or persisted first surface. */
+  private async acceptInteractiveFit(
+    request: Request,
+    directory: string | undefined,
+    options: Pick<ProcessingOptions, 'revision' | 'sourceSha256'>,
+    fit: FitDisplay,
+    progress: HdrFirstSurfaceProgress,
+    publish: (offer: InteractiveFit) => void,
+    signal = request.abort.signal,
+  ) {
+    if (progress.status !== 'interactive-fit' && progress.status !== 'fit-source') return
+    const path = directory && join(directory, 'interactive-fit.rgba16')
+    const { id, token, abort } = request
+    let file: FileHandle | undefined
+    let adopted = false
+    try {
+      const expected = fitBackingBytes(fit)
+      if (!expected) return
+      const readStarted = performance.now()
+      let pixels: Uint8Array<ArrayBuffer> | undefined
+      if (progress.status === 'fit-source') {
+        if (!fit.displayed || fit.edit || !progress.lease) return
+      } else if (path) {
+        if (progress.pixels !== undefined) return
+        file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+        const info = await file.stat()
+        if (!info.isFile() || info.size !== expected) return
+        pixels = await file.readFile({ signal })
+      } else {
+        // An in-memory result is a one-shot reply to the current edit.
+        // It cannot install a lease or publish an ordinary cached view.
+        if (!fit.edit || progress.lease || !(progress.pixels instanceof Uint8Array)) return
+        pixels = progress.pixels
+      }
+      if (progress.status === 'interactive-fit') {
+        const hashing = performance.now()
+        if (
+          pixels?.byteLength !== expected ||
+          createHash('sha256').update(pixels).digest('hex') !== progress.sha256
+        )
+          return
+        if (FIT_EDIT_POLICY.diagnostics && progress.timings) {
+          progress.timings.mainReadMs = path ? hashing - readStarted : 0
+          progress.timings.mainHashMs = performance.now() - hashing
+        }
+      }
+      // Publication authorizes the frozen recipe; it never consumes another
+      // copy of the depth map, generated bases or resolved stroke trees.
+      const current = this.fitIdentity ? this.fitIdentity(id) : await this.options?.(id, signal)
+      const accepted = this.acceptedPoint(request, fit.edit)
+      if (
+        signal.aborted ||
+        (this.active !== request && !accepted) ||
+        this.closed ||
+        !current ||
+        current.revision !== (accepted ? options.revision + 1 : options.revision) ||
+        current.sourceSha256 !== options.sourceSha256 ||
+        !this.original(id) ||
+        this.blocked.has(id)
+      )
+        return
+      const { lease } = progress
+      if (lease && tokenPattern.test(lease) && this.processor.redisplayFit) {
+        adopted = true
+        const { revision, sourceSha256 } = options
+        request.fit = {
+          lease,
+          revision,
+          sourceSha256: sourceSha256 ?? id,
+          editable: !!progress.editable,
+          key: fitKey(fit),
+          refresh: async (current, receive = publish) => {
+            const authorized = () =>
+              this.active === request || !!this.acceptedPoint(request, current.edit)
+            if (abort.signal.aborted || !authorized()) return
+            let release: PreviewDiskReservation | undefined
+            let temporary: string | undefined
+            try {
+              if (!current.edit || !FIT_EDIT_POLICY.memory) {
+                release = await this.reservePreviewDiskBytes(
+                  fitBackingBytes(current),
+                  'Fit display',
+                  request,
+                )
+                temporary = await mkdtemp(join(this.directory, '.fit-'))
+              }
+              abort.signal.throwIfAborted()
+              if (request.fit?.lease !== lease) return
+              const next = await this.processor.redisplayFit!(lease, current, temporary)
+              if (
+                next?.status === 'interactive-fit' &&
+                authorized() &&
+                request.fit?.lease === lease &&
+                !abort.signal.aborted
+              )
+                await this.acceptInteractiveFit(
+                  request,
+                  temporary,
+                  { revision, sourceSha256 },
+                  current,
+                  next,
+                  receive,
+                )
+            } finally {
+              try {
+                if (temporary) await rm(temporary, { recursive: true, force: true })
+              } finally {
+                release?.()
+              }
+            }
+          },
+        }
+        this.armFitExpiry(request)
+        this.displayChanged()
+      }
+      const latest = this.firstConfiguration?.target?.()
+      if (latest && latest.generation !== fit.target.generation) return
+      if (request.fitExtent && fitKey({ ...request.fitExtent, target: fit.target }) !== fitKey(fit))
+        return
+      const source = {
+        ...fit,
+        photoId: id,
+        sourceSha256: options.sourceSha256 ?? id,
+        requestId: token,
+        revision: options.revision,
+      }
+      if (progress.status === 'fit-source') {
+        if (adopted) this.firstConfiguration?.sourceReady?.(source)
+        return
+      }
+      if (!pixels) return
+      publish({
+        ...source,
+        ...(fit.edit && { sha256: progress.sha256 }),
+        ...(request.fit?.editable && { editable: true as const }),
+        ...(!lease && request.fit ? { redisplay: true as const } : {}),
+        pixels,
+        histogram: progress.histogram,
+      })
+    } finally {
+      try {
+        if (!adopted && progress.lease) await this.processor.releaseFit?.(progress.lease)
+      } finally {
+        if (file && path) {
+          await file.close()
+          await rm(path, { force: true })
+        }
+      }
+    }
+  }
   private async acceptFirstProgress(
     request: Request,
     progress: HdrFirstSurfaceProgress,
@@ -3455,15 +4642,24 @@ export class FullPreviews {
 
   private detach(releaseFrame = true): void {
     if (!this.active) return
-    void this.retireFirstSurfaces(this.active.token)
-    this.active.abort.abort(new Error('Preview request cancelled.'))
-    if (this.active.entry) this.active.entry.pins--
-    if (this.active.linearEntry) this.active.linearEntry.pins--
+    const request = this.active
     this.active = undefined
+    this.disposeRequest(request, releaseFrame)
+  }
+  private disposeRequest(request: Request, releaseFrame: boolean) {
+    this.retireDisplayFit(request)
+    void this.retireFirstSurfaces(request.token)
+    request.abort.abort(new Error('Preview request cancelled.'))
+    if (request.entry) request.entry.pins--
+    if (request.linearEntry) request.linearEntry.pins--
     if (releaseFrame) this.processor.releaseFrame?.()
   }
 
   async release(token?: string): Promise<void> {
+    if (token === undefined) this.finalFit?.finish()
+    if (!token || this.idle?.token === token || this.active?.token === token)
+      this.idle?.abort.abort()
+    if (!token || this.idle?.token === token) this.idle = undefined
     const frozen = (token === undefined ? [...this.frozenPreviews.keys()] : [token]).flatMap(
       (key) => {
         const owner = this.frozenPreviews.get(key)
@@ -3496,6 +4692,7 @@ export class FullPreviews {
     this.detach(token === undefined)
     await Promise.all([
       firstDrained,
+      this.retiringFit,
       ...comparisons.map((owner) => owner.work?.catch(() => undefined)),
       this.enqueue(() => this.prune()),
     ])
@@ -3539,11 +4736,14 @@ export class FullPreviews {
     if (!entry?.linear) return
     // Pin synchronously before the first disk await, including validation itself.
     entry.pins++
+    let maskOwner: Entry | undefined
+    let sourceVerified = false
     let released = false
     const release = () => {
       if (released) return
       released = true
       entry.pins--
+      if (maskOwner) maskOwner.pins--
       void this.enqueue(() => this.prune()).catch(() => undefined)
     }
     const asset = {
@@ -3554,15 +4754,56 @@ export class FullPreviews {
     }
     try {
       await validateWorkingAsset(asset, signal)
+      sourceVerified = true
       signal.throwIfAborted()
       if (this.closed || this.blocked.has(id) || entry.invalid || !this.original(id)) {
         release()
         return
       }
       entry.usedAt = Date.now()
+      // Only a displayed native stack on this exact unmodified working
+      // grid can share the source lease. A cropped or filtered export
+      // establishes its own parent in the rendition worker.
+      const current =
+        this.active?.preparedFit && this.active.linearEntry === entry
+          ? this.active.entry
+          : undefined
+      let preparedMaskStack
+      if (
+        current?.maskStackFiles &&
+        !current.invalid &&
+        current.id === id &&
+        asset.hdr &&
+        !asset.hdr.source.display &&
+        !entry.workingGrid &&
+        !entry.detailSource &&
+        !entry.crop &&
+        (!frozen.crop || isUncropped(frozen.crop)) &&
+        frozen.adjustments &&
+        hasMaskedTexture(frozen.adjustments)
+      ) {
+        const adjustments = {
+          ...frozen.adjustments,
+          maskGeometry:
+            asset.hdr.maskGeometry ??
+            asset.maskGeometry ??
+            identityMaskGeometry(asset.width, asset.height),
+        }
+        preparedMaskStack = leasedMaskStack(current.path, current.maskStackFiles, {
+          parent: { identity: entry.sourceKey!, asset },
+          adjustments,
+          domain: 'scene-linear',
+          whiteBalance: hdrAdjustmentMatrix(adjustments, asset.hdr.whiteBalance) ?? undefined,
+        })
+        if (preparedMaskStack) {
+          maskOwner = current
+          maskOwner.pins++
+        }
+      }
       return {
         identity: entry.sourceKey!,
         asset,
+        preparedMaskStack,
         gridSource:
           entry.workingGrid && entry.crop
             ? {
@@ -3578,7 +4819,8 @@ export class FullPreviews {
         release,
       }
     } catch {
-      if (!signal.aborted) entry.invalid = true
+      // Failure to bind an optional rendition is not source corruption.
+      if (!signal.aborted && !sourceVerified) entry.invalid = true
       release()
       signal.throwIfAborted()
       return
@@ -3641,7 +4883,7 @@ export class FullPreviews {
       entry.invalid ||
       (kind === 'linear' && !entry.linear) ||
       ((kind === 'mask-stack' || kind === 'mask-union') && !entry.maskStackFiles) ||
-      (entry.format === 'hdr-working' && kind !== 'linear')
+      (entry.format === 'hdr-working' && (kind === 'full' || kind === 'placeholder'))
     )
       return
     entry.pins++
@@ -3681,6 +4923,8 @@ export class FullPreviews {
 
   async beginRemoval(id: string): Promise<void> {
     this.blocked.add(id)
+    if (this.finalFit?.request.id === id) this.finalFit.finish()
+    await this.diskOperation(() => this.editedViews.forget(id)).catch(() => undefined)
     await Promise.all(
       [...this.frozenPreviews]
         .filter(([, owner]) => owner.id === id)
@@ -3800,7 +5044,11 @@ export class FullPreviews {
     return this.diskOperation(() => this.pruneNow(reservedBytes))
   }
   private async pruneNow(reservedBytes = 0, protectRunning = false): Promise<void> {
-    let bytes = reservedBytes + this.externalDiskBytes + this.retainedPreviewBytes()
+    // Keep small completed views in preference to idle native intermediates.
+    // They never prevent a foreground or pinned native allocation.
+    const total = () =>
+      reservedBytes + this.externalDiskBytes + this.retainedPreviewBytes() + this.editedViews.bytes
+    let bytes = total()
     const entries = [...this.entries.entries()].sort(
       ([, a], [, b]) => Number(b.invalid) - Number(a.invalid) || a.usedAt - b.usedAt,
     )
@@ -3821,12 +5069,18 @@ export class FullPreviews {
         entry.invalid = true
         this.entries.set(key, entry)
       }
-      bytes = reservedBytes + this.externalDiskBytes + this.retainedPreviewBytes()
+      bytes = total()
     }
+    if (bytes > this.budget)
+      await this.editedViews.trim(this.budget - bytes + this.editedViews.bytes)
   }
 
   async close(): Promise<void> {
     this.editingParent = undefined
+    this.finalFit?.finish()
+    clearTimeout(this.savedTimer)
+    this.generating?.abort()
+    this.savedFits.clear()
     for (const job of this.analyses.keys()) job.abort(new Error('Preview service closed.'))
     this.closed = true
     await Promise.all([...this.frozenPreviews.keys()].map((token) => this.release(token)))
@@ -3838,6 +5092,8 @@ export class FullPreviews {
     await Promise.allSettled(this.comparisonDrains)
     await this.tail
     await this.processor.close()
+    await this.redisplaying
+    await this.retiringFit
     await this.retireFirstSurfaces()
     await this.prune()
   }

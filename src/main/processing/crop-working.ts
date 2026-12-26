@@ -4,7 +4,7 @@ import { cropGeometry, type CropGeometry, type CropSettings } from '../../shared
 import type { HdrWorkingAsset } from '../../shared/hdr'
 import { copyIntegerCropStrip } from './crop'
 import { readHdrStrips } from './hdr-processing'
-import { writeHdrStrip } from './write-hdr-strip'
+import { writeVerifiedStrip } from './write-hdr-strip'
 import { croppedMaskGeometry, identityMaskGeometry } from '../../shared/mask-geometry'
 
 export interface CroppedWorkingAsset {
@@ -62,9 +62,7 @@ export async function prepareIntegerCrop(
       const offset = y * geometry.width * 16,
         count = Math.min(64, geometry.height - y) * geometry.width * 16,
         bytes = new Uint8Array(destination.buffer, destination.byteOffset + offset, count)
-      await writeHdrStrip(file, bytes, offset, signal)
-      digest.update(bytes)
-      strips.push({ byteLength: count, sha256: createHash('sha256').update(bytes).digest('hex') })
+      strips.push(await writeVerifiedStrip(file, bytes, offset, signal, digest))
     }
     signal.throwIfAborted()
     // The directory owner publishes only after this descriptor and closed file return.

@@ -66,11 +66,21 @@ ${masks ? '@group(0) @binding(17) var<storage,read_write> localMaskStatus:atomic
   if(p.x>=u32(size.x*size.y)) { return; }
   let at=vec2i(i32(p.x)%size.x,i32(p.x)/size.x);
   let job=jobs[p.z];
-  let point=vec2i(job.xy)*(size-2)+at-1;
-  let pixel=textureLoad(pixels,clamp(point,vec2i(0),vec2i(textureDimensions(pixels))-1),0);
+  // Every texel beyond a partial tile's right/bottom border samples the
+  // same clamped source. Its last real invocation writes those duplicates,
+  // including the halo. No color math, tile footprint or lookup changes.
+  let origin=vec2i(job.xy)*(size-2);
+  let last=vec2i(textureDimensions(pixels))-origin;
+  if(any(at>last)){return;}
+  let point=max(origin+at-1,vec2i(0));
+  let pixel=textureLoad(pixels,point,0);
   var rgb=pixel.rgb;
   if(job.w==0u) { rgb=adjusted(rgb); ${masks ? 'rgb=applyLocalMasks(rgb,(vec2f(point)+.5)/vec2f(textureDimensions(pixels))*u.values[0].zw,1.,true);if(!localMaskFinite(rgb)){atomicOr(&localMaskStatus,1u);rgb=vec3f(0.);}' : ''} }
-  textureStore(cached,at,i32(job.z),vec4f(outputRgb(rgb),pixel.a));
+  let result=vec4f(outputRgb(rgb),pixel.a);
+  let end=select(at+1,size,at==last);
+  for(var y=at.y;y<end.y;y++){
+    for(var x=at.x;x<end.x;x++){textureStore(cached,vec2i(x,y),i32(job.z),result);}
+  }
 }`
   return {
     kind: 'linear64' as const,

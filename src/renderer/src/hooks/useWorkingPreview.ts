@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { WorkingFrame } from '../../../shared/adjustments'
 import type { DisplayPreview, LinearAsset } from '../../../shared/contracts'
-import { frameByteLength } from '../../../shared/preview-frame'
+import { frameByteLength, validateRasterPixels } from '../../../shared/preview-frame'
 import { validateWhiteBalanceProfile } from '../../../shared/white-balance'
 import { validateHdrAsset } from '../preview/hdr-stream'
 import { imageResourceOwners } from '../preview/image-resource-owners'
@@ -12,16 +12,42 @@ function previewWorkingIdentity(asset: LinearAsset | undefined): string {
   return `${asset?.url}:${asset?.sha256}${masks ? `-texture-${masks.key}` : ''}`
 }
 
+export function hdrWorkingFrame(result: DisplayPreview, asset: LinearAsset): WorkingFrame {
+  if (!asset.hdr || !asset.url) throw new Error('Missing HDR working asset.')
+  const hdr = { ...asset.hdr, url: asset.url }
+  validateHdrAsset(hdr)
+  if (
+    hdr.width !== result.width ||
+    hdr.height !== result.height ||
+    hdr.byteLength !== asset.byteLength ||
+    hdr.sha256 !== asset.sha256
+  )
+    throw new Error('HDR descriptor does not match its frame.')
+  return {
+    sourceRef: result.sourceRef,
+    sourceSha256: asset.sha256,
+    preparedMasks: asset.preparedMasks ?? asset.hdr.preparedMasks,
+    identity: previewWorkingIdentity(asset),
+    data: new Float32Array(0),
+    width: result.width,
+    height: result.height,
+    transform: asset.transform,
+    hdr,
+  }
+}
+
 export function useWorkingPreview(
   preview: DisplayPreview | null,
   presented: boolean,
   frozen = false,
+  retainedRasterRevision?: React.RefObject<number | undefined>,
 ) {
   const { begin } = useForegroundActivity(preview?.photoId, undefined, presented)
   const [loaded, setLoaded] = useState<{ frame: WorkingFrame; geometryIdentity: string } | null>(
     null,
   )
   const working = loaded?.frame ?? null
+  const raster = useRef<WorkingFrame | null>(null)
   const pendingTransfers = useRef(new Set<() => void>())
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -33,6 +59,7 @@ export function useWorkingPreview(
   const preparedGeometry = useRef('')
   const geometryIdentity = JSON.stringify(preview?.crop ?? null)
   useLayoutEffect(() => {
+    raster.current = working?.hdr ? null : working
     const owner = working?.data.byteLength
       ? imageResourceOwners.register(() => ({
           ramBytes: working.data.byteLength,
@@ -59,11 +86,17 @@ export function useWorkingPreview(
         if (!frozen && replaced && replaced.photoId === preview?.photoId) {
           requiredRevision.current = replaced.revision
           prepared.current = false
+          if (
+            event.sourceChanged?.rasterOverlayOnly &&
+            retainedRasterRevision?.current === replaced.revision &&
+            raster.current?.preparedMasks
+          )
+            return
           setLoaded(null)
           setGeneration((value) => value + 1)
         }
       }),
-    [preview?.photoId, frozen],
+    [preview?.photoId, frozen, retainedRasterRevision],
   )
   useEffect(() => {
     if (preparedFrozen.current !== frozen) {
@@ -123,15 +156,7 @@ export function useWorkingPreview(
             )
               throw new Error('Invalid working preview dimensions.')
             if (asset.hdr) {
-              const hdr = { ...asset.hdr, url: asset.url }
-              validateHdrAsset(hdr)
-              if (
-                hdr.width !== result.width ||
-                hdr.height !== result.height ||
-                hdr.byteLength !== asset.byteLength ||
-                hdr.sha256 !== asset.sha256
-              )
-                throw new Error('HDR descriptor does not match its frame.')
+              const frame = hdrWorkingFrame(result, asset)
               if (!cancelled) {
                 preparedIdentity.current = previewWorkingIdentity(asset)
                 preparedFormat.current = preview.format
@@ -140,37 +165,12 @@ export function useWorkingPreview(
                 setError('')
                 setLoaded({
                   geometryIdentity,
-                  frame: {
-                    sourceRef: result.sourceRef,
-                    sourceSha256: asset.sha256,
-                    preparedMasks: asset.preparedMasks ?? asset.hdr?.preparedMasks,
-                    identity: previewWorkingIdentity(asset),
-                    data: new Float32Array(0),
-                    width: result.width,
-                    height: result.height,
-                    transform: asset.transform,
-                    hdr,
-                  },
+                  frame,
                 })
               }
               return
             }
-            releaseTransfer = imageResourceOwners.register(() => ({
-              ramBytes: asset.byteLength * 2,
-              vramBytes: 0,
-            })).release
-            const response = await fetch(asset.url, { signal: abort.signal, cache: 'no-store' })
-            if (!response.ok || Number(response.headers.get('content-length')) !== asset.byteLength)
-              throw new Error('Incomplete working preview.')
-            const bytes = await response.arrayBuffer()
-            if (bytes.byteLength !== asset.byteLength)
-              throw new Error('Incomplete working preview.')
-            const digest = await crypto.subtle.digest('SHA-256', bytes)
-            const hash = Array.from(new Uint8Array(digest), (value) =>
-              value.toString(16).padStart(2, '0'),
-            ).join('')
             if (
-              hash !== asset.sha256 ||
               !Number.isFinite(asset.transform.white) ||
               asset.transform.white <= 0 ||
               !Number.isFinite(asset.transform.threshold) ||
@@ -179,15 +179,51 @@ export function useWorkingPreview(
               throw new Error('Invalid working preview.')
             if (asset.transform.whiteBalance)
               validateWhiteBalanceProfile(asset.transform.whiteBalance)
-            const data = new Float32Array(bytes)
-            if (!data.every(Number.isFinite)) throw new Error('Invalid working pixels.')
+            // A new Texture proof changes the overlay, not the immutable
+            // linear asset. Borrow only this hook's already authenticated
+            // pixels; still admit and verify every new candidate and union.
+            const parent = raster.current
+            let data: Float32Array<ArrayBuffer>
+            if (
+              parent &&
+              parent.sourceSha256 === asset.sha256 &&
+              parent.identity ===
+                previewWorkingIdentity({ ...asset, preparedMasks: parent.preparedMasks }) &&
+              parent.width === result.width &&
+              parent.height === result.height &&
+              parent.data.byteLength === asset.byteLength &&
+              asset.preparedMasks?.parentSha256 === asset.sha256
+            ) {
+              data = parent.data
+            } else {
+              releaseTransfer = imageResourceOwners.register(() => ({
+                ramBytes: asset.byteLength * 2,
+                vramBytes: 0,
+              })).release
+              const response = await fetch(asset.url, { signal: abort.signal, cache: 'no-store' })
+              if (
+                !response.ok ||
+                Number(response.headers.get('content-length')) !== asset.byteLength
+              )
+                throw new Error('Incomplete working preview.')
+              const bytes = await response.arrayBuffer()
+              if (bytes.byteLength !== asset.byteLength)
+                throw new Error('Incomplete working preview.')
+              const digest = await crypto.subtle.digest('SHA-256', bytes)
+              const hash = Array.from(new Uint8Array(digest), (value) =>
+                value.toString(16).padStart(2, '0'),
+              ).join('')
+              if (hash !== asset.sha256) throw new Error('Invalid working preview.')
+              data = new Float32Array(bytes)
+              validateRasterPixels(data)
+            }
             if (!cancelled) {
               preparedIdentity.current = previewWorkingIdentity(asset)
               preparedFormat.current = preview.format
               preparedGeometry.current = geometryIdentity
               prepared.current = true
               setError('')
-              pendingTransfers.current.add(releaseTransfer!)
+              if (releaseTransfer) pendingTransfers.current.add(releaseTransfer)
               releaseTransfer = undefined
               setLoaded({
                 geometryIdentity,
@@ -211,7 +247,9 @@ export function useWorkingPreview(
           }
         })()
       },
-      preview.format === 'hdr-working' ? 0 : 100,
+      // The slow ordered proof has already coalesced the gesture. Don't
+      // debounce its checked editable replacement a second time.
+      preview.format === 'hdr-working' || preview.preparedMaskStack ? 0 : 100,
     )
     return () => {
       cancelled = true

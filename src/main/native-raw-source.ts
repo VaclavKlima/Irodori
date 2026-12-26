@@ -28,6 +28,9 @@ export function nativeRawSensorReader(
 ): RawSensorReader {
   return {
     getIParams: () => ({ normalized_make: value.make, normalized_model: value.model }),
+    unpackFunctionName: () => value.unpackFunction,
+    getRawPitch: () => value.rawPitch,
+    getRawHeight: () => value.rawHeight,
     getColors: () => value.colors,
     getIsFoveon: () => value.isFoveon,
     getPixelAspect: () => value.pixelAspect,

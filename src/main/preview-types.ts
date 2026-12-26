@@ -117,9 +117,61 @@ export interface HdrFirstSurfaceArtifact {
 }
 export type HdrFirstSurfaceProgress =
   | { readonly status: 'ready'; readonly artifact: HdrFirstSurfaceArtifact }
+  | { readonly status: 'fit-source'; readonly lease: string; readonly editable: true }
+  | {
+      readonly status: 'interactive-fit'
+      readonly sha256: string
+      readonly lease?: string
+      readonly editable?: boolean
+      readonly histogram?: import('../shared/rgb-histogram').RgbHistogram
+      readonly timings?: Record<string, number>
+      /** Only the reply to a single live edit may carry a transient plane. */
+      readonly pixels?: Uint8Array<ArrayBuffer>
+    }
   | { readonly status: 'declined'; readonly reason: string }
 
 export type PreviewStage = 'unpack' | 'gpu' | 'cpu' | 'cache'
+export { FIT_REDISPLAY_RESERVE } from '../shared/edited-view'
+
+// Only isolated foreground tests vary these choices. None changes the
+// working grid, rendering precision, masks, admissions or native output.
+const trial =
+  process.env.IRODORI_TEST_UI_MODE === 'foreground' ? process.env.IRODORI_FIT_VARIANT : undefined
+const composition = process.platform === 'darwin' ? (trial ?? 'combined') : undefined
+export const FIT_EDIT_POLICY = {
+  reuse: process.platform === 'darwin' && trial !== 'neither' && trial !== 'memory',
+  memory: process.platform === 'darwin' && trial !== 'neither' && trial !== 'reuse',
+  prewarm: trial !== 'lazy',
+  maskReuse: composition === 'packet' || composition === 'atlas' || composition === 'combined',
+  atlas: composition === 'atlas' || composition === 'combined',
+  grouped: composition === 'grouped' || composition === 'combined',
+  diagnostics: !!trial,
+}
+
+/** Leave space for the full-size parent, native point pass and coverage
+ * atlas before keeping an optional display lease. This only governs
+ * retention; the worker still checks each allocation against its policy. */
+export function textureFitsWithDisplay(
+  { width, height }: { width: number; height: number },
+  { policy, reservation }: import('../shared/detail-resources').DetailAdmission,
+) {
+  const count = width * height
+  // 3 parent planes + union/readback, then 8 point planes + union/readback.
+  // Allow for the bounded atlas, packet and codec work even on a small crop.
+  return (
+    reservation.ramBytes + count * (11 * 16 + 24) + 768 * 1024 ** 2 <= policy.ram.effectiveBytes &&
+    reservation.vramBytes + count * 128 + 512 * 1024 ** 2 <= policy.vram.effectiveBytes
+  )
+}
+export class DepthParentIntegrityError extends Error {
+  constructor(
+    readonly parentKey: string,
+    message: string,
+    readonly missing = false,
+  ) {
+    super(message)
+  }
+}
 export interface PreviewWarmResult {
   readonly status: 'ready' | 'unavailable' | 'skipped'
   readonly kernel: import('../renderer/src/preview/hdr-shader').HdrCacheKernelKind
@@ -127,9 +179,44 @@ export interface PreviewWarmResult {
   readonly timings: import('../shared/preview-diagnostics').PreviewWarmTimings
   readonly reason?: string
 }
+
+/** throwIfAborted throws the reason; Node file reads wrap it in an AbortError. */
+export function isPreviewCancellation(signal: AbortSignal, error: unknown): boolean {
+  return (
+    signal.aborted &&
+    (error === signal.reason ||
+      (error instanceof Error && error.name === 'AbortError' && error.cause === signal.reason))
+  )
+}
+
 export type PreviewWorkerRequest =
   | { type: 'close' }
+  | {
+      type: 'retarget-fit'
+      lease: string
+      fit: import('../shared/edited-view').FitDisplay
+      output?: string
+      id: string
+    }
+  | { type: 'release-fit'; lease: string }
   | { type: 'release' }
+  | { type: 'cancel-mask-stack'; jobId: string }
+  | { type: 'cancel-saved-fit'; jobId: string }
+  | {
+      type: 'saved-fit'
+      jobId: string
+      path: string
+      output: string
+      options: ProcessingOptions
+      nativeRaw: NativeRawWorkerContext
+    }
+  | {
+      type: 'mask-stack-working'
+      jobId: string
+      path: string
+      output: string
+      frame: PreviewAnalysisFrame
+    }
   | NativeRawMainMessage
   | {
       type:
@@ -147,7 +234,6 @@ export type PreviewWorkerRequest =
         | 'crop-working'
         | 'crop-preview'
         | 'detail-working'
-        | 'mask-stack-working'
         | 'detail-preview'
         | 'prepared-full'
         | 'output-proof'
@@ -162,12 +248,24 @@ export type PreviewWorkerRequest =
       kernel?: import('../renderer/src/preview/hdr-shader').HdrCacheKernelKind
       nativeRaw?: NativeRawWorkerContext
     }
+// The JSON control channel carries only a length. The bytes travel over
+// the worker's private pipe and are joined to this reply in PreviewProcess.
+type FitProgress = Extract<HdrFirstSurfaceProgress, { status: 'interactive-fit' }>
+export type FitReceipt =
+  | Exclude<HdrFirstSurfaceProgress, FitProgress>
+  | (Omit<FitProgress, 'pixels'> & { readonly pixels?: { readonly byteLength: number } })
 export type PreviewWorkerResponse =
   | NativeRawWorkerRequest
+  | { type: 'retargeted-fit'; id: string; progress?: FitReceipt }
+  | { type: 'released-fit'; lease: string }
+  | { type: 'mask-scratch'; ramBytes: number }
   | { type: 'stage'; stage: PreviewStage }
-  | { type: 'first-surface'; progress: HdrFirstSurfaceProgress }
+  | { type: 'first-surface'; jobId?: string; progress: HdrFirstSurfaceProgress }
+  /** A terminal response from the job after cleanup, never from the cancel handler. */
+  | { type: 'mask-stack-cancelled' | 'saved-fit-cancelled'; jobId: string }
   | {
       type: 'result'
+      jobId?: string
       result:
         | PreviewResult
         | ThumbnailResult
@@ -183,10 +281,17 @@ export type PreviewWorkerResponse =
         | import('./processing/detail-preparation').DetailPreparationResult
         | import('./processing/mask-stack-preparation').MaskStackPreparationResult
         | PreviewWarmResult
+        | { savedFitComplete: true }
         | import('./export/proof-decode').OutputProofDecoded
         | import('../shared/capture-sequence').CaptureMetadata
     }
-  | { type: 'error'; error: string }
+  | {
+      type: 'error'
+      jobId?: string
+      error: string
+      damagedDepthParent?: string
+      missingDepthParent?: boolean
+    }
 
 export interface PreviewResult {
   needsFallback?: boolean
@@ -243,6 +348,15 @@ export interface ThumbnailProcessor {
  * map and orientation-copy children. Parent and child durations must not be added together.
  */
 export interface HdrPreparationTimings {
+  workerDepthParentMs?: number
+  workerDepthMs?: number
+  workerDepthStandalone?: number
+  workerDepthCompilations?: number
+  workerInteractiveFitMs?: number
+  workerFitSampleMs?: number
+  workerFitDetailMs?: number
+  workerFitMasksMs?: number
+  workerFitDisplayMs?: number
   workerNativeRawSourceMs?: number
   workerNativeRawValidateMs?: number
   workerNativeRawReceiveMs?: number
@@ -273,7 +387,7 @@ export interface HdrPreparationTimings {
 
 export interface FullPreviewResult {
   maskStackFiles?: import('./processing/mask-stack-presentation').PreparedMaskFiles
-  /** Completed SDR rendition only; these pixels must never reenter an unconsumed source cache. */
+  /** Completed rendition only; these pixels must never reenter an unconsumed source cache. */
   preparedMaskStack?: {
     key: string
     consumed: typeof import('./processing/prepared-mask-stack').PREPARED_MASK_STACK_CONSUMED
@@ -312,10 +426,26 @@ export interface FullPreviewResult {
 }
 
 export interface FullPreviewProcessor {
+  readonly retainedMaskBytes?: number
+  renderSavedFit?(
+    path: string,
+    output: string,
+    signal: AbortSignal,
+    options: ProcessingOptions,
+    publish: (progress: HdrFirstSurfaceProgress) => Promise<void>,
+    preparation: HdrRawPreparation,
+  ): Promise<void>
+  redisplayFit?(
+    lease: string,
+    fit: import('../shared/edited-view').FitDisplay,
+    output?: string,
+  ): Promise<HdrFirstSurfaceProgress | undefined>
+  releaseFit?(lease: string): Promise<void>
   prepareMaskStack?(
     output: string,
     job: import('./processing/mask-stack-preparation').MaskStackPreparationJob,
     signal: AbortSignal,
+    onFirstSurface?: (progress: HdrFirstSurfaceProgress) => Promise<void>,
   ): Promise<import('./processing/mask-stack-preparation').MaskStackPreparationResult>
   renderPreparedFull?(
     output: string,
@@ -329,6 +459,7 @@ export interface FullPreviewProcessor {
     output: string,
     job: import('./processing/detail-preview').DetailPreviewJob,
     signal: AbortSignal,
+    onFirstSurface?: (progress: HdrFirstSurfaceProgress) => Promise<void>,
   ): Promise<FullPreviewResult>
   prepareDetail?(
     path: string,

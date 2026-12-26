@@ -12,10 +12,15 @@ import {identityMaskGeometry} from './src/shared/mask-geometry';
 const masks=bases=>bases.map((base,index)=>({id:'00000000-0000-0000-0000-'+String(index+1).padStart(12,'0'),name:'Generated '+index,base,head:null,enabled:true,inverted:false,strokes:[],edge:{...neutralMaskEdge},color:{...neutralMaskColor},light:{...neutralMaskLight,exposureEv:1}}));
 window.readGeneratedAtlas=async(bases,backend,points)=>{
  const plan=maskBaseAtlasPlan({localMasks:masks(bases)});
+ const replaced=structuredClone(plan);
+ replaced.bases[0].pngBase64=bases[1].pngBase64;
  if(backend==='webgl'){
   const canvas=document.createElement('canvas'),gl=canvas.getContext('webgl2'),owner=new WebGlMaskBaseAtlas(gl),framebuffer=gl.createFramebuffer(),output=gl.createTexture(),program=gl.createProgram();
   try{
    await new Promise((resolve,reject)=>{try{if(owner.ready(plan,resolve,reason=>reject(new Error(reason))))resolve()}catch(error){reject(error)}});
+   let refused=false;
+   try{owner.ready(replaced,()=>{},()=>{})}catch(e){refused=e.message.includes('content changed')}
+   if(!refused)throw new Error('WebGL accepted a changed PNG under an existing hash');
    for(const [kind,source] of [[gl.VERTEX_SHADER,'#version 300 es\\nvoid main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.-1.,0.,1.);}'],[gl.FRAGMENT_SHADER,'#version 300 es\\nprecision highp float;precision highp int;uniform highp sampler2DArray atlas;uniform ivec3 point;out vec4 result;void main(){result=vec4(texelFetch(atlas,point,0).r,0.,0.,1.);}']]){const shader=gl.createShader(kind);gl.shaderSource(shader,source);gl.compileShader(shader);if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(shader));gl.attachShader(program,shader);gl.deleteShader(shader)}
    gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program));
    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,output);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,null);gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,output,0);
@@ -28,6 +33,9 @@ window.readGeneratedAtlas=async(bases,backend,points)=>{
  const adapter=await navigator.gpu.requestAdapter(),device=await adapter.requestDevice(),owner=new WebGpuMaskBaseAtlas(device),buffers=[];
  try{
   const texture=await owner.prepare(plan),allocate=(size,usage)=>{const b=device.createBuffer({size,usage});buffers.push(b);return b},queries=allocate(points.length*16,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),output=allocate(points.length*4,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC),staging=allocate(points.length*4,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);
+  let refused=false;
+  try{await owner.prepare(replaced)}catch(e){refused=e.message.includes('content changed')}
+  if(!refused)throw new Error('WebGPU accepted a changed PNG under an existing hash');
   device.queue.writeBuffer(queries,0,new Uint32Array(points.flatMap(p=>[...p,0])));
   const module=device.createShaderModule({code:'@group(0) @binding(0) var atlas:texture_2d_array<f32>;@group(0) @binding(1) var<storage,read> points:array<vec4u>;@group(0) @binding(2) var<storage,read_write> output:array<u32>;@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id:vec3u){let p=points[id.x];output[id.x]=u32(round(textureLoad(atlas,vec2i(p.xy),i32(p.z),0).r*255.));}'}),pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'main'}}),group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:texture.createView({dimension:'2d-array'})},{binding:1,resource:{buffer:queries}},{binding:2,resource:{buffer:output}}]}),encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(points.length);pass.end();encoder.copyBufferToBuffer(output,0,staging,0,output.size);device.queue.submit([encoder.finish()]);await staging.mapAsync(GPUMapMode.READ);const values=Array.from(new Uint32Array(staging.getMappedRange()));staging.unmap();return{values,bytes:owner.bytes,uploadBytes:plan.uploadBytes,transferRows:plan.transferRows};
  }finally{await device.queue.onSubmittedWorkDone();owner.dispose();for(const buffer of buffers)buffer.destroy();device.destroy()}

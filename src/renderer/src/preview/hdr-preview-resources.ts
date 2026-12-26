@@ -5,10 +5,18 @@ import { HDR_BITMAP_RESERVATION } from './hdr-memory'
 import { HdrPresentationCache } from './hdr-presentation-cache'
 import { hdrSampleMemory } from './hdr-sample'
 import { HdrSourceCache } from './hdr-source-cache'
-import { imageResourceOwners, type ImageResourceOwner } from './image-resource-owners'
+import {
+  ImageResourceOwners,
+  imageResourceOwners,
+  type ImageResourceOwner,
+} from './image-resource-owners'
 
 export const presentationCache = new HdrPresentationCache<GPUTexture>()
 export const sourceCache = new HdrSourceCache<GPUTexture>()
+/** Temporary display-only uploads, canvas and bridge copies can overlap a native
+ * source preparation. Charge them once, separately from the retained textures. */
+export const editedViewOwners = new ImageResourceOwners()
+imageResourceOwners.register(() => editedViewOwners.snapshot())
 /** Current cache owners plus conservative browser mirrors; presenter peaks are added separately. */
 export function rendererImageResources(pinnedBitmapsOnly = false): HdrFirstSurfaceManagedBytes {
   const source = sourceCache.memory(),
@@ -52,11 +60,17 @@ export function retainHdrPreviewRetirement(retired: Promise<void>): void {
 export function hdrFirstSurfaceExistingOwners(photoId?: string): HdrFirstSurfaceManagedBytes {
   if (photoId) sourceCache.preparePhoto(photoId)
   const source = sourceCache.memory()
+  const views = editedViewOwners.snapshot()
   return {
     ramBytes:
       source.ramBytes +
+      views.ramBytes +
       HDR_BITMAP_RESERVATION.ramBytes +
       hdrSampleMemory((buffer) => sourceCache.ownsSampleBuffer(buffer)),
-    vramBytes: source.vramBytes + presentationCache.bytes + HDR_BITMAP_RESERVATION.vramBytes,
+    vramBytes:
+      source.vramBytes +
+      views.vramBytes +
+      presentationCache.bytes +
+      HDR_BITMAP_RESERVATION.vramBytes,
   }
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AdjustmentParameters } from '../../../shared/adjustments'
+import { authoredGainMap } from '../../../shared/lens'
 import {
   maskCapabilities,
   findMaskComponent,
@@ -29,6 +30,7 @@ import type { MaskGeometry } from '../../../shared/mask-geometry'
 import type { MaskDetailTab, MaskWorkspace } from '../../../shared/workspace'
 import type { EditController } from './useEdits'
 import { inspectionGeometryMatches } from '../preview/inspection-geometry'
+import { withPreviewValues } from '../preview/preview-adjustments'
 
 type Draft = {
   photoId: string
@@ -157,6 +159,7 @@ export function useMasks(
     | 'maskId'
     | 'componentId'
     | 'edge'
+    | 'light'
     | 'color'
     | 'texture'
     | 'gradient'
@@ -202,6 +205,16 @@ export function useMasks(
     setArmedPart(null)
   }, [publish, publishRange])
   const state = edits.state
+  const [eyeRequest, setEyeRequest] = useState<{
+    scope: typeof scope
+    revision: number
+    settings: NonNullable<typeof state>['settings']
+    whiteBalanceProfile: NonNullable<typeof state>['whiteBalanceProfile']
+  }>()
+  // An unrelated Undo or agent edit will temporarily clear confirmation.
+  // It must not resurrect the last completed eye as a fresh intent.
+  if (eyeRequest && (eyeRequest.scope !== scope || (!pending && edits.confirmed)))
+    setEyeRequest(undefined)
   const activeRangePick =
     rangePick?.scope === scope && rangePick.revision === state?.revision ? rangePick : null
   useEffect(
@@ -333,11 +346,36 @@ export function useMasks(
     if (current.current.photoId !== photoId || !current.current.enabled) return
     if (busy.current) return
     busy.current = true
+    const change = operations[0]
+    // Let the renderer start its display-only lookup in parallel with admission
+    // and the durable commit. Only a matching confirmed response can reveal it.
+    if (
+      state &&
+      !authoredGainMap(state) &&
+      state.settings.processing === 'hdr-v1' &&
+      operations.length === 1 &&
+      change.kind === 'update' &&
+      !change.componentId &&
+      change.enabled !== undefined &&
+      Object.keys(change).length === 3
+    ) {
+      const { id, enabled } = change
+      setEyeRequest({
+        scope,
+        revision: state.revision + 1,
+        whiteBalanceProfile: state.whiteBalanceProfile,
+        settings: {
+          ...state.settings,
+          maskStack: state.settings.maskStack.map((m) => (m.id === id ? { ...m, enabled } : m)),
+        },
+      })
+    }
     setPending(true)
     setError('')
     try {
       await current.current.edits.commitMasks(operations, expectedRevision)
     } catch (error) {
+      setEyeRequest(undefined)
       setError(String(error))
       throw error
     } finally {
@@ -358,13 +396,21 @@ export function useMasks(
       if (value?.gradient) publish(null)
       return pendingCommit.current ?? undefined
     }
-    if (value.edge || value.color || value.texture !== undefined || value.gradient || value.range)
+    if (
+      value.edge ||
+      value.light ||
+      value.color ||
+      value.texture !== undefined ||
+      value.gradient ||
+      value.range
+    )
       setCommittingAdjustments({
         photoId: value.photoId,
         revision: value.revision,
         maskId: value.maskId,
         componentId: value.componentId,
         edge: value.edge,
+        light: value.light,
         color: value.color,
         texture: value.texture,
         gradient: value.gradient,
@@ -473,9 +519,44 @@ export function useMasks(
       document.removeEventListener('focusin', focus)
     }
   }, [active, draft, cancel, creatingGradient, activeRangeSession, activeRangePick])
-  const resolved = useMemo<ResolvedMask[]>(() => {
-    const currentDraft =
-      draft && draft.photoId === photoId && draft.revision === state?.revision ? draft : null
+  // Keep the final numeric snapshot available until the one mask write
+  // settles. A cancelled gesture never creates this handoff.
+  const numericCommit =
+    committingAdjustments &&
+    !committingAdjustments.gradient &&
+    !committingAdjustments.range &&
+    !committingAdjustments.edge &&
+    committingAdjustments.photoId === photoId &&
+    committingAdjustments.revision === state?.revision &&
+    state?.settings.processing === 'display-referred-v1' &&
+    confirmed.some((m) => m.enabled && m.texture)
+      ? committingAdjustments
+      : null
+  const resolved = useMemo<readonly ResolvedMask[]>(() => {
+    const currentDraft: Draft | null =
+      draft && draft.photoId === photoId && draft.revision === state?.revision
+        ? draft
+        : numericCommit
+    if (
+      currentDraft &&
+      !activeRangeSession &&
+      !currentDraft.order &&
+      !currentDraft.stroke &&
+      !currentDraft.gradient &&
+      !currentDraft.range &&
+      !currentDraft.edge &&
+      !currentDraft.newComponent
+    ) {
+      // Only a prepared Texture can supply a band. First activation remains
+      // an ordinary spatial commit and cannot enter a point-only preview.
+      if (
+        currentDraft.texture !== undefined &&
+        (state?.settings.processing !== 'display-referred-v1' ||
+          !confirmed.some((m) => m.id === currentDraft.maskId && m.enabled && m.texture))
+      )
+        return confirmed
+      return withPreviewValues(confirmed, currentDraft.maskId, currentDraft)
+    }
     let result = !currentDraft
       ? confirmed
       : confirmed.map((root) => {
@@ -600,7 +681,15 @@ export function useMasks(
       }
     }
     return result
-  }, [confirmed, draft, photoId, state?.revision, activeRangeSession])
+  }, [
+    confirmed,
+    draft,
+    photoId,
+    state?.revision,
+    state?.settings.processing,
+    activeRangeSession,
+    numericCommit,
+  ])
   const rangePreviewOperation = activeRangeSession ? rangeOperation(activeRangeSession) : undefined
   const rangePreviewKey = rangePreviewOperation
     ? JSON.stringify([photoId, state?.revision, rangePreviewOperation])
@@ -997,6 +1086,13 @@ export function useMasks(
   return {
     photoId,
     scope,
+    eyeRequest:
+      eyeRequest?.scope === scope &&
+      state &&
+      (pending || !edits.confirmed) &&
+      (state.revision === eyeRequest.revision - 1 || state.revision === eyeRequest.revision)
+        ? eyeRequest
+        : undefined,
     masks: resolved,
     selectedId,
     selected: resolved.find((m) => m.id === selectedId) ?? null,
@@ -1006,6 +1102,18 @@ export function useMasks(
     edgeValues,
     colorValues,
     available: available && !activeRangeSession,
+    // The eye only mutates an existing descriptor. It needs a confirmed edit,
+    // not a ready brush surface, so it remains reversible during refinement.
+    canToggle:
+      enabled &&
+      edits.confirmed &&
+      !!state &&
+      !pending &&
+      !edits.saving &&
+      !activeRangeSession &&
+      !activeRangePick &&
+      !rangeSamplePending &&
+      !creatingGradient,
     rangeAvailable: available && !rangeSamplePending,
     supported,
     rangeValues,
@@ -1057,7 +1165,11 @@ export function useMasks(
     sampleRangeAt: (point: MaskPoint, sampleIndex?: number, presentedGeometry?: MaskGeometry) =>
       safely(sampleRangeAt(point, sampleIndex, presentedGeometry)),
     acceptRange: () => safely(acceptRange()),
-    canNavigate: !activeRangeSession && enabled && edits.confirmed && !!state && !!photoId,
+    // Row selection is workspace navigation, not an edit. Blurring an
+    // adjustment starts a save and briefly invalidates confirmation; disabling
+    // the destination here would swallow its click or Enter. Mutations still
+    // require confirmation, and selection rechecks the owner after flushing.
+    canNavigate: !activeRangeSession && enabled && !!photoId && state?.photoId === photoId,
     active,
     creatingGradient,
     editingGradient,
@@ -1179,6 +1291,7 @@ export function useMasks(
     textureSupported,
     textureAvailable,
     coverageMutation,
+    committingNumeric: !!numericCommit,
     gesturing: !!draft || !!activeRangeSession,
     drawing: !!draft?.stroke,
     strokeDraft:

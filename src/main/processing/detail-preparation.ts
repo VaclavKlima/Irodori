@@ -20,7 +20,7 @@ import { createSpatialDetailGpu, type SpatialDetailGpu } from '../gpu/spatial-de
 import { detailBands, type DetailBackend, type DetailBandDiagnostics } from './detail-bands'
 import { DETAIL_PREPARATION_VERSION, detailPreparationKey } from './detail-identity'
 import { readHdrStrips } from './hdr-processing'
-import { writeHdrStrip } from './write-hdr-strip'
+import { writeVerifiedStrip } from './write-hdr-strip'
 
 export { DETAIL_PREPARATION_VERSION } from './detail-identity'
 export interface DetailPreparationJob extends DetailAdmission {
@@ -148,12 +148,7 @@ export async function prepareDetailWorkingAsset(
       makeGpu,
     )) {
       const bytes = new Uint8Array(band.buffer, band.byteOffset, band.byteLength)
-      await writeHdrStrip(file, bytes, y * asset.width * 16, signal)
-      digest.update(bytes)
-      strips.push({
-        byteLength: bytes.byteLength,
-        sha256: createHash('sha256').update(bytes).digest('hex'),
-      })
+      strips.push(await writeVerifiedStrip(file, bytes, y * asset.width * 16, signal, digest))
       y += band.length / (asset.width * 4)
       await progress?.({ completedRows: y, totalRows: asset.height })
     }

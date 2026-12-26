@@ -16,7 +16,7 @@ export function WhiteBalance({
     <>
       <p className={styles.hint}>
         {!profile
-          ? 'White balance is unavailable for this photo. Verified Sony ZV-1/ZV-1A RAW required.'
+          ? 'White balance is unavailable for this photo. A verified RAW mode is required.'
           : wb?.mode === 'custom'
             ? 'Custom · Irodori temperature model'
             : edits.state?.referenceWhiteBalance
@@ -28,8 +28,8 @@ export function WhiteBalance({
         label="Temperature"
         unit="K"
         value={value.kelvin}
-        min={2000}
-        max={25000}
+        min={profile?.ranges.kelvin[0] ?? 2000}
+        max={profile?.ranges.kelvin[1] ?? 25000}
         step={50}
         precision={0}
         resetKey={edits.state?.revision}

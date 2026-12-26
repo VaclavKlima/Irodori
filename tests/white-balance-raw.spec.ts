@@ -4,7 +4,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { RawGpuRenderer } from '../src/main/gpu/raw-renderer'
-import { librawDecoder } from '../src/main/processing/decoders/libraw'
+import { librawDecoder, ownedRawBytes } from '../src/main/processing/decoders/libraw'
 import { readHdrStrips } from '../src/main/processing/hdr-processing'
 import { correctionPlan } from '../src/main/processing/lens-correction'
 import { resolveWhiteBalance } from '../src/main/processing/white-balance'
@@ -219,5 +219,20 @@ test('Sony gains and camera matrices support custom WB with native GPU/CPU agree
     session.close()
     gpu.close()
     await engine.close()
+  }
+})
+test('only an owned exact ArrayBuffer reaches LibRaw without a slice', () => {
+  const owned = new Uint8Array([0, 24, 80, 42])
+  expect(ownedRawBytes(owned)).toBe(owned.buffer)
+  for (const unsafe of [
+    owned.subarray(1, 3),
+    owned.subarray(0, 3),
+    Buffer.from([1, 2]),
+    new Uint8Array(new SharedArrayBuffer(4)),
+  ]) {
+    const bytes = ownedRawBytes(unsafe)
+    expect(bytes).toBeInstanceOf(ArrayBuffer)
+    expect(bytes).not.toBe(unsafe.buffer)
+    expect(new Uint8Array(bytes)).toEqual(new Uint8Array(unsafe))
   }
 })

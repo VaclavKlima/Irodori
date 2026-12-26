@@ -5,6 +5,7 @@ interface EditGestureCommitBase {
   readonly photoId: string
   readonly fromEpoch: number
   readonly baseRevision: number
+  readonly fit?: import('../../../shared/edited-view').FitEditIntent
   /** Final parameters from a locally observed draft, never an external edit. */
   readonly parameters: AdjustmentParameters
 }

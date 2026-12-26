@@ -1,7 +1,12 @@
 import { expect, test } from '@playwright/test'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { PreviewProcess } from '../src/main/preview-process'
+import { identityCrop } from '../src/shared/crop'
+import { identityMaskGeometry } from '../src/shared/mask-geometry'
+import { SDR_TARGET } from '../src/shared/hdr'
+import { detailPreviewFixture } from './detail-preview.helpers'
 import { prepareDetailPreview } from '../src/main/processing/detail-preview'
 import { workingSourceIdentity } from '../src/main/working-assets'
 import { PREPARED_PROOF_VERSION } from '../src/shared/preview-frame'
@@ -11,6 +16,59 @@ import { ReferencePreviewEngine } from './reference-preview-engine'
 const digest = (bytes: Uint8Array) => ({
   bytes: bytes.byteLength,
   sha256: createHash('sha256').update(bytes).digest('hex'),
+})
+
+test('Fit-only file collision leaves native Detail and foreign file intact', async () => {
+  const f = await detailPreviewFixture(true, false, { width: 128, height: 96 })
+  const worker = new PreviewProcess(resolve('out/main/preview-worker.js'))
+  try {
+    const asset = {
+      ...f.job.asset,
+      maskGeometry: identityMaskGeometry(f.frame.width, f.frame.height),
+    }
+    const job = { ...f.job, asset, workingOnly: true }
+    const abort = new AbortController()
+    const run = async (fit: boolean) => {
+      const path = await f.directory(fit ? 'collision' : 'control')
+      const file = join(path, 'interactive-fit.rgba16')
+      const progress: string[] = []
+      if (fit) await writeFile(file, 'foreign')
+      const options = {
+        ...job.options,
+        sourceSha256: asset.sha256,
+        interactiveFit: fit
+          ? {
+              viewport: { width: 32, height: 24 },
+              dpr: 1,
+              target: SDR_TARGET,
+              crop: identityCrop,
+              noiseReduction: job.noiseReduction,
+              detailSharpening: job.detailSharpening,
+            }
+          : undefined,
+      }
+      const result = await worker.prepareDetailPreview(
+        asset.path,
+        path,
+        { ...job, options },
+        abort.signal,
+        async (message) => {
+          progress.push(message.status === 'declined' ? message.reason : message.status)
+        },
+      )
+      if (fit) {
+        expect(progress).toEqual([expect.stringMatching(/Fit.*EEXIST/)])
+        expect(await readFile(file, 'utf8')).toBe('foreign')
+      }
+      expect(result.linear?.sha256).toBeTruthy()
+      return result.linear!.sha256
+    }
+    const control = await run(false)
+    expect(await run(true)).toBe(control)
+  } finally {
+    await worker.close()
+    await f.close()
+  }
 })
 
 // eslint-disable-next-line no-empty-pattern -- Playwright requires destructured fixtures.

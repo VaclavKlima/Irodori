@@ -1,6 +1,7 @@
 export { collectHdrSample } from '../../../shared/hdr-source-sample'
 import { sameAdjustments, type AdjustmentParameters } from '../../../shared/adjustments'
 import type { HdrStatistics } from '../../../shared/hdr-statistics'
+import { snapshotPreviewAdjustments } from './preview-adjustments'
 // Retain the active photo's two sample resolutions in each selected source domain.
 // Near bin boundaries CPU/GPU rounding can differ despite numerical conformance.
 const content = new Map<
@@ -26,7 +27,7 @@ export function retainHdrContent(
     parameters:
       previous && sameAdjustments(previous.parameters, parameters)
         ? previous.parameters
-        : structuredClone(parameters),
+        : snapshotPreviewAdjustments(parameters),
     statistics: structuredClone(statistics),
   })
   const matching = [...content].filter(([, entry]) => entry.hash === hash)

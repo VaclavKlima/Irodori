@@ -32,10 +32,12 @@ export function hdrCachePlan(
   split: number,
   tileSize = HDR_CACHE_TILE_SIZE,
   minimumLevel = 0,
+  maximumLevel = Infinity,
 ): HdrCachePlan {
   const level = Math.max(
     0,
     Math.min(
+      maximumLevel,
       Math.floor(Math.log2(Math.max(frame.width, frame.height))),
       Math.max(minimumLevel, Math.floor(Math.log2(1 / view.scale))),
     ),
@@ -87,6 +89,7 @@ export interface HdrCacheBatch {
 /** Content and SDR variants share one bounded LRU; monitor state never enters content keys. */
 export class HdrRenderCache {
   private entries = new Map<string, CachedTile>()
+  private pending?: Set<number>
   private free: number[]
   private edits = ''
   constructor(readonly capacity: number) {
@@ -108,7 +111,23 @@ export class HdrRenderCache {
   }
   reset() {
     this.entries.clear()
+    this.pending?.clear()
     this.free = Array.from({ length: this.capacity }, (_, i) => this.capacity - i - 1)
+  }
+  /** One render owns the queue through both output variants and status mapping.
+   * A slot can be overwritten repeatedly; none of those writes is a valid hit
+   * until the whole operation succeeds. Never roll back an overwritten texture. */
+  async validateWrites(render: () => Promise<boolean>) {
+    if (this.pending) throw new Error('Concurrent HDR cache write.')
+    const pending = (this.pending = new Set<number>())
+    let valid = false
+    try {
+      valid = await render()
+      return valid
+    } finally {
+      if (!valid) this.discardSlots(pending)
+      this.pending = undefined
+    }
   }
   discardSlots(slots: ReadonlySet<number>) {
     for (const [key, entry] of this.entries)
@@ -124,7 +143,10 @@ export class HdrRenderCache {
       : ordinary
   }
   has(plan: HdrCachePlan, neutral: boolean) {
-    return plan.tiles.every((tile) => this.entries.has(this.key(plan, tile, neutral)))
+    return plan.tiles.every((tile) => {
+      const entry = this.entries.get(this.key(plan, tile, neutral))
+      return !!entry && !this.pending?.has(entry.slot)
+    })
   }
   *batches(
     plan: HdrCachePlan,
@@ -158,6 +180,7 @@ export class HdrRenderCache {
               }
           const slot = this.free.pop()
           if (slot === undefined) throw new Error('HDR render cache has no unpinned slot.')
+          this.pending?.add(slot)
           entry = { slot, neutral: tiles[0].before || neutral }
           // Bit 0 still bypasses adjustments in the unchanged WGSL kernel.
           // Bit 1 selects the separate source bind group in the caller.

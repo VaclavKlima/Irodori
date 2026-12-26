@@ -11,14 +11,15 @@ export const sonyWhiteBalance: WhiteBalanceProvider = {
   version: '1',
   resolve(metadata) {
     const camera = cameraProfile(metadata.make, metadata.model)
-    if (camera?.whiteBalance !== this.id || !metadata.color) return null
+    if (camera?.whiteBalance !== this.id || !metadata.color || metadata.hdrEligible === false)
+      return null
     const profile: WhiteBalanceProfile = {
       provider: this.id,
       version: this.version,
       identity: `${this.id}-${this.version}-${camera.id}-${camera.version}`,
       model: WHITE_BALANCE_MODEL,
       ...metadata.color,
-      ranges: { kelvin: [2000, 25000], tint: [-100, 100] },
+      ranges: { kelvin: [camera.minimumKelvin ?? 2000, 25000], tint: [-100, 100] },
       estimate: { kelvin: 6500, tint: 0 },
     }
     try {
@@ -30,7 +31,10 @@ export const sonyWhiteBalance: WhiteBalanceProvider = {
     }
   },
 }
-export const whiteBalanceProviders: readonly WhiteBalanceProvider[] = [sonyWhiteBalance]
+export const whiteBalanceProviders: readonly WhiteBalanceProvider[] = [
+  sonyWhiteBalance,
+  { ...sonyWhiteBalance, id: 'sony-dslr-a900-white-balance' },
+]
 export function resolveWhiteBalance(metadata: RawMetadata, providers = whiteBalanceProviders) {
   return (
     providers.map((provider) => provider.resolve(metadata)).find((value) => value !== null) ??

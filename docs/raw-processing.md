@@ -15,6 +15,22 @@ LibRaw and native Dawn stay in the bundled Node worker. Main imports only lightw
 
 The observed Sony ZV-1A compressed ARW capture profiles include ordinary continuous, continuous Hi and three-frame continuous BRK. A verified two-frame BRK prefix is also supported for grouping and HDR eligibility. Single-frame BRK represents separate shutter presses. Capture facts use metadata version 2, including numeric shutter duration for long-exposure boundaries; existing-library refresh remains the explicit **Group capture sequences** action. See [capture grouping](photo-stacks.md#verified-automatic-grouping) and [BRK merge preparation and exposure policy](merge-processing.md#algorithms-and-bounds). This scope does not enable other cameras or recording modes.
 
+### DSLR-A900 packed 12-bit mode
+
+The [CC0 qualification file](../assets/tests/images/raw/sony-dslr-a900/README.md)
+uses LibRaw's `packed_load_raw()` on Apple Silicon. Only the single-image
+6080 × 4048 active grid with zero margins, flip 0, square RGGB pixels and
+12,160-byte unpacked rows is enabled. The decoder supplies both matrices and
+gains per file. This mode has levels 128/4095 and linear limits 3840. Its
+calibration needs a 2100 K minimum at full tint. No ZV lens table, BRK,
+merge or native compressed-row capability is implied.
+
+The 6048 × 4032 default crop is not applied. The `sony-a900` test checks the
+full parent and a separately requested 6000 × 4000 crop. Above 24 million
+pixels, scene-linear Texture additionally requires an aligned float plane
+plus 64 rows within 384 MiB. Per-pass RAM, GPU, actual storage binding and
+live reservation checks still apply. A refusal never retries at a smaller size.
+
 ### Coordinates, color, and ownership
 
 `RawSource` contains owned, unpacked sensor samples, active dimensions, stored row width, active left/top margins, CFA order, black levels, white balance, camera matrix, and LibRaw flip. The Bayer reader handles storage margins before demosaicing. Camera profiles declare active-sensor coordinates and final decoder orientation.

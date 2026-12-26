@@ -723,30 +723,26 @@ export async function exportRenditions(
               rendered.data.byteOffset,
               rendered.data.byteLength / 4,
             )
-            const count = strip.length / 4,
-              stride = job.hdr && !converter.hdrDeferred ? 3 : 1
-            for (let i = 0; i < count; i++) {
-              const photoY = top + Math.floor(i / width),
-                photoX = i % width
-              if (
-                photoY < region.y ||
-                photoY >= region.y + region.height ||
-                photoX < region.x ||
-                photoX >= region.x + region.width
-              )
-                continue
-              const dest = (photoY - region.y) * region.width + photoX - region.x,
-                packed = words[i * stride]
-              rgb[dest * 3] = packed & 255
-              rgb[dest * 3 + 1] = (packed >>> 8) & 255
-              rgb[dest * 3 + 2] = (packed >>> 16) & 255
-              if (half && !converter.hdrDeferred) {
-                const rg = words[i * stride + 1],
-                  ba = words[i * stride + 2]
-                half[dest * 4] = rg & 65535
-                half[dest * 4 + 1] = rg >>> 16
-                half[dest * 4 + 2] = ba & 65535
-                half[dest * 4 + 3] = ba >>> 16
+            // Intersect once per strip, rather than dividing and testing
+            // the ROI for every decoded pixel in a full-size publication.
+            const lastRow = Math.min(top + strip.length / (4 * width), region.y + region.height)
+            const stride = job.hdr && !converter.hdrDeferred ? 3 : 1
+            for (let y = Math.max(top, region.y); y < lastRow; y++) {
+              let src = ((y - top) * width + region.x) * stride
+              let dest = (y - region.y) * region.width
+              for (let x = 0; x < region.width; x++, src += stride, dest++) {
+                const packed = words[src]
+                rgb[dest * 3] = packed & 255
+                rgb[dest * 3 + 1] = (packed >>> 8) & 255
+                rgb[dest * 3 + 2] = (packed >>> 16) & 255
+                if (half && stride === 3) {
+                  const rg = words[src + 1],
+                    ba = words[src + 2]
+                  half[dest * 4] = rg & 65535
+                  half[dest * 4 + 1] = rg >>> 16
+                  half[dest * 4 + 2] = ba & 65535
+                  half[dest * 4 + 3] = ba >>> 16
+                }
               }
             }
             contentHeadroom = Math.max(contentHeadroom, rendered.headroom)

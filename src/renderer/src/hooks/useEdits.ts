@@ -14,7 +14,9 @@ import {
   type EditGestureScope,
 } from './edit-gesture-commit'
 import { EditFlushes } from './edit-flush'
-import { resolveMasks, type MaskOperation } from '../../../shared/masks'
+import type { FitEditIntent } from '../../../shared/edited-view'
+import type { MaskOperation } from '../../../shared/masks'
+import { confirmedMasks, snapshotPreviewEditState } from '../preview/preview-adjustments'
 
 import {
   neutralAdjustments,
@@ -25,10 +27,16 @@ import {
 type AdjustmentPatch = Omit<Partial<AdjustmentParameters>, 'curves'> &
   Pick<EditPatch, 'curves' | 'noiseReduction' | 'detailSharpening'>
 
-export function useEdits(photoId: string | undefined, enabled = true, writable = true) {
+export function useEdits(
+  photoId: string | undefined,
+  enabled = true,
+  writable = true,
+  fitSource?: Omit<FitEditIntent, 'serial'>,
+) {
   const { begin, pulse } = useForegroundActivity(photoId, undefined, enabled)
   const [state, setState] = useState<EditState | null>(null)
-  const [draft, setDraft] = useState<AdjustmentPatch | null>(null)
+  const [draft, setDraft] = useState<{ patch: AdjustmentPatch; fit?: FitEditIntent } | null>(null)
+  const fitSerial = useRef({ requestId: '', serial: 0 })
   const [error, setError] = useState<{ photoId: string; message: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [epoch, setEpoch] = useState(0)
@@ -44,6 +52,7 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
     patch: AdjustmentPatch
     fromEpoch: number
     scope: EditGestureScope
+    fit?: FitEditIntent
   } | null>(null)
   const busy = useRef(false)
   const pending = useRef<Promise<void>>(Promise.resolve())
@@ -84,9 +93,10 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
       syncGestureCommit()
       if (current.current?.photoId === next.photoId && current.current.revision === next.revision)
         return
-      current.current = next
+      const accepted = snapshotPreviewEditState(next)
+      current.current = accepted
       gesture.current = null
-      setState(next)
+      setState(accepted)
       setDraft(null)
       advanceEpoch()
     },
@@ -108,9 +118,18 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
         setDraft(null)
         return pending.current
       }
+      // The Texture receipt includes global point controls. Its replacement
+      // changes the source key, but not the pixels entering the raster draft.
+      // A Detail gesture, by contrast, invalidates the upstream image.
+      const rasterPoint =
+        settings.processing === 'display-referred-v1' &&
+        !edit.patch.noiseReduction &&
+        !edit.patch.detailSharpening
+      // These controls precede the ordered Texture stack, so changing one
+      // invalidates its native result but not the live pre-point linear mip.
       const commit =
-        trackCommit && !sourceChanged
-          ? commits.current.begin(edit.scope, edit.state, edit.fromEpoch, settings)
+        trackCommit && (!sourceChanged || rasterPoint || edit.fit)
+          ? commits.current.begin(edit.scope, edit.state, edit.fromEpoch, settings, edit.fit)
           : null
       syncGestureCommit()
       busy.current = true
@@ -121,6 +140,8 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
             edit.state.photoId,
             edit.patch,
             edit.state.revision,
+            undefined,
+            commit?.fit,
           )
           if (current.current?.photoId === next.photoId) accept(next)
           if (commit) {
@@ -392,7 +413,17 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
           ...patch.detailSharpening,
         }
       if (patch.curves) gesture.current.patch.curves = { ...priorPatch.curves, ...patch.curves }
-      setDraft(gesture.current.patch)
+      // Allocate before React schedules the canvas or the write. A returned
+      // value after a reversal is a new occurrence even when the EV is equal.
+      const currentPatch = gesture.current.patch
+      if (fitSource && fitSerial.current.requestId !== fitSource.requestId)
+        fitSerial.current = { requestId: fitSource.requestId, serial: 0 }
+      gesture.current.fit =
+        fitSource?.revision === current.current.revision &&
+        Object.keys(currentPatch).every((key) => key === 'exposureEv' || key === 'whiteBalance')
+          ? { ...fitSource, serial: ++fitSerial.current.serial }
+          : undefined
+      setDraft({ patch: currentPatch, fit: gesture.current.fit })
     } catch (error) {
       if (commits.current.isActive(confirmationScope) && current.current?.photoId === photo)
         setError({ photoId: photo, message: String(error) })
@@ -451,22 +482,19 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
     return () => window.removeEventListener('keydown', key)
   }, [history, enabled, writable])
   const visible = state?.photoId === photoId ? state : null
+  const localMasks = useMemo(() => (visible ? confirmedMasks(visible) : []), [visible])
+  // Global patches cannot change coverage. The complete stack has already
+  // been validated by confirmedMasks; don't copy it into each controls draft.
   const authored = useMemo(
-    () => (visible && draft ? mergeEditPatch(visible.settings, draft) : visible?.settings),
+    () =>
+      visible && draft
+        ? mergeEditPatch({ ...visible.settings, maskStack: [] }, draft.patch)
+        : visible?.settings,
     [visible, draft],
   )
   const adjustments = useMemo(
-    () => ({
-      ...snapshotAdjustments(authored ?? neutralAdjustments),
-      localMasks: visible
-        ? resolveMasks(
-            visible.settings.maskStack,
-            visible.maskContent ?? [],
-            visible.maskBases ?? [],
-          )
-        : [],
-    }),
-    [authored, visible],
+    () => ({ ...snapshotAdjustments(authored ?? neutralAdjustments), localMasks }),
+    [authored, localMasks],
   )
   return {
     state: visible,
@@ -486,6 +514,7 @@ export function useEdits(photoId: string | undefined, enabled = true, writable =
     dismissError: () => setError(null),
     saving,
     gesturing: !!draft,
+    fitIntent: draft?.fit,
     epoch,
     change,
     commitPatch,

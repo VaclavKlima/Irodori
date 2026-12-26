@@ -1,5 +1,7 @@
 import { exportResizeGpuAllocation, requireExportAllocation } from '../shared/export-resources'
 import { isUpscaled } from '../shared/upscaling'
+import { editedRecipe } from '../shared/edited-recipe'
+import type { FitEditIntent } from '../shared/edited-view'
 import { DepthBlurService } from './depth-blur/service'
 import { activeDepth, type DepthEdit } from '../shared/depth-blur'
 import { readDepthBase } from './depth-blur/store'
@@ -146,6 +148,7 @@ import {
   type PhotoWhiteBalanceProposal,
   type WhiteBalanceSample,
 } from '../shared/white-balance-picker'
+import { whiteBalanceMatrix } from '../shared/white-balance'
 import type { WorkspaceChange } from '../shared/workspace'
 import { BrowseStore } from './browse'
 import {
@@ -464,6 +467,14 @@ export class PhotoLibrary {
       (id, signal) => this.processingOptions(id, signal),
       undefined,
       this.scheduler,
+      (id) => {
+        if (this.closed || !this.find(id)) return
+        this.assertRecovered(true)
+        return {
+          revision: this.readEdits(id).revision,
+          sourceSha256: this.folderSources.get(id)?.sourceHash ?? id,
+        }
+      },
     )
     this.fullPreviews.configureMaskRanges(async (id, options, masks, signal, force) => {
       const source = await this.exportSource(id)
@@ -1968,7 +1979,12 @@ export class PhotoLibrary {
   }
 
   async getEditHistory(id: string): Promise<EditHistory> {
-    await this.processingOptions(id)
+    this.assertRecovered(true)
+    if (typeof id !== 'string' || !hashPattern.test(id) || this.closed || !this.find(id))
+      throw new Error('This photo is unavailable.')
+    // History and revision checks need metadata, not decoded bases, Depth
+    // words or retouch buffers. Only a stale record needs source inspection.
+    if (!this.reusableProcessing(id, this.processingRecord(id))) await this.processingOptions(id)
     if (this.closed || !this.find(id)) throw new Error('This photo is unavailable.')
     return this.readEdits(id)
   }
@@ -2360,6 +2376,19 @@ export class PhotoLibrary {
     return this.editState(await this.getEditHistory(id))
   }
 
+  async getEditRecipe(id: string) {
+    const { photoId, revision, settings } = await this.getEditHistory(id)
+    const metadata = this.processingRecord(photoId)?.metadata
+    return {
+      photoId,
+      revision,
+      settings,
+      heic: metadata?.heic,
+      hdrJpeg: metadata?.hdrJpeg,
+      whiteBalanceProfile: metadata?.whiteBalance,
+    }
+  }
+
   maskContent(photoId: string, stack: readonly MaskDescriptor[]): MaskStrokeChunk[] {
     return new MaskContentStore(this.db).content(photoId, stack)
   }
@@ -2367,20 +2396,21 @@ export class PhotoLibrary {
     return new MaskContentStore(this.db).bases(photoId, stack)
   }
   resolvedMasks(photoId: string, stack: readonly MaskDescriptor[]) {
-    return resolveMasks(stack, this.maskContent(photoId, stack), this.maskBases(photoId, stack))
+    return new MaskContentStore(this.db).snapshot(photoId, stack).resolved
   }
 
   private editState(history: EditHistory): EditState {
     const { photoId, revision, settings, canUndo, canRedo } = history
     const metadata = this.processingRecord(photoId)?.metadata
+    const { chunks, bases } = new MaskContentStore(this.db).snapshot(photoId, settings.maskStack)
     return {
       photoId,
       revision,
       settings,
       canUndo,
       canRedo,
-      maskContent: this.maskContent(photoId, settings.maskStack),
-      maskBases: this.maskBases(photoId, settings.maskStack),
+      maskContent: chunks,
+      maskBases: bases,
       hdrEligible: metadata?.hdrEligible,
       heic: metadata?.heic,
       hdrJpeg: metadata?.hdrJpeg,
@@ -2392,13 +2422,14 @@ export class PhotoLibrary {
   private async publishEdit(
     history: EditHistory,
     expectedRevision: number,
-    application?: ApplicationCommit,
+    change?: { application?: ApplicationCommit; fit?: FitEditIntent },
     maskChunks?: MaskStrokeChunk[],
     maskBases?: MaskBaseContent[],
     checkpointRestore?: EditCheckpointRevisionRequest,
     retouchAsset?: RetouchAsset,
     depthBase?: Uint8Array,
   ): Promise<EditState> {
+    const application = change?.application
     const write = () => {
       this.assertRecovered()
       return this.write({
@@ -2420,7 +2451,32 @@ export class PhotoLibrary {
       ? await write()
       : await this.editSaves.observe(history.photoId, write)
     this.retouch?.invalidate(confirmed.history.photoId)
-    if (!this.closed) this.fullPreviews.settingsChanged(confirmed.history.photoId)
+    if (!this.closed) {
+      const { photoId, revision, settings } = confirmed.history
+      this.fullPreviews.settingsChanged(
+        photoId,
+        change?.fit
+          ? {
+              revision,
+              exposureEv: settings.exposureEv,
+              whiteBalance: settings.whiteBalance,
+              intent: change.fit,
+            }
+          : undefined,
+      )
+      if (process.platform === 'darwin' && settings.processing === 'hdr-v1')
+        this.fullPreviews.queueSavedFit(photoId, revision, () => {
+          const photo = this.find(photoId)
+          if (!photo || photo.previewSource === 'image') return
+          const metadata = this.processingRecord(photoId)?.metadata
+          if (!metadata?.hdrEligible || authoredGainMap(metadata)) return
+          return editedRecipe(photo, {
+            photoId,
+            settings,
+            whiteBalanceProfile: metadata.whiteBalance,
+          })
+        })
+    }
     if (!this.closed)
       this.emit({
         editsChanged: {
@@ -2435,7 +2491,11 @@ export class PhotoLibrary {
           ? { photoId: confirmed.history.photoId, revision: confirmed.history.revision }
           : undefined,
         sourceChanged: confirmed.sourceChanged
-          ? { photoId: confirmed.history.photoId, revision: confirmed.history.revision }
+          ? {
+              photoId: confirmed.history.photoId,
+              revision: confirmed.history.revision,
+              ...(confirmed.rasterOverlayOnly && { rasterOverlayOnly: true as const }),
+            }
           : undefined,
       })
     return this.editState(confirmed.history)
@@ -2797,9 +2857,12 @@ export class PhotoLibrary {
     patch: EditPatch,
     expectedRevision: number,
     token?: string,
+    fit?: FitEditIntent,
   ): Promise<EditState> {
     if (token === undefined)
-      return this.admission.run(() => this.updateConfirmedEdits(id, patch, expectedRevision))
+      return this.admission.run(() =>
+        this.updateConfirmedEdits(id, patch, expectedRevision, undefined, undefined, fit),
+      )
     if (
       typeof token !== 'string' ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(token) ||
@@ -2880,6 +2943,7 @@ export class PhotoLibrary {
     expectedRevision: number,
     application?: ApplicationCommit,
     signal?: AbortSignal,
+    fit?: FitEditIntent,
   ): Promise<EditState> {
     patch = structuredClone(patch)
     validatePatch(patch)
@@ -2898,8 +2962,8 @@ export class PhotoLibrary {
     for (const kind of correctionKinds)
       if (patch.lens?.[kind] !== undefined && !data.metadata.lensProfile[kind])
         throw new Error('This correction is unavailable.')
-    if (patch.whiteBalance?.mode === 'custom' && !data.metadata.whiteBalance)
-      throw new Error('White balance is unavailable for this camera.')
+    if (patch.whiteBalance?.mode === 'custom')
+      whiteBalanceMatrix(patch.whiteBalance, data.metadata.whiteBalance)
     const settings = mergeEditPatch(history.settings, patch)
     if (JSON.stringify(settings) === JSON.stringify(history.settings)) {
       if (application)
@@ -2929,7 +2993,13 @@ export class PhotoLibrary {
       this.scheduler.mutate(async () => {
         signal?.throwIfAborted()
         if (!this.find(id)) throw new Error('This photo is unavailable.')
-        return this.publishEdit(history, expectedRevision, application)
+        const pointOnly =
+          !application &&
+          Object.keys(patch).every((key) => key === 'exposureEv' || key === 'whiteBalance')
+        return this.publishEdit(history, expectedRevision, {
+          application,
+          fit: pointOnly ? fit : undefined,
+        })
       }),
     )
   }

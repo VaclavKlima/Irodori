@@ -35,7 +35,7 @@ test('actual forward WGSL agrees with independent Float64 CTL, including signed 
     usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
   })
   const uniform = device.createBuffer({
-    size: 176,
+    size: 192,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   })
   const tables = device.createBuffer({
@@ -127,7 +127,7 @@ test('actual forward WGSL agrees with independent Float64 CTL, including signed 
       )
       let linear: Float32Array
       for (const encoding of [false, true]) {
-        const params = new Float32Array(44)
+        const params = new Float32Array(48)
         params[14] = sample.peak
         params[15] = Number(encoding)
         device.queue.writeBuffer(uniform, 0, params)

@@ -24,14 +24,14 @@ import {
 } from '../../../shared/creative-color-gpu'
 import { preparedToneCurves, type CompiledToneCurves } from '../../../shared/tone-curves'
 import { packToneCurves, TONE_CURVE_PARAMETER_BYTES } from '../../../shared/tone-curves-gpu'
-import {
-  hasLocalMasks,
-  localMaskPixelData,
-  packLocalMasks,
-  maskBaseAtlasPlan,
-} from '../../../shared/masks-gpu'
 import { WebGpuMaskBaseAtlas } from './mask-base-assets'
-import { pointOnlyMaskAdjustments } from '../../../shared/masked-texture'
+import { snapshotPresentationParameters, snapshotPreviewGeometry } from './preview-adjustments'
+import {
+  emptyMaskAtlas,
+  maskValueWrites,
+  PreviewMaskPlans,
+  type PreviewMaskPlan,
+} from './preview-mask-plan'
 import {
   preparedMaskUnionMipShader,
   uploadPreparedMaskTexture,
@@ -55,7 +55,7 @@ import type { EditGestureCommit } from './edit-gesture'
 import { reservePresentationBitmaps } from './frame-cache'
 import type { PresentedPreviewGeometry, Size, View } from './geometry'
 import { checkedHdrComparison } from './hdr-comparison-source'
-import { hdrDevice } from './hdr-device'
+import { configureHdrCanvas, hdrDevice, observeHdrDeviceLoss } from './hdr-device'
 import { HdrEditQueue, type HdrEditRequest } from './hdr-edit-queue'
 import {
   checkedFirstSurfaceOffer,
@@ -78,8 +78,10 @@ import {
 } from './hdr-memory'
 import { prepareHdrPipelines, presentationBlit, type HdrPipelines } from './hdr-pipelines'
 import { hdrPresentationIdentity, type HdrPresentationIdentity } from './hdr-presentation-cache'
+import { editedView, persistEditedView, type EditedRecipe } from './edited-view'
 import {
   captureHdrPreviewRetirement,
+  editedViewOwners,
   hdrFirstSurfaceExistingOwners,
   presentationCache,
   retiredPreviewOwners,
@@ -128,6 +130,7 @@ const sourceDevices = new WeakSet<GPUDevice>()
 export interface HdrPresentationState {
   revision: number
   settings: AdjustmentParameters
+  recipe?: EditedRecipe
 }
 
 export interface HdrFirstSurfaceLineage {
@@ -135,6 +138,17 @@ export interface HdrFirstSurfaceLineage {
   workingSha256: string
 }
 export type HdrFirstSurfacePhase = 'fenced' | 'painted' | 'invalidated'
+function uploadMaskPlan(
+  queue: GPUQueue,
+  buffer: GPUBuffer,
+  previous: PreviewMaskPlan | undefined,
+  plan: PreviewMaskPlan,
+) {
+  const writes = maskValueWrites(previous, plan)
+  if (!writes) queue.writeBuffer(buffer, 0, plan.packed)
+  else for (const { offset, data } of writes) queue.writeBuffer(buffer, offset * 4, data)
+}
+
 interface FirstSurfaceReceiver {
   offer: HdrFirstSurfaceOffer
   isCurrent: () => boolean
@@ -142,11 +156,6 @@ interface FirstSurfaceReceiver {
   valid: boolean
   fenced: boolean
   attached: boolean
-}
-
-function observePresenterLoss(device: GPUDevice, observer: { lost?: () => void }) {
-  // Closed presenters release their callback; a long-lived device retains only this small holder.
-  void device.lost.then(() => observer.lost?.())
 }
 
 export interface HdrFrameTimings {
@@ -183,6 +192,9 @@ export interface HdrFrameTimings {
 interface PresentationRequest {
   image: Size
   viewport: Size
+  dpr: number
+  width: number
+  height: number
   view: View
   parameters: AdjustmentParameters
   target: DisplayTarget
@@ -207,7 +219,7 @@ interface HistogramRequest {
   presentation: PresentationRequest
   creative?: CompiledCreativeColor
   curves?: CompiledToneCurves
-  masks?: Float32Array<ArrayBuffer>
+  maskPlan?: PreviewMaskPlan
 }
 interface RenderedPresentation {
   startedAt: number
@@ -329,20 +341,15 @@ export class HdrPresenter {
   private localMaskPipelinesBases = false
   private localMaskBaseAtlas?: WebGpuMaskBaseAtlas
   private localMaskBaseKey = ''
-  private localMaskPlan?: {
-    parameters: AdjustmentParameters
-    active: boolean
-    plan: ReturnType<typeof maskBaseAtlasPlan>
-  }
+  private readonly localMaskPlans = new PreviewMaskPlans()
   private localHistogramBaseAtlas?: WebGpuMaskBaseAtlas
   private localMaskBuffer?: GPUBuffer
   private localMaskStatus?: GPUBuffer
   private localMaskStatusReadback?: GPUBuffer
-  private localMaskPacked?: Float32Array<ArrayBuffer>
-  private localMaskPackedKey = ''
-  private localMaskUploaded?: Float32Array<ArrayBuffer>
+  private localMaskUploaded?: PreviewMaskPlan
   private localMaskReservation: HdrManagedBytes = { ramBytes: 0, vramBytes: 0 }
   private localHistogramMasks?: GPUBuffer
+  private localHistogramUploaded?: PreviewMaskPlan
   private localHistogramBuffer?: GPUBuffer
   private localHistogramReadback?: GPUBuffer
   private localHistogramReservation: HdrManagedBytes = { ramBytes: 0, vramBytes: 0 }
@@ -400,21 +407,7 @@ export class HdrPresenter {
     sourceIdentity: string | undefined,
     serial: number,
   ): PresentedPreviewGeometry {
-    const maskGeometry =
-      snapshot.parameters.maskGeometry && structuredClone(snapshot.parameters.maskGeometry)
-    if (maskGeometry?.correction) {
-      Object.freeze(maskGeometry.correction.distortion)
-      Object.freeze(maskGeometry.correction)
-    }
-    if (maskGeometry?.crop) {
-      Object.freeze(maskGeometry.crop.source)
-      Object.freeze(maskGeometry.crop.outputToSource)
-      Object.freeze(maskGeometry.crop.sourceToOutput)
-      for (const point of maskGeometry.crop.corners) Object.freeze(point)
-      Object.freeze(maskGeometry.crop.corners)
-      Object.freeze(maskGeometry.crop)
-    }
-    if (maskGeometry) Object.freeze(maskGeometry)
+    const maskGeometry = snapshotPreviewGeometry(snapshot.parameters.maskGeometry)
     return Object.freeze({
       image: Object.freeze({ ...snapshot.image }),
       viewport: Object.freeze({ ...snapshot.viewport }),
@@ -426,6 +419,7 @@ export class HdrPresenter {
   }
   private releaseActivity?: () => void
   private presentationState: HdrPresentationState | null = null
+  private cancelViewSave?: () => void
   private presentationHeadroom?: HdrPresentationHeadroom
   private resourcePolicyRequest?: Promise<ResourcePolicySnapshot>
   private resourcePolicy?: ResourcePolicySnapshot
@@ -436,6 +430,7 @@ export class HdrPresenter {
     surface: GPUTexture
     identity: HdrPresentationIdentity
     serial: number
+    histogramKey: string
   }
   private restoredIdentity?: string
   private cachedPaintReceipt?: Readonly<{
@@ -449,7 +444,7 @@ export class HdrPresenter {
   private restoring?: Promise<void>
   private nativePresented = false
   private presentationVersion = 0
-  private deviceObserver?: { lost?: () => void }
+  private stopObservingLoss?: () => void
   private imageOwnerPeak: HdrManagedBytes = { ramBytes: 0, vramBytes: 0 }
   private readonly imageOwner: ReturnType<typeof imageResourceOwners.register>
   constructor(
@@ -507,6 +502,12 @@ export class HdrPresenter {
   }
   get whenDisposed(): Promise<void> {
     return this.retirement ?? Promise.resolve()
+  }
+  /** Wait for the single read-only view, including its private RGB bins. */
+  async finishLookahead() {
+    if (!this.comparisonReadOnly) throw new Error('Expected a read-only preview.')
+    await this.loadWork
+    await this.activeRender
   }
   reserveMask(
     frame: WorkingFrame,
@@ -864,6 +865,7 @@ export class HdrPresenter {
     if (!this.previewPolicy.presentationCache) return
     if (
       state?.revision === this.presentationState?.revision &&
+      state?.recipe?.key === this.presentationState?.recipe?.key &&
       (!state || sameAdjustments(this.presentationState?.settings, state.settings))
     )
       return
@@ -895,7 +897,7 @@ export class HdrPresenter {
         rendered.sourceIdentity !== (frame.identity ?? frame.hdr.sha256))
     )
       return null
-    return hdrPresentationIdentity({
+    const identity = hdrPresentationIdentity({
       confirmed: !this.gesturing && sameAdjustments(state.settings, snapshot.parameters),
       sourceIdentity: frame.identity ?? frame.hdr.sha256,
       sourceSha256: frame.hdr.sha256,
@@ -912,7 +914,40 @@ export class HdrPresenter {
       image: snapshot.image,
       viewport: snapshot.viewport,
       view: snapshot.view,
-      dpr: window.devicePixelRatio || 1,
+      dpr: rendered?.dpr ?? (window.devicePixelRatio || 1),
+    })
+    if (!identity || !state.recipe || mode !== 'after' || (rendered?.ranges ?? this.hdrRanges))
+      return identity
+    const edited = editedView(
+      state.recipe,
+      snapshot.viewport,
+      snapshot.view,
+      target,
+      rendered?.dpr ?? (window.devicePixelRatio || 1),
+    )
+    return {
+      ...identity,
+      // Speculation and the actual editor can share a parent and revision,
+      // but never use a speculative entry for the ordinary native handoff.
+      key: this.comparisonReadOnly ? `lookahead:${state.recipe.key}:${identity.key}` : identity.key,
+      editedView: edited?.scaled ? undefined : edited,
+    }
+  }
+  private retainCompleted(completed: NonNullable<HdrPresenter['completedSurface']>) {
+    if (
+      this.deviceLost ||
+      this.sourceFailed ||
+      completed.identity.key !== this.presentationIdentity()?.key
+    )
+      return false
+    return presentationCache.retain(this.device!, completed.identity, {
+      surface: completed.surface,
+      width: completed.surface.width,
+      height: completed.surface.height,
+      completed: true,
+      quality: 'normal',
+      transient: false,
+      serial: completed.serial,
     })
   }
   /** A readiness update does not replace pixels; every actual canvas write retires this receipt. */
@@ -978,7 +1013,9 @@ export class HdrPresenter {
     restoredUpload?: HdrManagedBytes,
   ): HdrMemoryRequest {
     const readbackBytes = width && height ? Math.ceil((width * 8) / 256) * 256 * height : 0,
-      shared = this.sharedSourceReservation()
+      shared = this.sharedSourceReservation(),
+      other = this.sourceAndMaskReservation(shared),
+      views = editedViewOwners.snapshot()
     return {
       width: frame.width,
       height: frame.height,
@@ -987,6 +1024,10 @@ export class HdrPresenter {
       maximumLayers: this.comparisonReadOnly
         ? Math.min(maximumLayers, Math.floor(HDR_CACHE_MAX_TILES / 2))
         : maximumLayers,
+      editableFit:
+        !this.comparisonReadOnly &&
+        this.previewPolicy.editableFit &&
+        this.preparedReservation.vramBytes > 0,
       bitmapReservation: HDR_BITMAP_RESERVATION,
       rawHalfSupported:
         !!this.retainedCanvas &&
@@ -998,8 +1039,14 @@ export class HdrPresenter {
         : { ramBytes: 0, vramBytes: 0 },
       restoredUpload,
       recovery: this.recovery.reservation(width, height),
-      otherReservations: this.sourceAndMaskReservation(shared),
-      sharedOtherReservations: shared,
+      otherReservations: {
+        ramBytes: other.ramBytes + views.ramBytes,
+        vramBytes: other.vramBytes + views.vramBytes,
+      },
+      sharedOtherReservations: {
+        ramBytes: shared.ramBytes + views.ramBytes,
+        vramBytes: shared.vramBytes + views.vramBytes,
+      },
     }
   }
   private sourceAndMaskReservation(shared?: HdrManagedBytes): HdrManagedBytes {
@@ -1117,6 +1164,16 @@ export class HdrPresenter {
   ): ReturnType<typeof hdrPresentationMemory> | Promise<ReturnType<typeof hdrPresentationMemory>> {
     const headroom = this.presentationHeadroom
     if (!headroom) throw new Error('HDR resource policy has not resolved.')
+    // A speculative second presenter must fit the remaining budget as-is.
+    // It may not evict the editor's hot source or drain its completed views.
+    if (this.comparisonReadOnly && this.previewPolicy.presentationCache)
+      return hdrPresentationMemory(
+        {
+          ...this.memoryRequest(frame, width, height, maximumLayers, restoredUpload),
+          retainedPresentationBytes: headroom.reservationBytes,
+        },
+        headroom.limits,
+      )
     if (this.maskReservation.active) {
       const request = this.memoryRequest(frame, width, height, maximumLayers, restoredUpload),
         mask = this.maskReservation.bytes,
@@ -1600,20 +1657,7 @@ export class HdrPresenter {
       const { width } = this.canvas
       this.canvas.width = width
     }
-    this.context!.configure({
-      device: this.device!,
-      format: 'rgba16float',
-      colorSpace: target.colorSpace,
-      alphaMode: 'opaque',
-      toneMapping: { mode: target.mode === 'hdr' ? 'extended' : 'standard' },
-    })
-    const config = this.context!.getConfiguration()
-    if (
-      config?.format !== 'rgba16float' ||
-      config.colorSpace !== target.colorSpace ||
-      config.toneMapping?.mode !== (target.mode === 'hdr' ? 'extended' : 'standard')
-    )
-      throw new Error('HDR canvas configuration unavailable.')
+    configureHdrCanvas(this.context!, this.device!, target)
   }
   private async releaseSource() {
     const texture = this.texture,
@@ -1695,23 +1739,20 @@ export class HdrPresenter {
         presentationDevices.add(device)
         void device.lost.then(() => presentationCache.invalidate(device))
       }
-      this.deviceObserver = {
-        lost: () => {
-          if (!this.abort.signal.aborted) {
-            this.deviceLost = true
-            this.sourceFailed = true
-            if (this.interactivePrecision) this.invalidate()
-            this.invalidateFirstSurface()
-            this.completedSurface = undefined
-            this.hideCachedPresentation()
-            // The CPU-owned completed plane remains valid after device destruction.
-            this.recoverCompletedFrame()
-            this.canvas.style.visibility = 'hidden'
-            this.lost('Presentation device lost.')
-          }
-        },
-      }
-      observePresenterLoss(device, this.deviceObserver)
+      this.stopObservingLoss = observeHdrDeviceLoss(device, () => {
+        if (!this.abort.signal.aborted) {
+          this.deviceLost = true
+          this.sourceFailed = true
+          if (this.interactivePrecision) this.invalidate()
+          this.invalidateFirstSurface()
+          this.completedSurface = undefined
+          this.hideCachedPresentation()
+          // The CPU-owned completed plane remains valid after device destruction.
+          this.recoverCompletedFrame()
+          this.canvas.style.visibility = 'hidden'
+          this.lost('Presentation device lost.')
+        }
+      })
       device.addEventListener(
         'uncapturederror',
         (event) => {
@@ -2146,7 +2187,7 @@ export class HdrPresenter {
           usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
         })
         this.preparedStatusReadback = device.createBuffer({
-          size: 4,
+          size: 8,
           usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
         })
         this.canvas.dataset.preparedMaskKey = preparedMasks.key
@@ -2286,7 +2327,20 @@ export class HdrPresenter {
       window.devicePixelRatio || 1,
     ])
   }
-  draw(image: Size, viewport: Size, view: View, parameters: AdjustmentParameters) {
+  draw(image: Size, viewport: Size, view: View, input: AdjustmentParameters) {
+    const editsKey = adjustmentPixelKey(input)
+    if (
+      this.navigationParameters?.source !== input ||
+      this.navigationParameters.key !== editsKey ||
+      this.navigationParameters.snapshot.localMasks !== input.localMasks ||
+      this.navigationParameters.snapshot.maskGeometry !== input.maskGeometry
+    )
+      this.navigationParameters = {
+        source: input,
+        key: editsKey,
+        snapshot: snapshotPresentationParameters(input),
+      }
+    const parameters = this.navigationParameters.snapshot
     this.view = { image, viewport, view, parameters }
     const comparisonWaiting =
       this.mode !== 'after' &&
@@ -2312,7 +2366,6 @@ export class HdrPresenter {
       !viewport.height
     )
       return
-    const editsKey = adjustmentPixelKey(parameters)
     const changed = this.editsKey !== editsKey
     const context = this.interactivePrecision ? this.gestureContext()! : '',
       handoff = this.interactivePrecision
@@ -2338,20 +2391,15 @@ export class HdrPresenter {
     this.refinementPending = false
     const requestedAt = performance.now()
     const sourceIdentity = this.frame.identity ?? this.frame.hdr!.sha256
-    if (
-      this.navigationParameters?.source !== parameters ||
-      this.navigationParameters.key !== editsKey
-    )
-      this.navigationParameters = {
-        source: parameters,
-        key: editsKey,
-        snapshot: structuredClone(parameters),
-      }
+    const dpr = window.devicePixelRatio || 1
     let snapshot: PresentationRequest = {
       image: { ...image },
       viewport: { ...viewport },
+      dpr,
+      width: Math.max(1, Math.round(viewport.width * dpr)),
+      height: Math.max(1, Math.round(viewport.height * dpr)),
       view: { ...view },
-      parameters: this.navigationParameters.snapshot,
+      parameters,
       target: structuredClone(this.target),
       mode: this.mode,
       split: this.split,
@@ -2379,10 +2427,12 @@ export class HdrPresenter {
     }
     if (handoff === 'feedback' || handoff === 'refinement') {
       const id = this.gestureHandoff.id!
-      if (!this.handoffSnapshot || this.handoffSnapshot.handoff?.id !== id)
-        this.handoffSnapshot = structuredClone(snapshot)
+      // The request already owns detached view and target values, and
+      // snapshotPresentationParameters owns the deeply frozen mask tree.
+      // Neither queue mutates a request after submission.
+      const prior = this.handoffSnapshot
       snapshot = {
-        ...structuredClone(this.handoffSnapshot),
+        ...(prior?.handoff?.id === id ? prior : snapshot),
         inputSerial: snapshot.inputSerial,
         requestedAt,
         epoch: this.epoch,
@@ -2394,7 +2444,7 @@ export class HdrPresenter {
         interactivePrecision: handoff === 'feedback',
         handoff: { id, stage: handoff },
       }
-      this.handoffSnapshot = structuredClone(snapshot)
+      this.handoffSnapshot = snapshot
       this.gestureHandoff.queued(handoff, snapshot.inputSerial)
     }
     this.queue.request(snapshot, intent)
@@ -2410,7 +2460,13 @@ export class HdrPresenter {
   private run(): Promise<void> {
     if (this.activeRender) return this.activeRender
     if (this.comparisonWork) return Promise.resolve()
-    const work = this.renderNext()
+    // Let synchronous control updates replace one another before taking
+    // the single active slot. Never wait another RAF or drop a submitted
+    // interactive image just because a newer input is waiting.
+    const work =
+      this.finalInteractiveFence && !this.interactivePrecision
+        ? Promise.resolve().then(() => this.renderNext())
+        : this.renderNext()
     this.activeRender = work
     void work
       .finally(() => {
@@ -2444,12 +2500,14 @@ export class HdrPresenter {
         const present = this.queue.finish(request)
         if (present && rendered && !this.abort.signal.aborted) {
           imagePresented = await this.present(request, rendered, gpuFrame)
+          if (imagePresented && gpuFrame) gpuFrame.publishedAt = performance.now()
         }
       } finally {
         // Discarded frames retain rendering ownership until their deferred work drains.
         if (
           this.finalInteractiveFence &&
-          request.value.interactivePrecision &&
+          (request.value.interactivePrecision ||
+            (!this.interactivePrecision && request.intent === 'interactive')) &&
           !rendered?.completionFenced
         )
           await deviceQueue.onSubmittedWorkDone()
@@ -2457,7 +2515,11 @@ export class HdrPresenter {
     } catch (error) {
       this.queue.finish(request)
       if (this.interactivePrecision) this.invalidate()
-      if (!this.abort.signal.aborted && String(error).includes('resource budget')) {
+      if (
+        !this.comparisonReadOnly &&
+        !this.abort.signal.aborted &&
+        String(error).includes('resource budget')
+      ) {
         // A larger viewport may fail admission even after its source fitted at upload time.
         // Stop new work, release our pin after the final source read, then drain optional sources.
         this.ready = false
@@ -2469,6 +2531,19 @@ export class HdrPresenter {
     } finally {
       this.gpuTimings?.finish(gpuFrame, imagePresented)
     }
+    // A monitor's scale may change before its resize or target notification.
+    // Don't wait for that event, and don't enqueue over newer input.
+    if (
+      !imagePresented &&
+      this.ready &&
+      this.view &&
+      !this.abort.signal.aborted &&
+      !this.deviceLost &&
+      !this.queue.hasPending &&
+      request.value.dpr !== (window.devicePixelRatio || 1)
+    ) {
+      this.draw(this.view.image, this.view.viewport, this.view.view, this.view.parameters)
+    }
     if (this.interactivePrecision && request.value.handoff) {
       if (!imagePresented)
         this.gestureHandoff.invalidateQueued(request.value.handoff.id, request.value.inputSerial)
@@ -2479,6 +2554,14 @@ export class HdrPresenter {
   }
   private requestSuperseded(request: HdrEditRequest<PresentationRequest>) {
     if (this.queue.superseded(request)) return true
+    const { dpr, viewport, target } = request.value
+    if (
+      dpr !== (window.devicePixelRatio || 1) ||
+      target.generation !== this.target.generation ||
+      viewport.width !== this.view?.viewport.width ||
+      viewport.height !== this.view.viewport.height
+    )
+      return true
     if (!this.interactivePrecision) return false
     const { handoff, context, parameters, epoch } = request.value
     // Only the exact owned final snapshot may cross its own accepted epoch transition.
@@ -2491,16 +2574,6 @@ export class HdrPresenter {
           request.value.inputSerial,
         )
       : epoch !== this.epoch
-  }
-  /** Request parameters are detached immutable snapshots; validate their PNGs once. */
-  private maskAtlasPlan(parameters: AdjustmentParameters, active: boolean) {
-    if (this.localMaskPlan?.parameters !== parameters || this.localMaskPlan.active !== active)
-      this.localMaskPlan = {
-        parameters,
-        active,
-        plan: maskBaseAtlasPlan(active ? pointOnlyMaskAdjustments(parameters) : {}),
-      }
-    return this.localMaskPlan.plan
   }
   private async render(request: HdrEditRequest<PresentationRequest>, gpuFrame?: HdrGpuTimingFrame) {
     // This mutable offscreen surface is ineligible as soon as another render can write it.
@@ -2551,25 +2624,14 @@ export class HdrPresenter {
     if (this.preparedStatus)
       this.device!.queue.writeBuffer(this.preparedStatus, 0, new Uint32Array([0]))
     const curves = preparedToneCurves(parameters.curves)
-    const legacyParameters = pointOnlyMaskAdjustments(parameters)
-    const masks = mode !== 'before' && hasLocalMasks(legacyParameters)
-    if (masks) {
-      const key = JSON.stringify([
-        localMaskPixelData(legacyParameters),
-        parameters.maskGeometry,
-        image,
-      ])
-      if (key !== this.localMaskPackedKey) {
-        this.localMaskPacked = packLocalMasks(legacyParameters, image)
-        this.localMaskPackedKey = key
-      }
-    }
-    const maskData = masks ? this.localMaskPacked : undefined
-    const basePlan = this.maskAtlasPlan(parameters, masks),
-      bases = masks && basePlan.bases.length > 0
+    const maskPlan = mode !== 'before' ? this.localMaskPlans.prepare(parameters, image) : undefined
+    const masks = !!maskPlan
+    const maskData = maskPlan?.layout ?? maskPlan?.packed
+    const basePlan = maskPlan?.atlas ?? emptyMaskAtlas,
+      bases = basePlan.bases.length > 0
     this.localMaskReservation = {
       ramBytes:
-        (this.localMaskPacked?.byteLength ?? 0) * 6 +
+        this.localMaskPlans.packedBytes * 6 +
         (masks || this.localMaskStatus ? 8 : 0) +
         (bases ? basePlan.decodeBytes + basePlan.uploadBytes : 0),
       vramBytes:
@@ -2589,10 +2651,8 @@ export class HdrPresenter {
         ramBytes: (CREATIVE_COLOR_PARAMETER_BYTES + TONE_CURVE_PARAMETER_BYTES) * 6,
         vramBytes: (CREATIVE_COLOR_PARAMETER_BYTES + TONE_CURVE_PARAMETER_BYTES) * 2,
       }
-    const device = this.device!,
-      dpr = window.devicePixelRatio || 1
-    const width = Math.max(1, Math.round(viewport.width * dpr)),
-      height = Math.max(1, Math.round(viewport.height * dpr))
+    const device = this.device!
+    const { width, height, dpr } = request.value
     const memoryPlan = this.presentationMemory(
         this.frame!,
         width,
@@ -2611,10 +2671,12 @@ export class HdrPresenter {
       this.localMaskBaseAtlas ??= new WebGpuMaskBaseAtlas(device)
       await this.localMaskBaseAtlas.prepare(basePlan)
       if (this.abort.signal.aborted || this.requestSuperseded(request)) return undefined
-      if (this.localMaskBaseKey !== basePlan.key) this.cacheGroups.clear()
+    }
+    if (mode !== 'before' && this.localMaskBaseKey !== basePlan.key) {
+      this.cacheGroups.clear()
       this.localMaskBaseKey = basePlan.key
     }
-    if (creative && !this.creativePipelines) {
+    if (creative && !masks && !this.creativePipelines) {
       if (preparedMasks) this.canvas.dataset.textureDrawStage = 'creative-program-pending'
       const programs = await prepareHdrPipelines(device, {
         interactive: this.interactivePrecision,
@@ -2663,18 +2725,19 @@ export class HdrPresenter {
         this.localMaskUploaded = undefined
         this.cacheGroups.clear()
       }
-      if (this.localMaskUploaded !== maskData) {
-        device.queue.writeBuffer(this.localMaskBuffer!, 0, maskData)
-        this.localMaskUploaded = maskData
+      if (maskPlan && this.localMaskUploaded !== maskPlan) {
+        uploadMaskPlan(device.queue, this.localMaskBuffer!, this.localMaskUploaded, maskPlan)
+        this.localMaskUploaded = maskPlan
       }
       this.localMaskStatus ??= device.createBuffer({
         size: 4,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
       })
-      this.localMaskStatusReadback ??= device.createBuffer({
-        size: 4,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-      })
+      if (!this.preparedStatusReadback)
+        this.localMaskStatusReadback ??= device.createBuffer({
+          size: 4,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        })
       device.queue.writeBuffer(this.localMaskStatus, 0, new Uint32Array([0]))
     }
     const colourPrograms = masks
@@ -2789,7 +2852,11 @@ export class HdrPresenter {
         parameters.saturation,
         parameters.vibrance,
       ].every((v) => v === 0)
-    this.cache!.setEdits(adjustmentPixelKey(parameters))
+    // A replacement prepared plane can have the same authored controls.
+    // Tiles and their histogram must both depend on the sampled layers.
+    const authoredKey = adjustmentPixelKey(parameters)
+    const pixelKey = this.localMaskBaseKey ? `${this.localMaskBaseKey}:${authoredKey}` : authoredKey
+    this.cache!.setEdits(pixelKey)
     // Both policies retain the source detail, mip, coordinates and alpha. Only
     // active gesture arithmetic can use the separately versioned approximation.
     const plan = hdrCachePlan(this.frame!, image, viewport, view, mode, split, memory.tileSize)
@@ -2812,7 +2879,7 @@ export class HdrPresenter {
     histogramParams[14] = 10
     histogramParams[36] = Math.min(request.value.analysisSamples, image.width * image.height)
     const statisticsKey = JSON.stringify([
-      mode === 'before' ? 'before' : adjustmentPixelKey(parameters),
+      mode === 'before' ? 'before' : pixelKey,
       histogramParams[36],
       target.generation,
       target.mode,
@@ -2893,9 +2960,19 @@ export class HdrPresenter {
           const cacheGroup = sourceGroup(beforeSource)
           const submitting = performance.now()
           device.queue.writeBuffer(this.jobs!, 0, jobs)
+          if (gpuFrame) {
+            gpuFrame.sourceMip = selected.level
+            gpuFrame.targetGeneration = target.generation
+            gpuFrame.jobs += jobs.length / 4
+            gpuFrame.texels += ((memory.tileSize + 2) ** 2 * jobs.length) / 4
+          }
           const computation = device.createCommandEncoder()
           const compute = computation.beginComputePass({
-            timestampWrites: this.gpuTimings?.writes(gpuFrame, 'tile'),
+            timestampWrites: this.gpuTimings?.writes(
+              gpuFrame,
+              'tile',
+              start + jobs.length === batch.jobs.length,
+            ),
           })
           compute.setPipeline(
             policy === 'reference'
@@ -2944,7 +3021,9 @@ export class HdrPresenter {
                 { binding: 7, resource: { buffer: this.preparedStatus! } },
               ],
             })
-            const pass = computation.beginComputePass()
+            const pass = computation.beginComputePass({
+              timestampWrites: this.gpuTimings?.writes(gpuFrame, 'overlay'),
+            })
             pass.setPipeline(program)
             pass.setBindGroup(0, overlay)
             pass.dispatchWorkgroups(
@@ -3000,69 +3079,78 @@ export class HdrPresenter {
       }
       return true
     }
-    if (target.mode === 'sdr') p[15] = 0
-    if (preparedMasks) this.canvas.dataset.textureDrawStage = 'tiles-pending'
-    if (
-      !(await drawPlan(
-        plan,
-        p,
-        target.mode === 'hdr' ? this.rendering! : this.sdrRendering.get(target.colorSpace)!,
-        arithmeticPolicy,
-      ))
-    )
-      return undefined
-    if (ranges && target.mode === 'sdr') {
-      const rangeParams = p.slice()
-      rangeParams[14] = 10
-      rangeParams[41] = 1
-      const rangeVariant = interactivePrecision
-        ? `content-hdr:${rangeArithmeticPolicy}`
-        : 'content-hdr'
+    const renderVariants = async () => {
+      if (target.mode === 'sdr') p[15] = 0
+      if (preparedMasks) this.canvas.dataset.textureDrawStage = 'tiles-pending'
       if (
         !(await drawPlan(
-          { ...plan, variant: rangeVariant },
-          rangeParams,
-          this.rendering!,
-          rangeArithmeticPolicy!,
+          plan,
+          p,
+          target.mode === 'hdr' ? this.rendering! : this.sdrRendering.get(target.colorSpace)!,
+          arithmeticPolicy,
         ))
       )
-        return undefined
-    }
-    if (this.abort.signal.aborted) return undefined
-    if (preparedMasks) this.canvas.dataset.textureDrawStage = 'tiles-ready'
-    if (this.preparedStatus && this.preparedStatusReadback) {
-      const status = device.createCommandEncoder()
-      status.copyBufferToBuffer(this.preparedStatus, 0, this.preparedStatusReadback, 0, 4)
-      device.queue.submit([status.finish()])
-      await this.preparedStatusReadback.mapAsync(GPUMapMode.READ)
-      try {
-        if (new Uint32Array(this.preparedStatusReadback.getMappedRange())[0]) {
-          this.cache!.reset()
-          throw new Error('Prepared mask HDR presentation contains invalid pixels or alpha.')
-        }
-      } finally {
-        this.preparedStatusReadback.unmap()
+        return false
+      if (ranges && target.mode === 'sdr') {
+        const rangeParams = p.slice()
+        rangeParams[14] = 10
+        rangeParams[41] = 1
+        const rangeVariant = interactivePrecision
+          ? `content-hdr:${rangeArithmeticPolicy}`
+          : 'content-hdr'
+        if (
+          !(await drawPlan(
+            { ...plan, variant: rangeVariant },
+            rangeParams,
+            this.rendering!,
+            rangeArithmeticPolicy!,
+          ))
+        )
+          return false
       }
-    }
-    if (masks) {
-      const status = device.createCommandEncoder()
-      status.copyBufferToBuffer(this.localMaskStatus!, 0, this.localMaskStatusReadback!, 0, 4)
-      device.queue.submit([status.finish()])
-      await this.localMaskStatusReadback!.mapAsync(GPUMapMode.READ)
-      try {
-        if (new Uint32Array(this.localMaskStatusReadback!.getMappedRange())[0]) {
-          this.cache!.reset()
-          throw new Error(
-            'Local adjustment processing produced non-finite pixels. Reduce the local adjustments.',
+      if (this.abort.signal.aborted || this.requestSuperseded(request)) return false
+      if (preparedMasks) this.canvas.dataset.textureDrawStage = 'tiles-ready'
+      if (this.preparedStatus || masks) {
+        const readback = this.preparedStatusReadback ?? this.localMaskStatusReadback!
+        const status = device.createCommandEncoder()
+        if (this.preparedStatus) status.copyBufferToBuffer(this.preparedStatus, 0, readback, 0, 4)
+        if (masks)
+          status.copyBufferToBuffer(
+            this.localMaskStatus!,
+            0,
+            readback,
+            this.preparedStatus ? 4 : 0,
+            4,
           )
+        const start = gpuFrame && performance.now()
+        device.queue.submit([status.finish()])
+        await readback.mapAsync(GPUMapMode.READ)
+        try {
+          if (gpuFrame) gpuFrame.statusMapMs = performance.now() - start!
+          const flags = new Uint32Array(readback.getMappedRange())
+          if (this.preparedStatus && flags[0])
+            throw new Error('Prepared mask HDR presentation contains invalid pixels or alpha.')
+          if (masks && flags[this.preparedStatus ? 1 : 0]) {
+            throw new Error(
+              'Local adjustment processing produced non-finite pixels. Reduce the local adjustments.',
+            )
+          }
+        } finally {
+          readback.unmap()
         }
-      } finally {
-        this.localMaskStatusReadback!.unmap()
       }
+      return !this.abort.signal.aborted && !this.requestSuperseded(request)
     }
+    const valid =
+      masks || this.preparedStatus
+        ? await this.cache!.validateWrites(renderVariants)
+        : await renderVariants()
+    if (!valid) return undefined
     // Presentation has its own completion boundary; mapping an unrelated analysis
     // buffer must never delay an already sharp completed image.
-    const offscreenCompletionDeferred = this.finalInteractiveFence && interactivePrecision
+    const offscreenCompletionDeferred =
+      this.finalInteractiveFence &&
+      (interactivePrecision || (!this.interactivePrecision && request.intent === 'interactive'))
     if (offscreenCompletionDeferred) timings.offscreenFenceDeferred = 1
     else {
       const fencing = performance.now()
@@ -3084,7 +3172,7 @@ export class HdrPresenter {
         parameters: histogramParams,
         presentation: request.value,
         ...(creative ? { creative: colour, curves } : {}),
-        ...(maskData ? { masks: maskData } : {}),
+        ...(maskPlan ? { maskPlan } : {}),
       },
     } satisfies RenderedPresentation
   }
@@ -3097,7 +3185,7 @@ export class HdrPresenter {
     if (this.restoring) await this.restoring
     if (this.abort.signal.aborted || this.deviceLost || this.requestSuperseded(request))
       return false
-    const { viewport, view, parameters, target, mode, ranges, inputSerial } = request.value
+    const { view, parameters, target, mode, ranges, inputSerial } = request.value
     const confirmed = () =>
       !this.previewPolicy.presentationCache ||
       (!!this.presentationState &&
@@ -3110,9 +3198,14 @@ export class HdrPresenter {
     if (this.frame?.hdr?.preparedMasks) this.canvas.dataset.textureDrawStage = 'present-pending'
     const { timings } = rendered
     const submitting = performance.now()
-    const dpr = window.devicePixelRatio || 1
-    const width = Math.max(1, Math.round(viewport.width * dpr)),
-      height = Math.max(1, Math.round(viewport.height * dpr))
+    const { width, height } = request.value
+    const surface = this.surface
+    if (!surface || surface.width !== width || surface.height !== height) {
+      this.surfaceSize = ''
+      if (!this.queue.hasPending && this.view)
+        this.draw(this.view.image, this.view.viewport, this.view.view, this.view.parameters)
+      return false
+    }
     const device = this.device!,
       deviceQueue = device.queue,
       encoder = device.createCommandEncoder()
@@ -3170,13 +3263,18 @@ export class HdrPresenter {
       !this.abort.signal.aborted &&
       !this.deviceLost &&
       !this.requestSuperseded(request) &&
+      this.surface === surface &&
+      surface.width === width &&
+      surface.height === height &&
+      this.canvas.width === width &&
+      this.canvas.height === height &&
       confirmed() &&
       (!reuseCanvas || (this.cachedPaintReceipt === cachedReceipt && this.cachedCanvasCurrent()))
     try {
       if (retentionMethod === 'raw-half-cpu' && this.retainedCanvas) {
         const copying = performance.now()
         // Copy the exact encoded output, not Chromium's expiring drawing buffer.
-        raw = this.recovery.encode(device, encoder, this.surface!, width, height)
+        raw = this.recovery.encode(device, encoder, surface, width, height)
         timings.retainedCopyMs = performance.now() - copying
       }
       deviceQueue.submit([encoder.finish()])
@@ -3340,12 +3438,47 @@ export class HdrPresenter {
       this.canvas.dataset.gestureHandoff = this.gestureHandoff.phase
     }
     if (!reuseCanvas) this.hideCachedPresentation()
-    const completedIdentity = this.presentationIdentity(request.value)
+    const completedIdentity = this.presentationIdentity(request.value, request.value)
     if (rendered.quality === 'normal' && completedIdentity) {
       this.completedSurface = {
         surface: this.surface!,
         identity: completedIdentity,
         serial: Number(this.canvas.dataset.presentationSerial),
+        histogramKey: rendered.histogram.key,
+      }
+      // An eye edit invalidates the old source before disposal. Hand off a
+      // finished Fit surface at its fence, not during teardown. The next draw
+      // acquires a different writable destination; no second GPU copy is needed.
+      const view = completedIdentity.editedView
+      if (view && this.statisticsCache?.key === rendered.histogram.key)
+        view.histogram = this.statisticsCache.result.rgbHistogram
+      if (
+        view &&
+        (view.fit || this.frame?.hdr?.preparedMasks) &&
+        !presentationCache.hasEdited(view.key) &&
+        this.retainCompleted(this.completedSurface)
+      ) {
+        this.surface = undefined
+        this.surfaceSize = ''
+        this.blitGroup = undefined
+      }
+      this.cancelViewSave?.()
+      if (completedIdentity.editedView?.fit && raw && !this.comparisonReadOnly) {
+        const serial = this.completedSurface.serial
+        this.cancelViewSave = persistEditedView(
+          completedIdentity.editedView,
+          this.presentationHeadroom!.limits.ramBytes,
+          () =>
+            !this.abort.signal.aborted &&
+            !this.deviceLost &&
+            !this.sourceFailed &&
+            this.completedSurface?.serial === serial &&
+            this.presentationIdentity()?.key === completedIdentity.key &&
+            this.canvas.width === width &&
+            this.canvas.height === height
+              ? this.recovery.pixelsFor(serial)
+              : undefined,
+        )
       }
     }
     this.canvas.dataset.presentationCacheEligible = String(!!this.completedSurface)
@@ -3370,6 +3503,12 @@ export class HdrPresenter {
     if (this.frame?.hdr?.preparedMasks) this.canvas.dataset.textureDrawStage = 'presented'
     if (!this.comparisonReadOnly)
       this.requestHistogram(rendered.histogram, request.intent === 'navigation')
+    else if (completedIdentity?.editedView && !completedIdentity.editedView.histogram) {
+      // Only a predicted edited view needs bins. No live analysis, overlay or
+      // content-cache publication is permitted for an unselected recipe.
+      this.histogramQueue.request(rendered.histogram, 'interactive')
+      await this.runHistogram()
+    }
     return true
   }
   private requestHistogram(snapshot: HistogramRequest, navigation: boolean) {
@@ -3407,7 +3546,8 @@ export class HdrPresenter {
   private async runHistogram() {
     const request = this.histogramQueue.take()
     if (!request || this.abort.signal.aborted) return
-    const { parameters, presentation, key, creative, curves, masks } = request.value
+    const { parameters, presentation, key, creative, curves, maskPlan } = request.value
+    const masks = maskPlan?.layout ?? maskPlan?.packed
     const before = presentation.mode === 'before' && !!presentation.beforeIdentity,
       frame = before ? this.comparisonFrame! : this.frame!,
       sourceTexture = before ? this.comparisonTexture! : this.texture!
@@ -3421,8 +3561,8 @@ export class HdrPresenter {
       histogramReadback = this.histogramReadback!,
       histogramWords = HDR_HISTOGRAM_WORDS,
       maskedGroup: GPUBindGroup | undefined
-    const basePlan = this.maskAtlasPlan(presentation.parameters, !!masks),
-      bases = !!masks && basePlan.bases.length > 0
+    const basePlan = maskPlan?.atlas ?? emptyMaskAtlas,
+      bases = basePlan.bases.length > 0
     let maskedPrograms: HdrPipelines | undefined
     try {
       if (masks) {
@@ -3478,6 +3618,7 @@ export class HdrPresenter {
             size: masks.byteLength,
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
           })
+          this.localHistogramUploaded = undefined
         }
         this.localHistogramBuffer ??= device.createBuffer({
           size: histogramWords * 4,
@@ -3487,7 +3628,15 @@ export class HdrPresenter {
           size: histogramWords * 4,
           usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
         })
-        device.queue.writeBuffer(this.localHistogramMasks!, 0, masks)
+        if (maskPlan && this.localHistogramUploaded !== maskPlan) {
+          uploadMaskPlan(
+            device.queue,
+            this.localHistogramMasks!,
+            this.localHistogramUploaded,
+            maskPlan,
+          )
+          this.localHistogramUploaded = maskPlan
+        }
         histogramBuffer = this.localHistogramBuffer
         histogramReadback = this.localHistogramReadback
       }
@@ -3571,9 +3720,18 @@ export class HdrPresenter {
       pass.dispatchWorkgroups(Math.ceil(parameters[36] / 64))
       pass.end()
       encoder.copyBufferToBuffer(histogramBuffer, 0, histogramReadback, 0, histogramWords * 4)
+      const submittedAt = this.gpuTimings && performance.now()
       device.queue.submit([encoder.finish()])
       await histogramReadback.mapAsync(GPUMapMode.READ)
       mapped = true
+      if (submittedAt !== undefined)
+        this.canvas.dataset.histogramTiming = JSON.stringify({
+          serial: presentation.inputSerial,
+          epoch: presentation.epoch,
+          target: presentation.target.generation,
+          submittedAt,
+          mappedAt: performance.now(),
+        })
       const data = new Uint32Array(histogramReadback.getMappedRange())
       if (masks && data[HDR_HISTOGRAM_WORDS])
         throw new Error(
@@ -3586,6 +3744,10 @@ export class HdrPresenter {
         presentation.inputSerial,
       )
       if (this.histogramQueue.finish(request) && !this.abort.signal.aborted) {
+        const completed = this.completedSurface
+        if (completed?.identity.editedView && completed.histogramKey === key)
+          completed.identity.editedView.histogram = result.rgbHistogram
+        if (this.comparisonReadOnly) return
         this.statisticsCache = { key, result }
         const latest = this.latestHistogram
         // The key includes every histogram input; view-only draws reuse its real
@@ -3757,6 +3919,7 @@ export class HdrPresenter {
   }
   dispose() {
     if (this.abort.signal.aborted) return
+    this.cancelViewSave?.()
     const completed = this.completedSurface,
       currentIdentity = this.presentationIdentity(),
       confirmed =
@@ -3821,7 +3984,7 @@ export class HdrPresenter {
     this.retirement = retired
     this.imageOwner.retire(retired)
     retiredPreviewOwners.add(retired)
-    if (this.deviceObserver) this.deviceObserver.lost = undefined
+    this.stopObservingLoss?.()
     this.hideCachedPresentation()
     this.statisticsPending(false)
     const releaseBitmaps = this.releaseBitmaps
@@ -3844,10 +4007,11 @@ export class HdrPresenter {
     this.localMaskBuffer?.destroy()
     this.localMaskStatus?.destroy()
     this.localMaskStatusReadback?.destroy()
-    this.localMaskPacked = undefined
+    this.localMaskPlans.clear()
+    this.localMaskUploaded = undefined
     this.navigationParameters = undefined
-    this.localMaskPlan = undefined
     this.localHistogramMasks?.destroy()
+    this.localHistogramUploaded = undefined
     this.localHistogramBuffer?.destroy()
     this.localHistogramReadback?.destroy()
     this.curveHistogramBuffer?.destroy()
@@ -3860,15 +4024,7 @@ export class HdrPresenter {
       !restoring &&
       completed.surface === this.surface &&
       identityMatches &&
-      presentationCache.retain(this.device, completed.identity, {
-        surface: completed.surface,
-        width: completed.identity.width,
-        height: completed.identity.height,
-        completed: true,
-        quality: 'normal',
-        transient: false,
-        serial: completed.serial,
-      })
+      this.retainCompleted(completed)
     ) {
       this.surface = undefined
       departureReason = 'retained'

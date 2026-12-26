@@ -4,6 +4,15 @@ import { catmullRom } from './reconstruction'
 export const CROP_FILTER_VERSION = 'linear-catmull-rom-alpha-linear-v1'
 export const CROP_COVERAGE_FLOOR = 2 ** -20
 export const CROP_TILE_EDGE = 256
+/** Axis-aligned 64-row strips can use the full square output capacity
+ * without exceeding the rotated input window, even with cubic support. */
+export function cropBandWidth(geometry: CropGeometry) {
+  const [a, b, c, d] = geometry.outputToSource
+  return ((a === 0 && d === 0) || (b === 0 && c === 0)) &&
+    Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d)) <= 1
+    ? CROP_TILE_EDGE ** 2 / 64
+    : CROP_TILE_EDGE
+}
 export interface CropRectangle {
   readonly left: number
   readonly top: number
@@ -21,7 +30,7 @@ function validateTile(geometry: CropGeometry, tile: CropRectangle): void {
     tile.top < 0 ||
     tile.width < 1 ||
     tile.height < 1 ||
-    tile.width > CROP_TILE_EDGE ||
+    tile.width > (tile.height <= 64 ? cropBandWidth(geometry) : CROP_TILE_EDGE) ||
     tile.height > CROP_TILE_EDGE ||
     tile.left + tile.width > geometry.width ||
     tile.top + tile.height > geometry.height

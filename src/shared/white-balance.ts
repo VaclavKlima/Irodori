@@ -101,7 +101,15 @@ export function validateWhiteBalanceProfile(profile: WhiteBalanceProfile): void 
     profile.asShotGains.some((v) => !Number.isFinite(v) || v <= 0)
   )
     throw new Error('Invalid camera white-balance gains.')
-  for (const t of [2000, 4000, 6500, 25000])
+  const [minimum, maximum] = profile.ranges.kelvin
+  if (
+    ![minimum, maximum].every(
+      (v) => Number.isInteger(v) && v >= 2000 && v <= 25000 && v % 50 === 0,
+    ) ||
+    minimum > maximum
+  )
+    throw new Error('Invalid camera temperature range.')
+  for (const t of [minimum, 4000, 6500, maximum])
     for (const tint of [-100, 100]) customGains(profile, t, tint)
 }
 export function estimateWhiteBalance(profile: WhiteBalanceProfile): {
@@ -116,7 +124,7 @@ export function estimateWhiteBalance(profile: WhiteBalanceProfile): {
     uv = [(4 * xyz[0]) / d, (6 * xyz[1]) / d]
   let kelvin = 6500,
     distance = Infinity
-  for (let t = 2000; t <= 25000; t += 50) {
+  for (let t = profile.ranges.kelvin[0]; t <= profile.ranges.kelvin[1]; t += 50) {
     const p = locusUv(t),
       candidate = Math.hypot(p[0] - uv[0], p[1] - uv[1])
     if (candidate < distance) {
@@ -142,6 +150,9 @@ export function whiteBalanceMatrix(
   if (!value || value.mode === 'as-shot') return null
   validateWhiteBalance(value)
   if (!profile) throw new Error('White balance is unavailable for this camera.')
+  const [minimum, maximum] = profile.ranges.kelvin
+  if (value.kelvin < minimum || value.kelvin > maximum)
+    throw new Error(`This camera requires a temperature of ${minimum}–${maximum} K.`)
   const gains = customGains(profile, value.kelvin, value.tint).map(
     (v, i) => v / profile.asShotGains[i],
   )

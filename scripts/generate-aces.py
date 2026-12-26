@@ -528,9 +528,35 @@ wg += 'fn acesMath(index:u32)->vec2f {\n  let pair=acesData.values[' + str(preci
 # The compensated canonical path owns accurate atan2. Interactive binary32
 # policies retain their separately generated native atan2 and existing versions.
 canonical_precision = (ROOT / 'scripts/aces-precision.wgsl').read_text()
+normal_product = '  // A nonzero rounding residual'
+assert canonical_precision.count(normal_product) == 1
+# Keep the separately evaluated preview experiment byte-for-byte unchanged.
+canonical_precision = canonical_precision.replace(normal_product, '''  // For two normal operands the exact product unit is 2^(ax+bx-300).
+  // At ax+bx >= 174 this unit is normal. The signed significand residual
+  // fits in 24 bits, so conversion is exact and scaling only moves exponent
+  // bits. Handle zero explicitly; all other cases use the full path below.
+  let e=ax+bx;
+  if((min(ax,bx)>0u)&(max(ax,bx)<255u)&(e>=174u)&(px<255u)){
+    let m=((ab&0x7fffffu)|0x800000u)*((bb&0x7fffffu)|0x800000u);
+    let r=bitcast<i32>(m-(((pb&0x7fffffu)|0x800000u)<<(px+150u-e)));
+    let bits=bitcast<u32>(f32(r))+((e-300u)<<23u);
+    return bitcast<f32>(select(bits^((ab^bb)&0x80000000u),0u,r==0));
+  }
+''' + normal_product)
 assert canonical_precision.count('fn acesAtan2Degrees(') == 1
 assert canonical_precision.count('wrap_to_360(acesAtan2Degrees(Aab.z,Aab.y))') == 1
 wg += canonical_precision
+
+# Force a binary32 observation before the next compensated operation.
+# Normal values and signed zero are already representable; retain the
+# reference decomposition for subnormals. Leave interactive policies alone.
+round_body = 'let p=frexp(v);return ldexp(p.fract,p.exp);'
+assert wg.count(round_body) == 1
+wg = wg.replace(round_body, '''
+  let u=bitcast<u32>(v);
+  if((u&0x7fffffffu)>=0x800000u || (u&0x7fffffffu)==0u){return v;}
+  let p=frexp(v);return ldexp(p.fract,p.exp);
+''')
 
 # Matrices are filled by the generated CPU port, not independently tuned.
 wg_header = header + "import { acesPrecisionWgsl } from './aces-precision-wgsl'\nimport { AP0_TO_AP1, AP1_TO_AP0 } from './aces-core'\nconst matrix=(m:number[][])=>'mat3x3f('+m.map(r=>'vec3f('+r.map(v=>String(v).includes('.')?String(v):v+'.0').join(',')+')').join(',')+')'\nconst acesMatrices='const AP0_TO_AP1='+matrix(AP0_TO_AP1)+';\\nconst AP1_TO_AP0='+matrix(AP1_TO_AP0)+';'\n"

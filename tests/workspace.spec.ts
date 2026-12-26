@@ -139,12 +139,20 @@ test('starts the built desktop application with its isolated preload bridge', as
     return {
       info: await irodori.getAppInfo(),
       keys: Object.keys(irodori),
+      // The isolated editor has no selected RAW and cannot authorize a draft.
+      inactiveFit: await irodori.editFit(crypto.randomUUID(), {
+        serial: 1,
+        revision: 1,
+        exposureEv: 1,
+        whiteBalance: { mode: 'as-shot' },
+      }),
       hasRequire: 'require' in window,
       hasProcess: 'process' in window,
     }
   })
   expect(bridge).toEqual({
     info: { version: nativeInfo.version, platform: nativeInfo.platform },
+    inactiveFit: null,
     keys: [
       'getAgentSession',
       'connectAgent',
@@ -271,6 +279,7 @@ test('starts the built desktop application with its isolated preload bridge', as
       'onFlushEdits',
       'getPhotoStatistics',
       'getEdits',
+      'getEditRecipe',
       'getEditCapabilities',
       'getEditingGuidance',
       'getPhotoPresentationContext',
@@ -310,12 +319,18 @@ test('starts the built desktop application with its isolated preload bridge', as
       'getEditSaveStatus',
       'dismissEditSaveFailure',
       'listPhotos',
+      'getEditedView',
+      'saveEditedView',
+      'prepareIdleView',
       'requestHdrPreview',
       'requestEditingPreview',
       'requestComparisonPreview',
       'requestCropPreview',
       'requestFullPreview',
       'releaseFullPreview',
+      'updateFitViewport',
+      'editFit',
+      'onInteractiveFit',
       'onHdrFirstSurface',
       'releaseHdrFirstSurface',
       'getHdrMaskBackend',

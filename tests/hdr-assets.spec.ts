@@ -15,6 +15,7 @@ import {
   validateHdrAsset,
   validateHdrStrip,
 } from '../src/renderer/src/preview/hdr-stream'
+import { readPreparedMaskStrips } from '../src/renderer/src/preview/prepared-mask-upload'
 import type { HdrWorkingAsset } from '../src/shared/hdr'
 import {
   validateHdrSource,
@@ -229,6 +230,52 @@ test('HDR upload streams validate fragmented bytes and cancel incomplete or supe
     ).rejects.toThrow('Invalid HDR sample')
   } finally {
     globalThis.fetch = originalFetch
+  }
+})
+
+test('prepared HDR credits verify in order, cancel stalled damage and drain on supersession', async () => {
+  const width = 8,
+    height = 201
+  const pixels = new Float32Array(width * height * 4)
+  for (let i = 0; i < pixels.length; i += 4) pixels.set([i, 0, 0, 1], i)
+  const bytes = Buffer.from(pixels.buffer)
+  const file = { ...workingAsset(bytes, width, height), url: 'https://irodori.invalid/candidate' }
+  const fetch = globalThis.fetch
+  const controller = new AbortController()
+  const read = () => readPreparedMaskStrips(file, width, height, 4, controller.signal, 3)
+  const headers = { 'Content-Length': String(bytes.length) }
+  try {
+    globalThis.fetch = async () => new Response(bytes, { headers })
+    const seen = []
+    for await (const strip of read()) {
+      seen.push(strip.row)
+      expect(new Float32Array(strip.bytes.buffer)[0]).toBe(4 * width * strip.row)
+    }
+    expect(seen).toEqual([0, 64, 128, 192])
+    const pending = read()
+    await pending.next()
+    controller.abort(new Error('Superseded'))
+    await expect(pending.next()).rejects.toThrow('Superseded')
+    let cancelled = false
+    globalThis.fetch = async () =>
+      new Response(
+        new ReadableStream({
+          start(stream) {
+            const damaged = bytes.slice(0, width * 64 * 16)
+            damaged[0] ^= 1
+            stream.enqueue(damaged)
+          },
+          cancel() {
+            cancelled = true
+          },
+        }),
+        { headers },
+      )
+    const stalled = readPreparedMaskStrips(file, width, height, 4, new AbortController().signal, 3)
+    await expect(stalled.next()).rejects.toThrow('Damaged prepared mask strip')
+    expect(cancelled).toBe(true)
+  } finally {
+    globalThis.fetch = fetch
   }
 })
 

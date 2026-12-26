@@ -359,7 +359,9 @@ test('damaged disposable coverage releases its cache reservation and explicit re
   const f = await fixture()
   try {
     const first = await f.service.prepare(f.request())
-    await writeFile(f.cachePath(), Buffer.from('changed'))
+    const changed = Buffer.from(first.coverages[maskId].pngBase64, 'base64')
+    changed[changed.length - 1] ^= 1
+    await writeFile(f.cachePath(), changed)
     await expect(f.service.prepare(f.request())).rejects.toThrow()
     expect(f.reserved()).toBe(0)
     const retry = await f.service.prepare(f.request())

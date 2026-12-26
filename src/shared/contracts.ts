@@ -93,7 +93,7 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
   requestDepthBlurFrame(
     target: import('./depth-blur').DepthTarget,
     token: string,
-    rendition: 'sdr' | 'hdr',
+    rendition: 'sdr' | 'hdr' | 'draft-source',
     reservation?: import('./resource-policy').ManagedImageBytes,
   ): Promise<DisplayPreview>
   releaseDepthBlur(photoId: string, draftId: string): Promise<void>
@@ -201,6 +201,14 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
     request: HdrAnalysisRequest,
   ): Promise<HdrPhotoStatistics>
   getEdits(photoId: string): Promise<EditState>
+  getEditRecipe(
+    photoId: string,
+  ): Promise<
+    Pick<
+      EditState,
+      'photoId' | 'revision' | 'settings' | 'heic' | 'hdrJpeg' | 'whiteBalanceProfile'
+    >
+  >
   getEditCapabilities(): Promise<import('./edits').EditCapabilities>
   getEditingGuidance(
     request: import('./agent-guidance').EditingGuidanceRequest,
@@ -332,6 +340,7 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
     patch: EditPatch,
     expectedRevision: number,
     token?: string,
+    fit?: import('./edited-view').FitEditIntent,
   ): Promise<EditState>
   getEditHistory(photoId: string): Promise<EditHistory>
   undoEdit(photoId: string, expectedRevision: number): Promise<EditState>
@@ -366,6 +375,24 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
   getEditSaveStatus(): Promise<import('./status-bar').EditSaveStatus>
   dismissEditSaveFailure(attempt: number): Promise<void>
   listPhotos(offset?: number): Promise<PhotoPage>
+  getEditedView(
+    ref: import('./edited-view').EditedViewRef,
+    exactOnly?: boolean,
+  ): Promise<import('./edited-view').EditedViewLookup | null>
+  saveEditedView(
+    ref: import('./edited-view').EditedViewRef,
+    pixels: Uint8Array,
+    bins?: Uint32Array,
+    provisional?: true,
+  ): Promise<void>
+  prepareIdleView(
+    parent: string,
+    photoId: string,
+    revision: number,
+    token: string,
+    reservation: import('./resource-policy').ManagedImageBytes,
+    toggle?: string,
+  ): Promise<HdrPreview | null>
   requestHdrPreview(
     photoId: string,
     requestId: string,
@@ -373,7 +400,21 @@ export interface IrodoriApi extends NativeHdrMaskBridge, AgentApi, DesktopUpdate
     mode?: 'sdr' | 'hdr',
     firstSurface?: import('./hdr-first-surface').HdrFirstSurfaceRequest,
     rendererReservation?: import('./resource-policy').ManagedImageBytes,
+    fit?: import('./edited-view').FitViewport,
   ): Promise<HdrPreview | null>
+  onInteractiveFit(
+    listener: (offer: import('./edited-view').InteractiveFit) => void,
+    sourceReady?: (source: import('./edited-view').FitSourceReady) => void,
+  ): () => void
+  updateFitViewport(
+    requestId: string,
+    extent: Pick<import('./edited-view').FitViewport, 'viewport' | 'dpr'>,
+  ): Promise<void>
+  fitGesture(requestId: string, active: boolean): Promise<void>
+  editFit(
+    requestId: string,
+    edit: import('./edited-view').FitEdit,
+  ): Promise<import('./edited-view').InteractiveFit | null>
   onHdrFirstSurface(
     listener: (offer: import('./hdr-first-surface').HdrFirstSurfaceOffer) => void,
   ): () => void
@@ -502,6 +543,8 @@ export interface HdrPreview extends Omit<FullPreview, 'format'> {
 export type DisplayPreview = FullPreview | HdrPreview
 
 export interface FullPreview {
+  /** The selected prepared RAW can reopen its pre-point parent for Fit edits. */
+  editableTextureFit?: true
   preparedMaskStack?: {
     readonly key: string
     readonly consumed: 'global-and-local-point-v1'
@@ -671,7 +714,7 @@ export interface LibraryEvent {
   editsChanged?: { photoId: string; revision: number; followAgent?: boolean }
   lensChanged?: { photoId: string; revision: number }
   geometryChanged?: { photoId: string; revision: number }
-  sourceChanged?: { photoId: string; revision: number }
+  sourceChanged?: { photoId: string; revision: number; rasterOverlayOnly?: true }
   sessionId?: string
   libraryChanged?: boolean
   tasksChanged?: boolean

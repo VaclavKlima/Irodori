@@ -8,6 +8,8 @@ import { foregroundTest } from './foreground'
 import { importPhotos } from './import.helpers'
 import { maximizeEditorOnMonitor } from './editor-native-window.helpers'
 import { focusPreviewWindow } from './preview-pan.helpers'
+import { destroyMainPreviewDevice } from './hdr-device-loss.helpers'
+import { activateButton } from './button.helpers'
 import {
   installRawHalfRecoveryProbe,
   armPendingRecoveryDeparture,
@@ -216,6 +218,157 @@ async function retainedState(page: Page) {
     }
   })
 }
+
+test(
+  'a late simulated Retina change during native readback redraws at the new scale',
+  foregroundTest('Hold the real readback fence while changing only the observed DPR.'),
+  async ({ irodori: { app, page } }, info) => {
+    test.setTimeout(120000)
+    await installRawHalfRecoveryProbe(page)
+    await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
+    await importPhotos(app, page, [fixture], false)
+    const raw = (await page.evaluate(() => window.irodori.listPhotos())).photos[0]
+    const main = page.getByTestId('main-preview')
+    await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
+    await page.evaluate(({ id, parameters }) => window.irodori.updateEdits(id, parameters, 0), {
+      id: raw.id,
+      parameters,
+    })
+    await normal(page)
+    const viewport = await page
+      .getByTestId('preview-viewport')
+      .evaluate((c) => [c.clientWidth, c.clientHeight])
+    const samples = []
+    try {
+      for (const [zoom, scale] of [
+        ['1', 1],
+        ['fit', 2],
+      ] as const) {
+        await recoveryProbeAction(page, 'armReadback')
+        await page.getByLabel('Preview zoom', { exact: true }).selectOption(zoom)
+        await expect.poll(async () => (await recoveryProbeState(page)).mapped).toBe(true)
+        const held = (await recoveryProbeState(page)).heldSerial!
+        await page.evaluate(
+          (scale) =>
+            Object.defineProperty(window, 'devicePixelRatio', {
+              configurable: true,
+              value: scale,
+            }) && true,
+          scale,
+        )
+        await recoveryProbeAction(page, 'release')
+        await expect.soft
+          .poll(
+            () =>
+              main
+                .evaluate((el) => {
+                  const d = el.dataset
+                  const record = JSON.parse(d.recoverySnapshot ?? '{}')
+                  return [
+                    record.serial,
+                    record.width,
+                    record.height,
+                    d.completedEditSerial === d.requestedSerial,
+                  ]
+                })
+                .then(([serial, w, h, complete]) => [serial > held, w, h, complete]),
+            { timeout: 5000 },
+          )
+          .toEqual([true, viewport[0] * scale, viewport[1] * scale, true])
+        samples.push(
+          await main.evaluate((el: HTMLCanvasElement) => ({
+            width: el.width,
+            height: el.height,
+            serial: el.dataset.completedEditSerial,
+            target: el.dataset.targetGeneration,
+          })),
+        )
+      }
+      expect(await page.getByTestId('preview-gpu-error').count()).toBe(0)
+    } finally {
+      info.annotations.push({ type: 'retina', description: JSON.stringify({ viewport, samples }) })
+      await page.evaluate(() => Reflect.deleteProperty(window, 'devicePixelRatio'))
+      await recoveryProbeAction(page, 'close')
+    }
+  },
+)
+
+// Normal editor policy is explicit failure and Retry GPU, not the
+// experimental CPU recovery proposal measured separately below.
+for (const transition of [false, true])
+  test(
+    `strict RAW Retry GPU with ${transition ? 'a target transition' : 'a stable target'}`,
+    foregroundTest(
+      'Destroy the configured WebGPU device and retry on the actual foreground monitor.',
+    ),
+    async ({ irodori: { app, page } }, info) => {
+      test.setTimeout(120000)
+      await page.evaluate(() => window.irodori.setPreviewPreference('sdr'))
+      await importPhotos(app, page, [fixture], false)
+      const raw = (await page.evaluate(() => window.irodori.listPhotos())).photos[0]
+      const main = page.getByTestId('main-preview')
+      await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
+      const saved = await page.evaluate(
+        ({ id, parameters }) => window.irodori.updateEdits(id, parameters, 0),
+        { id: raw.id, parameters },
+      )
+      await expect(main).toHaveAttribute('data-presented-settings-revision', String(saved.revision))
+      await expectedEdits(page)
+      const before = await page.evaluate(() => window.irodori.getDisplayState())
+      const source = await main.getAttribute('data-presented-source-identity')
+      const loss = await destroyMainPreviewDevice(page)
+      try {
+        const error = page.getByTestId('preview-gpu-error')
+        await expect(error).toBeVisible({ timeout: 30000 })
+        await expect(error).toHaveAttribute('role', 'alert')
+        await expect(main).not.toHaveAttribute('data-backend', /canvas2d/)
+        await expect(main).not.toHaveAttribute('data-editing', 'ready')
+        if (transition) {
+          await page.evaluate(() => window.irodori.setPreviewPreference('hdr'))
+          await expect(page.getByTestId('edited-view')).toBeHidden()
+          await expect(page.getByTestId('retained-preview')).toBeHidden()
+        }
+        await loss.evaluate((o) => o.restore())
+        await activateButton(error.getByRole('button', { name: 'Retry GPU', exact: true }))
+        await expect(main).toHaveAttribute('data-editing', 'ready', { timeout: 60000 })
+        await expect(main).toHaveAttribute('data-backend', 'webgpu-hdr')
+        await expect(main).toBeVisible()
+        await expect(main).toHaveAttribute(
+          'data-presented-settings-revision',
+          String(saved.revision),
+        )
+        await expectedEdits(page)
+        await expect
+          .poll(() =>
+            main.evaluate(
+              async (el) =>
+                el.dataset.targetGeneration ===
+                String((await window.irodori.getDisplayState()).generation),
+            ),
+          )
+          .toBe(true)
+        const target = await page.evaluate(() => window.irodori.getDisplayState())
+        const after = await main.getAttribute('data-presented-source-identity')
+        info.annotations.push({
+          type: 'retry',
+          description: JSON.stringify({
+            before: before.generation,
+            after: target.generation,
+            reused: source === after,
+            mode: target.mode,
+          }),
+        })
+        expect(target.requested).toBe(transition ? 'hdr' : 'sdr')
+        expect(after?.split(':').at(-1)).toBe(source?.split(':').at(-1))
+        expect(
+          (await page.evaluate((id) => window.irodori.getEditHistory(id), raw.id)).revision,
+        ).toBe(saved.revision)
+      } finally {
+        await loss.evaluate((o) => o.restore())
+        await loss.dispose()
+      }
+    },
+  )
 
 for (const mode of ['sdr', 'hdr'] as const)
   test(

@@ -62,6 +62,7 @@ interface Held {
   busy: boolean
   inspections: Map<string, AbortController>
   frameToken?: string
+  sourceToken?: string
   overlayToken?: string
 }
 interface Owner {
@@ -99,6 +100,8 @@ export class DepthBlurService {
     o.abort.abort()
     if (o.draft?.frameToken)
       void this.track(this.deps.frames.release(o.draft.frameToken)).catch(() => {})
+    if (o.draft?.sourceToken)
+      void this.track(this.deps.frames.release(o.draft.sourceToken)).catch(() => {})
     if (o.draft?.overlayToken)
       void this.track(this.deps.frames.release(o.draft.overlayToken)).catch(() => {})
     if (o.draft?.shown) this.deps.show(o.photoId, null)
@@ -167,6 +170,10 @@ export class DepthBlurService {
     if (source.processing.revision !== revision) throw new Error('The photograph revision changed.')
     if ((await hashFile(source.path, signal)) !== sourceHash)
       throw new Error('The original photograph differs from its registered content fingerprint.')
+    // exportSource has already read and verified an active saved base.
+    // Keep that one immutable payload for the draft, never for the
+    // pre-blur geometry request or for another revision.
+    const verified = source.processing.depthBlur
     delete source.processing.depthBlur
     const context = await this.deps.previews.contextFrozen(source, signal, () =>
       this.check(o, revision),
@@ -185,7 +192,19 @@ export class DepthBlurService {
         saved.base.photoHeight !== height
       )
         throw new Error('The saved map no longer matches the original photograph.')
-      render = { edit: structuredClone(saved), words: this.deps.saved(o.photoId, saved.base) }
+      const base = verified?.edit.base
+      const words =
+        verified &&
+        base?.hash === saved.base.hash &&
+        base.sourceHash === sourceHash &&
+        base.width === saved.base.width &&
+        base.height === saved.base.height &&
+        base.photoWidth === width &&
+        base.photoHeight === height &&
+        base.model === saved.base.model
+          ? verified.words
+          : this.deps.saved(o.photoId, saved.base)
+      render = { edit: structuredClone(saved), words }
     } else {
       const admission = await this.deps.admission(signal)
       depthAllocation(admission, width * height * 24 + 512 * 1024 ** 2, 768 * 1024 ** 2)
@@ -468,49 +487,63 @@ export class DepthBlurService {
   frame(
     target: DepthTarget,
     token: string,
-    rendition: 'sdr' | 'hdr',
+    rendition: 'sdr' | 'hdr' | 'draft-source',
     reservation?: ManagedImageBytes,
   ) {
-    const o = this.slot
-    const d = o?.draft
+    // The upstream projection contains neither controls nor strokes. Like
+    // the map reader it can follow a newer generation of this same draft.
+    // A native Photo reply still belongs to exactly one generation.
+    const projection = rendition === 'draft-source'
+    const { o, d } = this.visible(target)
     if (
-      !o ||
-      !d ||
-      !target ||
-      (!d.shown && o.owner !== 'editor') ||
-      target.photoId !== o.photoId ||
-      target.draftId !== o.id ||
-      target.expectedRevision !== d.state.expectedRevision ||
-      target.gridIdentity !== d.state.gridIdentity ||
-      target.generation !== d.state.generation ||
+      (!projection && target.generation !== d.state.generation) ||
       d.state.view !== 'photo' ||
       !validDepthId(token) ||
-      (rendition !== 'sdr' && rendition !== 'hdr')
+      (rendition !== 'sdr' && rendition !== 'hdr' && !projection)
     )
       throw new Error('The requested Depth Blur photo preview is stale.')
-    const previous = d.frameToken
-    d.frameToken = token
+    if (
+      projection &&
+      (o.owner !== 'editor' || d.source.processing.processing !== 'hdr-v1' || !reservation)
+    )
+      throw new Error('Depth Photo projection requires an active linear Editor source.')
+    const slot = projection ? 'sourceToken' : 'frameToken'
+    const previous = d[slot]
+    d[slot] = token
     return this.track(
       (async () => {
         if (previous) await this.deps.frames.release(previous)
         await this.check(o, target.expectedRevision)
         const render = this.current(d)
-        const options = {
-          ...d.source.processing,
-          depthBlur: activeDepth(render.edit) ? render : undefined,
-        }
+        // Lens/retouch remain upstream. The transient renderer must run
+        // Depth before Detail, crop, global controls and the ordered masks.
+        const options = projection
+          ? {
+              ...d.source.processing,
+              depthBlur: undefined,
+              noiseReduction: undefined,
+              detailSharpening: undefined,
+              crop: undefined,
+              upscaling: undefined,
+              adjustments: neutralAdjustments,
+            }
+          : {
+              ...d.source.processing,
+              depthBlur: activeDepth(render.edit) ? render : undefined,
+            }
         const preview = await this.deps.frames.requestFrozen(
           o.photoId,
           token,
           options,
-          options.processing === 'hdr-v1' ? rendition : 'sdr',
+          options.processing === 'hdr-v1' && rendition !== 'sdr' ? 'hdr' : 'sdr',
           reservation,
           o.abort.signal,
         )
         if (
           o.abort.signal.aborted ||
-          d.frameToken !== token ||
-          d.state.generation !== target.generation
+          d[slot] !== token ||
+          d.state.view !== 'photo' ||
+          (!projection && d.state.generation !== target.generation)
         ) {
           await this.deps.frames.release(token)
           throw new Error('Depth Blur photo preview was superseded.')

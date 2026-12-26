@@ -73,13 +73,18 @@ export function usePreviewAnalysis(
       queue.close()
     }
   }, [frame, identity, masks, masked, onMask, activity])
-  const key = useMemo(() => JSON.stringify(parameters), [parameters])
+  // Masked rasters use the presenter's GPU histogram and clipping. Do not
+  // serialize their (potentially large) planes for a worker we never start.
+  const key = useMemo(
+    () => (frame && !masked ? JSON.stringify(parameters) : undefined),
+    [frame, masked, parameters],
+  )
   useEffect(() => {
-    if (!masked) histogram.current?.update(JSON.parse(key), !gesturing)
+    if (key) histogram.current?.update(JSON.parse(key), !gesturing)
   }, [frame, identity, key, gesturing, masked])
   useEffect(() => {
     onMask(undefined)
-    if (!masked) clipping.current?.update(JSON.parse(key), !gesturing)
+    if (key) clipping.current?.update(JSON.parse(key), !gesturing)
   }, [frame, identity, key, masks, gesturing, onMask, masked])
   return !masked && frame && failure?.identity === identity ? failure.message : undefined
 }

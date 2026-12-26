@@ -1,11 +1,20 @@
 import type { WhiteBalanceProfile } from '../../shared/white-balance'
 import type { DisplayTransform } from '../../shared/adjustments'
 // LibRaw 0.22.1 processing policy adapted under CDDL-1.0. See third_party/libraw.
-import { cameraProfile } from '../processing/cameras'
+import { verifiedBayerMode } from '../processing/cameras'
 
 /** Sensor getters shared by live LibRaw and validated native snapshots. */
 export interface RawSensorReader {
-  getIParams(): { normalized_make: string; normalized_model: string }
+  getIParams(): {
+    normalized_make: string
+    normalized_model: string
+    raw_count?: number
+    dng_version?: number
+  }
+  unpackFunctionName(): string
+  getRawPitch(): number
+  getRawHeight(): number
+  getCamXyz?(row: number, column: number): number
   getColors(): number
   getIsFoveon(): boolean
   getPixelAspect(): number
@@ -44,21 +53,10 @@ export interface RawSource {
 
 /** Only enable camera models whose Bayer output has been compared against LibRaw. */
 export function readGpuSource(decoder: RawSensorReader, hdr = false): RawSource | null {
-  const camera = decoder.getIParams()
-  const profile = cameraProfile(camera.normalized_make, camera.normalized_model)
-  if (
-    !profile?.gpu ||
-    decoder.getColors() !== profile.gpu.colors ||
-    decoder.getIsFoveon() ||
-    decoder.getPixelAspect() !== profile.gpu.pixelAspect ||
-    decoder.getCblack(4) !== 0 ||
-    decoder.getCblack(5) !== 0
-  )
-    return null
+  if (!verifiedBayerMode(decoder, true)) return null
   const pixels = decoder.getRawImage()
   if (!pixels) return null
   const cfa = [decoder.color(0, 0), decoder.color(0, 1), decoder.color(1, 0), decoder.color(1, 1)]
-  if (cfa.join() !== profile.gpu.cfa.join()) return null
   const black = [0, 1, 2, 3].map((c) => decoder.getBlackLevel(c))
   const wb = [0, 1, 2, 3].map((c) => decoder.getCamMul(c))
   const matrix = [0, 1, 2].flatMap((r) => [0, 1, 2, 3].map((c) => decoder.getRgbCam(r, c)))

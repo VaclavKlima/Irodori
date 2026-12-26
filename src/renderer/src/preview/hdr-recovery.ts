@@ -94,6 +94,12 @@ export class HdrRecovery {
     return this.committed?.snapshot
   }
 
+  /** Synchronous borrow only; a later commit can reuse the previous plane. */
+  pixelsFor(serial: number) {
+    const frame = this.committed
+    if (frame?.snapshot.presentationSerial === serial) return new Uint8Array(frame.pixels.buffer)
+  }
+
   /** Existing owners remain charged until a differently sized replacement commits. */
   reservation(width: number, height: number): HdrRecoveryReservation {
     const cpuBytes =

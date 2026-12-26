@@ -1,16 +1,23 @@
 import { expect, test } from '@playwright/test'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { Writable } from 'node:stream'
 import sharp from 'sharp'
 import { FullPreviews, PREVIEW_VERSION } from '../src/main/full-previews'
+import { EditedViewCache } from '../src/main/edited-view-cache'
 import { attestAndFeedCpuMaskSource } from '../src/main/native-cpu-input'
 import {
   NativeMaskController,
   type PreparedHdrSourceLease,
 } from '../src/main/native-mask-controller'
 import { PreviewEngine } from '../src/main/preview-engine'
+import { DepthParentIntegrityError } from '../src/main/preview-types'
+import {
+  validateWorkingAsset,
+  WorkingAssetIntegrityError,
+  workingSourceIdentity,
+} from '../src/main/working-assets'
 import type {
   FullPreviewProcessor,
   FullPreviewResult,
@@ -51,8 +58,201 @@ async function writeFrame(
 }
 
 const ids = ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)]
+
+test('exact-only speculation never opens, removes or promotes a provisional disk body', async () => {
+  const directory = test.info().outputPath('provisional')
+  const cache = new EditedViewCache(directory, 1024)
+  const refs = ids.map((photoId) => ({ photoId, key: ids[1], width: 8, height: 8 }))
+  const pixels = new Uint8Array(512).fill(11)
+  await cache.put(refs[0], pixels, 1024, undefined, true)
+  const path = join(directory, (await readdir(directory))[0])
+  await rename(path, path + '.busy')
+  expect(await cache.get(refs[0], true)).toBeNull()
+  await rename(path + '.busy', path)
+  expect((await cache.get(refs[0]))?.pixels).toEqual(Buffer.from(pixels))
+  await cache.put(refs[1], pixels, 1024)
+  expect(await cache.get(refs[0], true)).toBeNull()
+  await cache.put(refs[2], pixels, 1024)
+  expect(await cache.get(refs[0])).toBeNull()
+  expect((await cache.get(refs[1], true))?.pixels).toEqual(Buffer.from(pixels))
+})
 const original = (id: string) =>
   ids.includes(id) ? resolve('tests/fixtures/sony-zv1.ARW') : undefined
+
+test('finished views bind optional histogram counts to the same checksum and disk budget', async () => {
+  const root = test.info().outputPath('views-with-bins')
+  const create = () =>
+    new FullPreviews(
+      root,
+      original,
+      {
+        renderFull: (_, directory) => writeFrame(directory),
+        close: async () => {},
+      },
+      32768,
+    )
+  let previews = create()
+  const ref = { photoId: ids[0], key: ids[1], width: 8, height: 8 }
+  const pixels = Buffer.alloc(512, 16)
+  const bins = new Uint32Array(3 * 512)
+  bins[3] = bins[514] = bins[1028] = 65536
+  await previews.open()
+  try {
+    await previews.saveEditedView(ref, pixels)
+    await expect(previews.saveEditedView(ref, pixels, bins.subarray(1))).rejects.toThrow(/size/)
+    const invalid = bins.slice()
+    invalid[3]--
+    await expect(previews.saveEditedView(ref, pixels, invalid)).rejects.toThrow(/counts/)
+    expect((await previews.getEditedView(ref))?.bins).toBeUndefined()
+    await previews.saveEditedView(ref, pixels, bins)
+    await previews.close()
+    previews = create()
+    await previews.open()
+    expect(await previews.getEditedView(ref)).toEqual({ pixels, bins })
+    const directory = join(root, 'edited-views')
+    const paths = await readdir(directory)
+    expect(paths).toHaveLength(1)
+    const file = join(directory, paths[0])
+    const body = await readFile(file)
+    expect(body.byteLength).toBe(pixels.byteLength + bins.byteLength)
+    body[pixels.byteLength] ^= 1
+    await writeFile(file, body)
+    expect(await previews.getEditedView(ref)).toBeNull()
+    expect(await readdir(directory)).toEqual([])
+  } finally {
+    await previews.close()
+  }
+})
+
+test('a navigation Fit survives restart, yields to a finished view and cannot impersonate one', async () => {
+  const root = test.info().outputPath('fit-views')
+  const create = () =>
+    new FullPreviews(
+      root,
+      original,
+      {
+        renderFull: (_, directory) => writeFrame(directory),
+        close: async () => {},
+      },
+      8192,
+    )
+  let previews = create()
+  const ref = { photoId: ids[0], key: ids[1], width: 8, height: 8 }
+  const draft = Buffer.alloc(512, 12)
+  const exact = Buffer.alloc(512, 24)
+  const directory = join(root, 'edited-views')
+  await previews.open()
+  try {
+    await previews.saveEditedView(ref, draft, undefined, true)
+    await previews.close()
+    previews = create()
+    await previews.open()
+    // The speculative caller must stop here, even with ample budget to
+    // prepare the opposite eye. A true miss remains eligible for work.
+    expect(await previews.getEditedView(ref, true)).toEqual({ provisional: true })
+    expect(await previews.getEditedView({ ...ref, key: ids[2] }, true)).toBeNull()
+    expect(await previews.getEditedView(ref)).toMatchObject({ pixels: draft, provisional: true })
+    expect(await previews.getEditedView({ ...ref, key: ids[2] })).toBeNull()
+    await previews.saveEditedView(ref, exact)
+    await previews.saveEditedView(ref, draft, undefined, true)
+    expect(await previews.getEditedView(ref, true)).toEqual({ pixels: exact })
+    expect((await previews.getEditedView(ref))?.pixels).toEqual(exact)
+    expect((await previews.getEditedView(ref))?.provisional).toBeUndefined()
+    expect(await readdir(directory)).toHaveLength(1)
+    const alt = { ...ref, photoId: ids[2] }
+    await previews.saveEditedView(alt, draft, undefined, true)
+    await previews.close()
+    const path = (await readdir(directory)).find((f) => f.endsWith('.fit16'))!
+    await rename(join(directory, path), join(directory, path.replace('.fit16', '.rgba16')))
+    previews = create()
+    await previews.open()
+    expect(await previews.getEditedView(alt)).toBeNull()
+    expect((await previews.getEditedView(ref))?.pixels).toEqual(exact)
+  } finally {
+    await previews.close()
+  }
+})
+
+test('a second version evicts a spare view before another photo’s only frame', async () => {
+  const root = test.info().outputPath('view-pressure')
+  const previews = new FullPreviews(
+    root,
+    original,
+    {
+      renderFull: (_, directory) => writeFrame(directory),
+      close: async () => {},
+    },
+    4096,
+  )
+  const first = { photoId: ids[0], key: ids[0], width: 8, height: 8 }
+  const other = { ...first, photoId: ids[1] }
+  const revised = { ...other, key: ids[1] }
+  const pixels = Buffer.alloc(512, 12)
+  await previews.open()
+  try {
+    await previews.saveEditedView(first, pixels, undefined, true)
+    await previews.saveEditedView(other, pixels)
+    await previews.saveEditedView(revised, pixels, undefined, true)
+    expect(await previews.getEditedView(other)).toBeNull()
+    await previews.saveEditedView(revised, pixels)
+    expect(await previews.getEditedView(first)).toMatchObject({ provisional: true, pixels })
+    expect(await previews.getEditedView(revised)).toEqual({ pixels })
+    await previews.beginRemoval(ids[0])
+    previews.endRemoval(ids[0], true)
+    expect(await previews.getEditedView(first)).toBeNull()
+    expect(await readdir(join(root, 'edited-views'))).toHaveLength(1)
+  } finally {
+    await previews.close()
+  }
+})
+
+test('finished views share the preview budget, reject corrupt bytes and leave on photo removal', async () => {
+  const root = test.info().outputPath('views')
+  const ref = (index: number) => ({ photoId: ids[0], key: ids[index], width: 8, height: 8 })
+  const create = () =>
+    new FullPreviews(
+      root,
+      original,
+      {
+        renderFull: (_, directory) => writeFrame(directory),
+        close: async () => {},
+      },
+      4096,
+    )
+  let previews = create()
+  await previews.open()
+  try {
+    const bytes = Buffer.alloc(512, 12)
+    await expect(previews.saveEditedView({ ...ref(0), key: '../unsafe' }, bytes)).rejects.toThrow()
+    await expect(previews.saveEditedView(ref(0), bytes.subarray(1))).rejects.toThrow()
+    await previews.saveEditedView(ref(0), bytes)
+    await previews.saveEditedView(ref(1), bytes)
+    expect((await previews.getEditedView(ref(0)))?.pixels).toEqual(bytes)
+    await previews.saveEditedView(ref(2), bytes)
+    expect(await previews.getEditedView(ref(1))).toBeNull()
+    expect(await previews.getEditedView({ ...ref(0), photoId: ids[1] })).toBeNull()
+    await previews.close()
+    previews = create()
+    await previews.open()
+    expect((await previews.getEditedView(ref(2)))?.pixels).toEqual(bytes)
+    const directory = join(root, 'edited-views')
+    const filename = (await readdir(directory)).find((name) =>
+      name.startsWith(`${ids[0]}-${ids[0]}-`),
+    )!
+    await writeFile(join(directory, filename), Buffer.alloc(512, 13))
+    expect(await previews.getEditedView(ref(0))).toBeNull()
+    const release = await previews.reserveRangeCoverageBytes(4096)
+    expect(await previews.getEditedView(ref(2))).toBeNull()
+    release()
+    await previews.saveEditedView(ref(2), bytes)
+    await previews.beginRemoval(ids[0])
+    await previews.saveEditedView(ref(1), bytes)
+    previews.endRemoval(ids[0], true)
+    expect(await readdir(directory)).toEqual([])
+  } finally {
+    await previews.close()
+  }
+})
 
 async function writeWorkingFrame(output: string): Promise<FullPreviewResult> {
   const data = new Float32Array(12 * 8 * 4).fill(0.25)
@@ -90,6 +290,63 @@ function cpuLeaseOptions(): ProcessingOptions {
     revision: 0,
   }
 }
+
+test('one adjacent lookahead yields to a real selection without replacing its editor lease', async () => {
+  const entered = cpuLeaseGate()
+  const root = test.info().outputPath('adjacent')
+  let count = 0
+  const cache = new FullPreviews(
+    root,
+    original,
+    {
+      async renderFull(_path, output, signal) {
+        if (++count === 2) {
+          entered.resolve()
+          await new Promise<void>((_, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('Cancelled idle preview')), {
+              once: true,
+            })
+          })
+        }
+        return writeWorkingFrame(output)
+      },
+      close: async () => {},
+    },
+    undefined,
+    async () => cpuLeaseOptions(),
+  )
+  const reservation = { ramBytes: 0, vramBytes: 0 }
+  await cache.open()
+  try {
+    const active = (await cache.requestHdr(ids[0], randomUUID()))!
+    const token = randomUUID()
+    const idle = cache.prepareIdleView(active.requestId, ids[1], 0, token, reservation)
+    const interrupted = expect(idle).rejects.toThrow(/cancel/i)
+    await entered.promise
+    expect(
+      await cache.prepareIdleView(active.requestId, ids[2], 0, randomUUID(), reservation),
+    ).toBeNull()
+    expect(cache.getDiagnostics().photoId).toBe(ids[0])
+    const current = (await cache.requestHdr(ids[2], randomUUID()))!
+    await interrupted
+    const next = (await cache.prepareIdleView(
+      current.requestId,
+      ids[1],
+      0,
+      randomUUID(),
+      reservation,
+    ))!
+    expect(next.photoId).toBe(ids[1])
+    expect(cache.getDiagnostics().photoId).toBe(ids[2])
+    await cache.release(next.requestId)
+    const switched = (await cache.requestHdr(ids[1], randomUUID()))!
+    expect(switched.linear.url).toBe(next.linear.url)
+    expect(count).toBe(4)
+  } finally {
+    await cache.close()
+  }
+})
+
 function cpuLeaseRequest(
   frame: HdrPreview,
   patch: Partial<PreparedHdrSourceRequest> = {},
@@ -1432,6 +1689,389 @@ function nativePreparationPolicy(ramMiB: number, revision: number) {
     revision,
   )
 }
+
+test('a generated HDR file removed before open or during strip validation is a typed miss', async () => {
+  const path = test.info().outputPath('generated.f32')
+  const bytes = Buffer.alloc(16 * 128 * 16)
+  const hdr = workingAsset(bytes, 16, 128)
+  const asset = {
+    hdr,
+    width: hdr.width,
+    height: hdr.height,
+    path,
+    byteLength: bytes.length,
+    sha256: hdr.sha256,
+    transform: srgbTransform,
+  }
+  const signal = new AbortController().signal
+  const read = () => validateWorkingAsset(asset, signal, new Uint8Array(bytes.length))
+  const missing = () => expect(read()).rejects.toMatchObject({ missing: true })
+  await missing()
+  await writeFile(path, bytes)
+  // Remove the file after the handle is open, as soon as the first verified
+  // strip is consumed. The open descriptor may still return every byte.
+  const strips = hdr.strips
+  const { unlinkSync } = await import('node:fs')
+  Object.defineProperty(strips, Symbol.iterator, {
+    value: function* () {
+      yield strips[0]
+      unlinkSync(path)
+      yield strips[1]
+    },
+    configurable: true,
+  })
+  await missing()
+  Reflect.deleteProperty(strips, Symbol.iterator)
+  await writeFile(path, Buffer.alloc(bytes.length, 7))
+  await expect(read()).rejects.toBeInstanceOf(WorkingAssetIntegrityError)
+  await expect(read()).rejects.toThrow(/damaged.*strip/i)
+  const cancelled = new AbortController()
+  cancelled.abort()
+  await rm(path)
+  await expect(validateWorkingAsset(asset, cancelled.signal)).rejects.toBe(cancelled.signal.reason)
+})
+
+test('only a typed missing Depth parent retries; a pinned replacement and original errors survive', async () => {
+  const cache = new FullPreviews(test.info().outputPath('parent-owner'), original, {
+    renderFull: (_, directory) => writeFrame(directory),
+    close: async () => {},
+  })
+  const options = nativePreparationOptions()
+  options.workingOnly = true
+  const key = workingSourceIdentity(ids[0], options, true)
+  options.depthBlur = {} as NonNullable<ProcessingOptions['depthBlur']>
+  const entry = () => ({
+    id: ids[0],
+    sourceKey: key,
+    path: 'generated',
+    pins: 1,
+    invalid: false,
+    linear: { hdr: { source: { highlightBlend: true }, maskGeometry: {} } },
+  })
+  const entries = new Map<string, ReturnType<typeof entry>>()
+  Object.assign(cache, { entries })
+  try {
+    for (const reason of ['ENOENT', 'EACCES', 'GPU device lost', 'cancelled', 'budget refused']) {
+      const current = entry()
+      entries.set(key, current)
+      const error = Object.assign(new Error(reason), { code: reason })
+      let calls = 0
+      await expect(
+        cache['withDepthParent'](ids[0], options, false, async (input) => {
+          calls++
+          expect(input.rawDepthParent?.key).toBe(key)
+          throw error
+        }),
+      ).rejects.toBe(error)
+      expect(calls).toBe(1)
+      expect(current).toMatchObject({ pins: 1, invalid: false })
+    }
+    const old = entry(),
+      replacement = entry()
+    entries.set(key, old)
+    const missing = new DepthParentIntegrityError(key, 'removed', true)
+    const originalError = Object.assign(new Error('Missing original'), { code: 'ENOENT' })
+    let attempts = 0
+    await expect(
+      cache['withDepthParent'](ids[0], options, false, async (input) => {
+        attempts++
+        if (attempts === 1) {
+          expect(old.pins).toBe(2)
+          entries.set(key, replacement)
+          throw missing
+        }
+        expect(input.rawDepthParent).toBeUndefined()
+        throw originalError
+      }),
+    ).rejects.toBe(originalError)
+    expect(attempts).toBe(2)
+    expect(old).toMatchObject({ pins: 1, invalid: true })
+    expect(replacement).toMatchObject({ pins: 1, invalid: false })
+  } finally {
+    entries.clear()
+    await cache.close()
+  }
+})
+
+test('mandatory native Texture admission drains optional Fit before taking a fresh reservation', async () => {
+  const mib = 1024 ** 2
+  const image = { width: 5472, height: 3648 }
+  const renderer = { ramBytes: 64 * mib, vramBytes: 64 * mib }
+  for (const mode of ['none', 'idle', 'busy', 'cancel', 'spare']) {
+    const worker = cpuLeaseGate(),
+      redisplay = cpuLeaseGate()
+    const token = randomUUID(),
+      lease = randomUUID()
+    const abort = new AbortController()
+    let releases = 0,
+      snapshots = 0
+    const cache = new FullPreviews(test.info().outputPath(mode), original, {
+      renderFull: (_, directory) => writeFrame(directory),
+      close: async () => {},
+      releaseFit: async (id) => {
+        expect(id).toBe(lease)
+        releases++
+        await worker.promise
+      },
+    })
+    const policy = resolveResourcePolicy(
+      { version: 1, ramMiB: mode === 'spare' ? 6144 : 3072, vramMiB: 6144 },
+      {
+        ram: { totalBytes: 24 * 1024 ** 3, availableBytes: 16 * 1024 ** 3 },
+        gpu: { status: 'unknown', reason: 'adapter-unverified' },
+      },
+      1,
+    )
+    cache.installDetailAdmission(async () => {
+      snapshots++
+      const current = cache.redisplayReservation
+      return {
+        policy,
+        reservation: {
+          ramBytes: renderer.ramBytes + (current?.ramBytes ?? 0),
+          vramBytes: renderer.vramBytes + (current?.vramBytes ?? 0),
+        },
+      }
+    })
+    // Isolate main's owner and the two asynchronous worker acknowledgments
+    // without allocating several GiB in a service test.
+    const expiry = setTimeout(() => {}, 60000)
+    const active = { token, abort, fit: mode === 'none' ? undefined : { lease, expiry } }
+    Object.assign(cache, { active })
+    if (mode === 'busy' || mode === 'cancel') {
+      const pending = redisplay.promise.finally(() =>
+        Object.assign(cache, { redisplaying: undefined }),
+      )
+      Object.assign(cache, { redisplaying: pending })
+    }
+    try {
+      let done = false
+      const work = cache['spatialAdmission']('detail', {}, abort.signal, image).finally(() => {
+        done = true
+      })
+      if (mode !== 'none' && mode !== 'spare') {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect.soft(done, mode).toBe(false)
+        expect.soft(cache.redisplayReservation).toBeDefined()
+        if (mode === 'cancel') abort.abort()
+        redisplay.resolve()
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect.soft(cache.redisplayReservation).toBeDefined()
+        worker.resolve()
+      }
+      if (mode === 'cancel') await expect(work).rejects.toThrow(/abort/i)
+      else {
+        const { reservation } = await work
+        expect(
+          reservation.ramBytes + image.width * image.height * 140 + 2 * mib,
+        ).toBeLessThanOrEqual(policy.ram.effectiveBytes)
+        if (mode !== 'spare') expect(reservation).toEqual(renderer)
+      }
+      if (mode === 'spare') expect(cache.redisplayReservation).toBeDefined()
+      else expect(cache.redisplayReservation).toBeUndefined()
+      expect(releases).toBe(mode === 'none' || mode === 'spare' ? 0 : 1)
+      if (mode === 'idle' || mode === 'busy') expect(snapshots).toBeGreaterThan(1)
+    } finally {
+      clearTimeout(expiry)
+      worker.resolve()
+      redisplay.resolve()
+      Object.assign(cache, { active: undefined })
+      await cache.close()
+    }
+  }
+})
+
+test('a cold Fit offer is bounded, valid only for its active revision and never a source', async () => {
+  const selected = nativePreparationOptions()
+  selected.noiseReduction = { version: 1, luminance: 12, chroma: 32 }
+  const root = test.info().outputPath('cold-fit')
+  let publishedChecks = 0
+  const fit = { viewport: { width: 32, height: 24 }, dpr: 2, target: SDR_TARGET }
+  const pixels = Buffer.alloc(64 * 48 * 8, 24)
+  const sha256 = createHash('sha256').update(pixels).digest('hex')
+  const offers: string[] = []
+  const entered = cpuLeaseGate()
+  let mode = 'valid'
+  const cache = new FullPreviews(
+    root,
+    original,
+    {
+      async renderFull(_path, directory, signal, options, report) {
+        expect(options?.firstSurface).toBeUndefined()
+        if (mode === 'retry') {
+          expect(options?.interactiveFit).toBeUndefined()
+          expect(report).toBeUndefined()
+        } else {
+          expect(options?.interactiveFit?.noiseReduction).toEqual(selected.noiseReduction)
+          expect(options?.noiseReduction).toBeUndefined()
+          const file = join(directory, 'interactive-fit.rgba16')
+          await writeFile(file, mode === 'short' ? pixels.subarray(8) : pixels)
+          if (mode === 'cancel') {
+            entered.resolve()
+            await new Promise<void>((done) =>
+              signal.addEventListener('abort', () => done(), { once: true }),
+            )
+          }
+          if (mode === 'stale') selected.revision++
+          await report!({ status: 'interactive-fit', sha256: mode === 'corrupt' ? ids[2] : sha256 })
+          expect(await readdir(directory)).toEqual([])
+        }
+        throw new Error('Native source did not complete')
+      },
+      close: async () => {},
+    },
+    undefined,
+    async () => structuredClone(selected),
+    undefined,
+    undefined,
+    () => {
+      publishedChecks++
+      return {
+        revision: selected.revision,
+        sourceSha256: mode === 'replaced' ? ids[2] : selected.sourceSha256,
+      }
+    },
+  )
+  cache.installFirstSurface({
+    policy: async () => nativePreparationPolicy(4096, 1),
+    publish: () => {
+      throw new Error('Not an exact first surface')
+    },
+    publishFit: (offer) => {
+      expect(offer.photoId).toBe(ids[0])
+      expect(offer.revision).toBe(0)
+      expect(offer.pixels).toEqual(pixels)
+      offers.push(offer.requestId)
+    },
+  })
+  const reservation = { ramBytes: 0, vramBytes: 0 }
+  try {
+    await cache.open()
+    await expect(
+      cache.requestHdr(ids[0], randomUUID(), false, 'sdr', undefined, reservation, {
+        ...fit,
+        dpr: 8,
+      }),
+    ).rejects.toThrow(/extent/)
+    for (mode of ['valid', 'short', 'corrupt', 'replaced', 'stale', 'retry']) {
+      const token = randomUUID()
+      await expect(
+        cache.requestHdr(ids[0], token, mode === 'retry', 'sdr', undefined, reservation, fit),
+      ).rejects.toThrow(/Native source did not complete/)
+      if (mode === 'valid') expect(offers).toEqual([token])
+      expect(offers).toHaveLength(1)
+      expect(await readdir(join(root, PREVIEW_VERSION))).toEqual([])
+      await cache.release(token)
+    }
+    expect(publishedChecks).toBe(3)
+    mode = 'cancel'
+    const token = randomUUID()
+    const pending = cache.requestHdr(ids[0], token, false, 'sdr', undefined, reservation, fit)
+    await Promise.race([entered.promise, pending])
+    const rejected = expect(pending).rejects.toThrow(/cancel|abort/i)
+    await cache.release(token)
+    await rejected
+    expect(offers).toHaveLength(1)
+    expect(await readdir(join(root, PREVIEW_VERSION))).toEqual([])
+  } finally {
+    await cache.close()
+  }
+})
+
+test('transient Fit edits authenticate in-memory pixels and drain without publishing or writing them', async () => {
+  test.skip(process.platform !== 'darwin', 'The live RAW edit transport is used on Mac only.')
+  const root = test.info().outputPath('live-fit')
+  const directory = join(root, 'offer')
+  const id = ids[0],
+    token = randomUUID(),
+    lease = randomUUID()
+  const fit = { viewport: { width: 32, height: 24 }, dpr: 2, target: SDR_TARGET }
+  const request = { id, token, abort: new AbortController(), fitExtent: fit }
+  const pixels = new Uint8Array(64 * 48 * 8).fill(24)
+  const sha256 = createHash('sha256').update(pixels).digest('hex')
+  const conversion = cpuLeaseGate(),
+    finish = cpuLeaseGate()
+  let revision = 2,
+    offers = 0,
+    releases = 0
+  const cache = new FullPreviews(
+    root,
+    original,
+    {
+      renderFull: (_, directory) => writeFrame(directory),
+      close: async () => {},
+      releaseFit: async (key) => {
+        expect(key).toBe(lease)
+        releases++
+      },
+      redisplayFit: async (key, current) => {
+        expect(key).toBe(lease)
+        const serial = current.edit!.serial
+        if (serial === 5) {
+          conversion.resolve()
+          await finish.promise
+        }
+        return {
+          status: 'interactive-fit' as const,
+          sha256: serial === 2 ? ids[2] : sha256,
+          pixels: serial === 3 ? pixels.subarray(8) : pixels,
+        }
+      },
+    },
+    undefined,
+    async () => ({ ...nativePreparationOptions(), revision, sourceSha256: id }),
+  )
+  cache.installFirstSurface({
+    policy: async () => nativePreparationPolicy(4096, 1),
+    target: () => SDR_TARGET,
+    publish: () => {
+      throw Error('A draft is not an exact surface')
+    },
+  })
+  const edit = (serial: number) =>
+    cache.editFit(token, { revision: 2, serial, exposureEv: 1, whiteBalance: { mode: 'as-shot' } })
+  try {
+    await cache.open()
+    Object.assign(cache, { active: request })
+    await mkdir(directory)
+    // The persistent cache is normally created lazily on the first write.
+    await mkdir(join(root, 'edited-views'), { recursive: true })
+    await writeFile(join(directory, 'interactive-fit.rgba16'), pixels)
+    await cache['acceptInteractiveFit'](
+      request,
+      directory,
+      { revision, sourceSha256: id },
+      fit,
+      { status: 'interactive-fit', sha256, lease, editable: true },
+      () => {
+        offers++
+      },
+    )
+    expect(offers).toBe(1)
+    expect((await edit(1))?.pixels).toEqual(pixels)
+    expect(await edit(2)).toBeNull()
+    expect(await edit(3)).toBeNull()
+    revision++
+    expect(await edit(4)).toBeNull()
+    revision--
+    const late = edit(5)
+    await Promise.race([conversion.promise, late])
+    const drained = cache.releaseDisplayFit(token)
+    expect(cache.redisplayReservation).toBeDefined()
+    finish.resolve()
+    expect(await late).toBeNull()
+    await drained
+    expect(cache.redisplayReservation).toBeUndefined()
+    expect(releases).toBe(1)
+    expect(offers).toBe(1)
+    expect(await readdir(directory)).toEqual([])
+    expect(await readdir(join(root, PREVIEW_VERSION))).toEqual([])
+    expect(await readdir(join(root, 'edited-views'))).toEqual([])
+  } finally {
+    finish.resolve()
+    await cache.close()
+  }
+})
 
 test('an HDR source miss freezes native admission without an optional surface and cached revisits do no preparation', async () => {
   const root = test.info().outputPath('native-admission-snapshot'),

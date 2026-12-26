@@ -1,6 +1,12 @@
 import { test, expect } from '@playwright/test'
 import { createHash, randomUUID } from 'node:crypto'
 import { composeDepth, renderDepthMap } from '../src/main/depth-blur/gpu'
+import { renderInteractiveFit } from '../src/main/gpu/interactive-fit'
+import { RawGpuRenderer } from '../src/main/gpu/raw-renderer'
+import { unavailableProfile } from '../src/main/processing/metadata'
+import { automaticLensSettings, type ProcessingOptions } from '../src/shared/lens'
+import { SDR_TARGET } from '../src/shared/hdr'
+import { neutralDetailSharpening, neutralNoiseReduction } from '../src/shared/spatial-detail'
 import {
   defaultDepthControls,
   DEPTH_MODEL,
@@ -146,6 +152,185 @@ test('linear-light blur preserves HDR peaks, protects focused foreground edges a
       reservation: { ...denied.reservation, vramBytes: denied.policy.vram.effectiveBytes },
     }),
   ).rejects.toThrow(/budget/)
+})
+
+test('Fit samples the composed, already oriented depth frame exactly once and refuses an unblurred loan', async () => {
+  const width = 256,
+    height = 192
+  const geometry = {
+    ...identityMaskGeometry(width, height),
+    sourceWidth: height,
+    sourceHeight: width,
+    flip: 5,
+  }
+  const depthBlur = base(width, height, [0])
+  depthBlur.edit.controls = { ...defaultDepthControls, far: 100, near: 100, background: 100 }
+  const data = new Float32Array(width * height * 4)
+  for (let i = 0; i < width * height; i++) data.set([i % width === 90 ? 4 : 0, 0.1, 0.2, 1], i * 4)
+  const before = data.slice()
+  const admission = cropAdmission()
+  const signal = new AbortController().signal
+  await composeDepth({ width, height, data, maskGeometry: geometry }, depthBlur, admission, signal)
+  const frozen = data.slice()
+  const options: ProcessingOptions = {
+    metadata: { version: 1, lensProfile: unavailableProfile },
+    settings: automaticLensSettings,
+    revision: 1,
+    workingOnly: true,
+    interactiveFit: {
+      viewport: { width: 48, height: 36 },
+      dpr: 1,
+      target: SDR_TARGET,
+      crop: { ...identityCrop, width: 0.75, height: 0.75, centerX: 0.4 },
+      noiseReduction: neutralNoiseReduction,
+      detailSharpening: neutralDetailSharpening,
+    },
+  }
+  const preparation = {
+    originalSha256: depthBlur.edit.base.sourceHash,
+    parentWorkingKey: 'b'.repeat(64),
+    policy: admission.policy,
+    rendererReservation: admission.reservation,
+  }
+  const owner = new RawGpuRenderer()
+  const { device, adapter } = await owner.mergeDevice()
+  const texture = device.createTexture({
+    size: [width, height],
+    format: 'rgba32float',
+    usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+  })
+  const frame = { device, adapter, width, height, flip: 0 as const, data }
+  const loan = {
+    device,
+    adapter,
+    width,
+    height,
+    flip: 0,
+    texture,
+    baseEstimatedRamBytes: 0,
+    baseEstimatedGpuBytes: data.byteLength,
+    adapterTextureArrayLayers: device.limits.maxTextureArrayLayers,
+    correctedFenceSinceRenderStartMs: 0,
+    correctedCheckedSinceRenderStartMs: 0,
+  }
+  const reference = async (pixels: Float32Array<ArrayBuffer>) => {
+    device.queue.writeTexture({ texture }, pixels, { bytesPerRow: width * 16 }, [width, height])
+    return renderInteractiveFit(loan, options, geometry, preparation, signal, {})
+  }
+  try {
+    const plain = await reference(before)
+    const saved = { ...options, depthBlur, depthAdmission: admission }
+    expect(
+      await renderInteractiveFit(loan, saved, geometry, preparation, signal, {}),
+    ).toBeUndefined()
+    const fit = await renderInteractiveFit(frame, saved, geometry, preparation, signal, {})
+    expect(fit?.bytes.byteLength).toBe(48 * 36 * 8)
+    expect(fit?.sha256).not.toBe(plain?.sha256)
+    expect(fit?.sha256).toBe((await reference(frozen))?.sha256)
+    expect(Buffer.from(data.buffer).equals(Buffer.from(frozen.buffer))).toBe(true)
+    const denied = {
+      ...preparation,
+      rendererReservation: {
+        ramBytes: 0,
+        vramBytes: admission.policy.vram.effectiveBytes - data.byteLength + 1,
+      },
+    }
+    expect(await renderInteractiveFit(frame, saved, geometry, denied, signal, {})).toBeUndefined()
+    expect(owner.failure).toBeUndefined()
+  } finally {
+    texture.destroy()
+    owner.close()
+  }
+})
+
+test('Photo drag kernel preserves focus occlusion and light entering from outside the crop', async () => {
+  const width = 256,
+    height = 128,
+    n = width * height
+  const render = base(width, height, [0, 0, 1, 1])
+  render.edit.controls = {
+    ...defaultDepthControls,
+    far: 90,
+    near: 100,
+    background: 100,
+    style: 'soft',
+  }
+  const input = new Float32Array(4 * n)
+  for (let i = 0; i < n; i++) {
+    const x = i % width
+    input.set([x === 63 ? 1 : 0, x >= 150 ? 1 : 0, 0.1, 1], 4 * i)
+  }
+  const expected = input.slice()
+  await composeDepth({ width, height, data: expected }, render, cropAdmission())
+  const { depthBlurShader } = await import('../src/shared/depth-photo-wgsl')
+  const { depthParameters } = await import('../src/shared/depth-map')
+  const renderer = new RawGpuRenderer()
+  const buffers: GPUBuffer[] = []
+  try {
+    const { device } = await renderer.mergeDevice()
+    const make = (
+      data: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>,
+      usage = GPUBufferUsage.STORAGE,
+    ) => {
+      const buffer = device.createBuffer({
+        size: data.byteLength,
+        usage: usage | GPUBufferUsage.COPY_DST,
+      })
+      buffers.push(buffer)
+      device.queue.writeBuffer(buffer, 0, data)
+      return buffer
+    }
+    const depths = await renderDepthMap(
+      render,
+      identityMaskGeometry(width, height),
+      { width, height, bounds: { x: 0, y: 0, width, height } },
+      cropAdmission(),
+    )
+    const output = make(new Float32Array(n * 4), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC)
+    const read = make(new Float32Array(n * 4), GPUBufferUsage.MAP_READ)
+    const pipeline = await device.createComputePipelineAsync({
+      layout: 'auto',
+      compute: {
+        module: device.createShaderModule({ code: depthBlurShader(32) }),
+        entryPoint: 'blur',
+      },
+    })
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginComputePass()
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(
+      0,
+      device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [
+          make(depthParameters(render.edit, identityMaskGeometry(width, height))),
+          make(input),
+          make(depths),
+          output,
+          make(new Uint32Array([width, 0, height, height]), GPUBufferUsage.UNIFORM),
+        ].map((buffer, binding) => ({ binding, resource: { buffer } })),
+      }),
+    )
+    pass.dispatchWorkgroups(width / 8, height / 8)
+    pass.end()
+    encoder.copyBufferToBuffer(output, 0, read, 0, read.size)
+    device.queue.submit([encoder.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    const actual = new Float32Array(read.getMappedRange())
+    let error = 0,
+      bleed = 0
+    for (let i = 0; i < n; i++) {
+      for (let c = 0; c < 3; c++) error += Math.abs(expected[4 * i + c] - actual[4 * i + c])
+      if (i % width < 128) bleed = Math.max(bleed, actual[4 * i + 1])
+    }
+    expect(bleed).toBe(0)
+    expect(actual[64 * 4]).toBeGreaterThan(0)
+    expect(error / (3 * n)).toBeLessThan(0.003)
+    read.unmap()
+  } finally {
+    for (const buffer of buffers) buffer.destroy()
+    renderer.close()
+  }
 })
 
 test('crop, rotation and lens correction register native brush samples to the canonical photograph', async () => {

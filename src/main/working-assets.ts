@@ -23,6 +23,15 @@ import { CROP_FILTER_VERSION } from '../shared/crop-filter'
 import { validateDetailTransform } from './processing/detail-identity'
 
 export type WorkingAsset = NonNullable<ProcessingOptions['workingAsset']>
+/** Positive evidence of damaged cache contents, never an I/O or device failure. */
+export class WorkingAssetIntegrityError extends Error {
+  constructor(
+    message: string,
+    readonly missing = false,
+  ) {
+    super(message)
+  }
+}
 export type WorkingAssetRendition = 'working' | 'primary'
 export interface WorkingGridSource {
   width: number
@@ -30,6 +39,8 @@ export interface WorkingGridSource {
   maskGeometry?: import('../shared/mask-geometry').MaskGeometry
 }
 export interface WorkingAssetLease {
+  /** Optional, separately pinned native point result. Never replaces the linear asset. */
+  preparedMaskStack?: import('./processing/prepared-mask-stack').PreparedMaskStack
   /** Native pre-crop geometry of an already prepared working grid. */
   gridSource?: WorkingGridSource
   identity: string
@@ -109,12 +120,17 @@ export function workingSourceIdentity(
     .digest('hex')
 }
 
-/** Validate cache/preparation metadata and bytes without loading decoder or encoder libraries. */
+/** Validate metadata, strips and the whole digest. A consumer that already
+ * budgets a full buffer can take those same verified bytes, avoiding a second
+ * read/hash and a window for the file to change between reads. */
 export async function validateWorkingAsset(
   asset: WorkingAsset,
   signal: AbortSignal,
+  destination?: Uint8Array,
 ): Promise<void> {
   signal.throwIfAborted()
+  if (destination && destination.byteLength !== asset.byteLength)
+    throw new Error('Invalid working asset destination.')
   const hdr = asset.hdr
   if (!hdr) {
     if (
@@ -146,22 +162,79 @@ export async function validateWorkingAsset(
     )
       throw new Error('Invalid HDR working asset.')
   }
-  const info = await lstat(asset.path)
+  // Only disappearance of this indexed file is a cache miss. An ENOENT
+  // from a decoder, GPU helper or the original must remain an I/O failure.
+  const unavailable = (error: unknown): never => {
+    signal.throwIfAborted()
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      throw new WorkingAssetIntegrityError('Missing generated working asset.', true)
+    throw error
+  }
+  const info = await lstat(asset.path).catch(unavailable)
   signal.throwIfAborted()
   if (!info.isFile() || info.isSymbolicLink() || info.size !== asset.byteLength)
-    throw new Error('Incomplete HDR working asset.')
-  const file = await open(asset.path, 'r')
+    throw new WorkingAssetIntegrityError('Incomplete HDR working asset.')
+  const file = await open(asset.path, 'r').catch(unavailable)
   try {
     const opened = await file.stat()
     if (opened.dev !== info.dev || opened.ino !== info.ino || opened.size !== asset.byteLength)
-      throw new Error('HDR working asset changed during validation.')
+      throw new WorkingAssetIntegrityError('HDR working asset changed during validation.')
     signal.throwIfAborted()
     const digest = createHash('sha256')
+    if (hdr && destination) {
+      // The admitted native frame is already the read buffer. Hash its actual
+      // strips in place, without a second 300 MiB stream of temporary chunks.
+      const read = async (position: number, end: number) => {
+        while (position < end) {
+          signal.throwIfAborted()
+          const { bytesRead } = await file.read(destination, position, end - position, position)
+          signal.throwIfAborted()
+          if (!bytesRead) throw new WorkingAssetIntegrityError('Incomplete HDR working strip.')
+          position += bytesRead
+        }
+      }
+      // The next band owns a disjoint range of the already admitted
+      // destination. Overlap one file read with both hashes of this band,
+      // draining the read even if verification fails or the job is cancelled.
+      let position = 0
+      const readBand = (start: number) =>
+        read(start, Math.min(start + 64 * asset.width * 16, asset.byteLength))
+      await readBand(0)
+      for (const strip of hdr.strips) {
+        const end = position + strip.byteLength
+        const bytes = destination.subarray(position, end)
+        const pending = end < asset.byteLength ? readBand(end) : undefined
+        try {
+          if (createHash('sha256').update(bytes).digest('hex') !== strip.sha256)
+            throw new WorkingAssetIntegrityError('Damaged HDR working strip.')
+          digest.update(bytes)
+        } finally {
+          await pending
+        }
+        position = end
+      }
+      if (position !== asset.byteLength || digest.digest('hex') !== asset.sha256)
+        throw new WorkingAssetIntegrityError('Damaged HDR working asset.')
+      // POSIX permits reads to finish after unlink. Never leave a vanished
+      // file indexed just because this descriptor could still read it.
+      const current = await lstat(asset.path).catch(unavailable)
+      signal.throwIfAborted()
+      if (current.dev !== opened.dev || current.ino !== opened.ino)
+        throw new WorkingAssetIntegrityError('HDR working asset replaced during validation.')
+      return
+    }
     let stripDigest = createHash('sha256'),
       stripIndex = 0,
       stripBytes = 0
-    for await (const chunk of file.createReadStream({ autoClose: false, signal })) {
+    let position = 0
+    for await (const chunk of file.createReadStream({
+      autoClose: false,
+      signal,
+      ...(destination && { highWaterMark: 1024 ** 2 }),
+    })) {
       digest.update(chunk)
+      destination?.set(chunk, position)
+      position += chunk.byteLength
       let offset = 0
       while (hdr && offset < chunk.length) {
         const strip = hdr.strips[stripIndex]
@@ -181,6 +254,7 @@ export async function validateWorkingAsset(
     }
     signal.throwIfAborted()
     if (
+      position !== asset.byteLength ||
       digest.digest('hex') !== asset.sha256 ||
       (hdr && stripIndex !== hdr.strips.length) ||
       stripBytes !== 0

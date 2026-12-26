@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FullPreview, DisplayPreview } from '../../../shared/contracts'
 import type { DepthDraft } from '../../../shared/depth-blur'
+import { sameFitDisplay, type FitViewport } from '../../../shared/edited-view'
 import type { DisplayTarget } from '../../../shared/hdr'
 import { cachedFrame, loadFrame, type FrameLease } from '../preview/frame-cache'
 import { useForegroundActivity } from './useForegroundActivity'
@@ -33,6 +34,33 @@ const empty: State = {
   firstSurface: null,
 }
 
+// Give a display-only hit one browsing interval before starting a decode.
+// Existing hover or focus signals edit intent just like moving into the panel.
+function settleCachedSelection(signal: AbortSignal) {
+  const panel = '[data-testid="adjustments-panel"]'
+  if (signal.aborted || document.querySelector(`${panel}:hover,${panel}:focus-within`)) return
+  return new Promise<void>((resolve) => {
+    const intent = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest(panel)) resume()
+    }
+    const resume = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', resume)
+      document.removeEventListener('pointerover', intent, true)
+      document.removeEventListener('pointerdown', intent, true)
+      document.removeEventListener('keydown', intent, true)
+      document.removeEventListener('focusin', intent, true)
+      resolve()
+    }
+    const timer = setTimeout(resume, 300)
+    signal.addEventListener('abort', resume, { once: true })
+    document.addEventListener('pointerover', intent, true)
+    document.addEventListener('pointerdown', intent, true)
+    document.addEventListener('keydown', intent, true)
+    document.addEventListener('focusin', intent, true)
+  })
+}
+
 export function useFullPreview(
   photoId: string | undefined,
   enabled = true,
@@ -42,7 +70,12 @@ export function useFullPreview(
   cropRevision?: number,
   originalSha256 = photoId,
   depthDraft?: DepthDraft,
+  fit?: FitViewport,
+  retainRaster?: () => boolean,
+  rawSource = false,
+  editableFit = false,
 ) {
+  const retainedRasterRevision = useRef<number | undefined>(undefined)
   const depthKey = depthDraft && `${depthDraft.draftId}/${depthDraft.generation}`
   const latestDepth = useRef(depthDraft)
   latestDepth.current = depthDraft
@@ -51,6 +84,10 @@ export function useFullPreview(
   const displayedLease = useRef<FrameLease | null>(null)
   const latestFirstSurface = useRef(firstSurface)
   latestFirstSurface.current = firstSurface
+  const latestFit = useRef(fit)
+  latestFit.current = fit
+  const fitLookup = useRef<Promise<boolean> | null>(null)
+  const dispatchedPhoto = useRef<string | undefined>(undefined)
   const activeRequest = useRef<{
     photoId: string
     requestId: string
@@ -100,10 +137,14 @@ export function useFullPreview(
         if (event.editsChanged && event.editsChanged.photoId === photoId) {
           latestRevision.current = event.editsChanged.revision
           setRevision(event.editsChanged.revision)
-          if (event.lensChanged || event.geometryChanged || event.sourceChanged) setState(empty)
+          if (event.lensChanged || event.geometryChanged || event.sourceChanged) {
+            const retain = event.sourceChanged?.rasterOverlayOnly && retainRaster?.()
+            retainedRasterRevision.current = retain ? event.editsChanged.revision : undefined
+            if (!retain) setState(empty)
+          }
         }
       }),
-    [photoId],
+    [photoId, retainRaster],
   )
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<State>(empty)
@@ -112,9 +153,10 @@ export function useFullPreview(
     startedAt?: number
   }>({ id: '' })
   // Optional display authorization can change without restarting an admitted source job.
+  const rendition = rawSource && !depthKey ? 'raw' : mode
   const sourceCycle = useMemo(
-    () => ({ photoId, enabled, attempt, revision, mode, cropRevision, depthKey }),
-    [photoId, enabled, attempt, revision, mode, cropRevision, depthKey],
+    () => ({ photoId, enabled, attempt, revision, rendition, cropRevision, depthKey }),
+    [photoId, enabled, attempt, revision, rendition, cropRevision, depthKey],
   )
   const [admission, setAdmission] = useState<{
     cycle: typeof sourceCycle
@@ -186,10 +228,46 @@ export function useFullPreview(
       const started = performance.now()
       try {
         if (admission.error) throw admission.error
+        // A confirmed view lookup starts in layout, before this effect.
+        // A display hit is not a scene-linear source for early edits.
+        const lookup = fitLookup.current,
+          initialFit = latestFit.current
+        const cacheHit =
+          initialFit && lookup && !regenerate && !admission.ordinaryRaster ? await lookup : false
+        if (cancelled) return
+        const stillDisplayed = () =>
+          cacheHit &&
+          lookup === fitLookup.current &&
+          initialFit &&
+          latestFit.current &&
+          sameFitDisplay(initialFit, latestFit.current) &&
+          initialFit.dpr === (window.devicePixelRatio || 1)
+        const acquireLinear = editableFit && rendition === 'raw'
+        // A completed source can be reopened immediately. This is only a
+        // scheduling hint; dispatch still checks the current owners and view.
+        if (
+          stillDisplayed() &&
+          acquireLinear &&
+          dispatchedPhoto.current !== photoId &&
+          !hdrHasCompletedPhoto(photoId)
+        ) {
+          await settleCachedSelection(abort.signal)
+          if (cancelled) return
+        }
+        dispatchedPhoto.current = photoId
         // This effect runs after the admission render, so earlier confirmed edit
         // replies can commit. A held edit reply never blocks ordinary source work.
         // Freeze once: a later confirmation cannot upgrade or restart this job.
         const snapshot = latestFirstSurface.current,
+          fitView = stillDisplayed()
+            ? acquireLinear && latestFit.current
+              ? { ...latestFit.current, displayed: true as const }
+              : undefined
+            : latestFit.current,
+          mode =
+            rendition === 'raw'
+              ? (fitView?.target.mode ?? admission.target?.mode ?? 'hdr')
+              : rendition,
           completedSource = hdrHasCompletedPhoto(photoId),
           rendererReservation = hdrFirstSurfaceExistingOwners(
             admission.ordinaryRaster ? undefined : photoId,
@@ -229,6 +307,13 @@ export function useFullPreview(
                 mode,
                 surfaceRequest,
                 rendererReservation,
+                !admission.ordinaryRaster &&
+                  fitView &&
+                  (rendition === 'raw' ||
+                    fitView.target.generation === admission.target?.generation) &&
+                  fitView?.target.mode === mode
+                  ? fitView
+                  : undefined,
               )
         if (cancelled) return
         if (!depth && cropRevision === undefined && !preview && !regenerate)
@@ -334,13 +419,28 @@ export function useFullPreview(
     revision,
     enabled,
     begin,
-    mode,
+    rendition,
     admission,
     sourceCycle,
     isFirstSurfaceCurrent,
     cropRevision,
     depthKey,
+    editableFit,
   ])
+  const width = fit?.viewport.width,
+    height = fit?.viewport.height,
+    density = fit?.dpr
+  useEffect(() => {
+    const token = activeRequestIdentity.id
+    if (!token || !width || !height || !density || activeRequest.current?.requestId !== token)
+      return
+    void window.irodori
+      .updateFitViewport(token, {
+        viewport: { width, height },
+        dpr: density,
+      })
+      .catch(() => undefined)
+  }, [activeRequestIdentity.id, width, height, density])
 
   const retry = useCallback(() => {
     regenerateRevision.current = latestRevision.current
@@ -361,7 +461,9 @@ export function useFullPreview(
   return {
     ...(state.cropRevision === cropRevision && state.depthKey === depthKey ? state : empty),
     requestId: activeRequestIdentity.id,
+    retainedRasterRevision,
     requestStartedAt: activeRequestIdentity.startedAt,
+    fitLookup,
     admissionTimings: admission?.cycle === sourceCycle ? admission.timings : undefined,
     retry,
     displayFailed,

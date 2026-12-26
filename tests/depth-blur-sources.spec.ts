@@ -72,13 +72,42 @@ for (const kind of ['gain-map JPEG', 'Sony RAW', 'v4 merge'] as const) {
           try {
             const descriptor = await window.irodori.requestDepthBlurFrame(s, token, rendition)
             let highlight: number | undefined
+            let footprint:
+              { distinct: number; minimum: number; maximum: number; round: number } | undefined
             if (descriptor.linear?.hdr && descriptor.width === 321 && descriptor.height === 65) {
               const response = await fetch(descriptor.linear.url!)
               if (!response.ok) throw new Error('The native HDR sample could not be read.')
-              highlight = new Float32Array(await response.arrayBuffer())[(32 * 321 + 224) * 4]
+              const pixels = new Float32Array(await response.arrayBuffer())
+              const red = (x: number, y: number) => pixels[(y * 321 + x) * 4]
+              highlight = red(224, 32)
+              // The authored chart goes through a lossy codec. Independently
+              // integrate the decoded signal for the uniform far, round aperture.
+              const used = new Set([highlight])
+              let sum = highlight
+              for (let i = 0; i < 192; i++) {
+                const angle = i * 2.39996323,
+                  r = 321 * 0.024 * Math.sqrt((i + 0.5) / 192)
+                const x = 224 + Math.cos(angle) * r,
+                  y = 32 + Math.sin(angle) * r
+                const left = Math.floor(x),
+                  top = Math.floor(y)
+                for (const u of [left, left + 1])
+                  for (const v of [top, top + 1]) {
+                    const value = red(u, v)
+                    used.add(value)
+                    sum += value * (1 - Math.abs(x - u)) * (1 - Math.abs(y - v))
+                  }
+              }
+              footprint = {
+                distinct: used.size,
+                minimum: Math.min(...used),
+                maximum: Math.max(...used),
+                round: sum / 193,
+              }
             }
             return {
               highlight,
+              footprint,
               hash: descriptor.linear!.sha256,
               hdr: !!descriptor.linear!.hdr,
               width: descriptor.width,
@@ -122,7 +151,19 @@ for (const kind of ['gain-map JPEG', 'Sony RAW', 'v4 merge'] as const) {
     expect(blurred.hash).not.toBe(neutral.hash)
     if (chart) {
       expect(neutral.highlight).toBeCloseTo(4, 1)
-      expect(blurred.highlight).toBe(neutral.highlight)
+      info.annotations.push({
+        type: 'decoded-footprint',
+        description: JSON.stringify({
+          input: neutral.highlight,
+          ...neutral.footprint,
+          actual: blurred.highlight,
+        }),
+      })
+      expect(draft.controls.style).toBe('round')
+      expect.soft(blurred.highlight).toBeCloseTo(neutral.footprint!.round, 5)
+      // Keep the original exact assertion as a failure, but still exercise
+      // restart and both frozen exports instead of losing that evidence.
+      expect.soft(blurred.highlight).toBe(neutral.highlight)
     }
     const blurredPrimary = chart ? await frame(draft, 'sdr') : undefined
     if (blurredPrimary) expect(blurredPrimary.hash).not.toBe(primary!.hash)

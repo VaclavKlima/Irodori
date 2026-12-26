@@ -1,20 +1,29 @@
 /* eslint-disable no-empty-pattern -- Playwright requires destructured fixture arguments. */
 import { expect, test } from '@playwright/test'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rm, writeFile, type FileHandle } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import sharp from 'sharp'
 import {
   prepareMaskStack,
+  rasterProofSpare,
+  retainedMaskBytes,
+  type MaskPreviewScratch,
   type MaskStackPreparationJob,
 } from '../src/main/processing/mask-stack-preparation'
 import { PreviewProcess } from '../src/main/preview-process'
+import { processingMetadata } from '../src/main/processing/metadata'
+import { publishInteractiveFit } from '../src/main/gpu/interactive-fit'
+import { RawGpuRenderer } from '../src/main/gpu/raw-renderer'
+import { createOrderedPointGpu } from '../src/main/gpu/masked-texture-point.mjs'
+import { generatedMask } from './helpers/generated-mask'
 import {
   neutralAdjustments,
   srgbTransform,
   type AdjustmentParameters,
 } from '../src/shared/adjustments'
-import { cropGeometry, type CropSettings } from '../src/shared/crop'
+import { cropGeometry, identityCrop, type CropSettings } from '../src/shared/crop'
+import { SDR_TARGET } from '../src/shared/hdr'
 import { croppedMaskGeometry, identityMaskGeometry } from '../src/shared/mask-geometry'
 import {
   mergeMaskColor,
@@ -58,6 +67,118 @@ interface Vector {
   crop?: { sourceWidth: number; sourceHeight: number; settings: CropSettings }
 }
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+
+test('ordered Fit reuse keeps every numerical check and retires the exact atlas', async () => {
+  const width = 64,
+    height = 48
+  const renderer = new RawGpuRenderer()
+  const gpu = await renderer.mergeDevice()
+  const { device } = gpu
+  const owner = await createOrderedPointGpu(gpu)
+  const output = device.createTexture({
+    size: [width, height],
+    format: 'rgba32float',
+    usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.STORAGE_BINDING,
+  })
+  const read = device.createBuffer({
+    size: width * height * 16,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  })
+  const data = new Float32Array(width * height * 4)
+  for (let i = 0; i < width * height; i++)
+    data.set([(i % 23) * 0.1, 0.2, -0.01, i % 19 ? 1 : 0], i * 4)
+  const root = (id: string, amount: number): ResolvedMask => ({
+    id,
+    name: 'Region',
+    enabled: true,
+    inverted: false,
+    head: null,
+    strokes: [],
+    edge: neutralMaskEdge,
+    texture: amount,
+    base: generatedMask(width, height, (x) => (x < 32 ? 255 : 0)),
+    color: neutralMaskColor,
+    light: { ...neutralMaskLight, exposureEv: 1.5 },
+  })
+  const masks = [
+    root('00000000-0000-0000-0000-000000000001', 21),
+    root('00000000-0000-0000-0000-000000000002', 0),
+  ]
+  const parameters = {
+    ...neutralAdjustments,
+    localMasks: masks,
+    maskGeometry: identityMaskGeometry(width, height),
+  }
+  const admission = detailFrameJob().admission!
+  const draw = async (
+    maskParameters: typeof parameters,
+    grouped: boolean,
+    signal = new AbortController().signal,
+  ) => {
+    const timings: Record<string, number> = {}
+    await owner.composeFit(
+      {
+        width,
+        height,
+        data,
+        adjustments: maskParameters,
+        maskParameters,
+        domain: 'scene-linear',
+        timings,
+        admission,
+        retainFitAtlas: grouped,
+        groupFitRoots: grouped,
+      },
+      2,
+      signal,
+      output,
+    )
+    const encoder = device.createCommandEncoder()
+    encoder.copyTextureToBuffer({ texture: output }, { buffer: read, bytesPerRow: width * 16 }, [
+      width,
+      height,
+    ])
+    device.queue.submit([encoder.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    try {
+      return { hash: digest(new Uint8Array(read.getMappedRange())), timings }
+    } finally {
+      read.unmap()
+    }
+  }
+  try {
+    const ordinary = await draw(parameters, false)
+    const first = await draw(parameters, true)
+    const repeat = await draw(parameters, true)
+    expect(first.hash).toBe(ordinary.hash)
+    expect(repeat.hash).toBe(ordinary.hash)
+    expect(first.timings.atlasHit).toBe(0)
+    expect(repeat.timings.atlasHit).toBe(1)
+    expect(repeat.timings.groupWaitMs).toBeGreaterThanOrEqual(0)
+    expect(owner.retainedFit.vramBytes).toBe(width * height)
+    const changed = { ...parameters, localMasks: masks.map((m) => ({ ...m, inverted: true })) }
+    const next = await draw(changed, true)
+    expect(next.timings.atlasHit).toBe(0)
+    expect(next.hash).not.toBe(ordinary.hash)
+    expect(next.hash).toBe((await draw(changed, false)).hash)
+    const cancelled = new AbortController()
+    cancelled.abort()
+    await expect(draw(parameters, true, cancelled.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    // The global RGB is finite; the lower point root alone overflows.
+    // A later composite must not conceal that stage's numerical status.
+    data[4] = 3e38
+    await expect(draw(parameters, true)).rejects.toThrow(/nonfinite point/)
+  } finally {
+    await owner.close()
+    read.destroy()
+    output.destroy()
+    renderer.close()
+  }
+  expect(owner.retainedFit).toEqual({ ramBytes: 0, vramBytes: 0 })
+})
+
 const reference = JSON.parse(
   await readFile('assets/tests/references/masked-texture/order-reference-v2.json', 'utf8'),
 ) as { cases: Vector[]; tolerance: { absolute: number; relative: number } }
@@ -173,6 +294,343 @@ test('production ordered Texture matches all unchanged independent prefixes and 
   }
   expect(preparedCases).toBeGreaterThan(8)
   expect(skippedCases).toBeGreaterThan(0)
+})
+
+test('preview reuses only an unchanged lower Texture prefix and matches a fresh stack exactly', async ({}, info) => {
+  const entry = reference.cases.find((c) => c.id === 'scene-signed-partial-alpha')!
+  const f = await fixture(info.outputPath('prefix'), entry)
+  const scratch = {}
+  async function run(name: string, job: MaskStackPreparationJob, reuse: boolean) {
+    const path = info.outputPath(name)
+    await mkdir(path)
+    return prepareMaskStack(path, job, new AbortController().signal, reuse ? scratch : undefined)
+  }
+  const start = await run('both', f.job, true)
+  expect(start.textureJobs).toBe(2)
+  const changed = structuredClone(f.job)
+  changed.adjustments.localMasks![0].enabled = false
+  const warm = await run('one', changed, true)
+  expect(warm.reusedPrefix).toBe(true)
+  expect(warm.textureJobs).toBe(0)
+  expect(warm.request!.stack.key).toBe((await run('fresh', changed, false)).request!.stack.key)
+  const restored = await run('again', f.job, true)
+  expect(restored.request!.stack.key).toBe(start.request!.stack.key)
+  expect(restored.textureJobs).toBe(1)
+  changed.adjustments.localMasks![1].texture = 35
+  const lower = await run('lower', changed, true)
+  expect(lower.reusedPrefix).toBe(false)
+  expect(lower.request!.stack.key).not.toBe(warm.request!.stack.key)
+})
+
+test('one reconstructed Texture field survives amount edits, never a changed entering prefix', async ({}, info) => {
+  const entry = reference.cases.find((c) => c.id === 'raster-single-active')!
+  const f = await fixture(info.outputPath('amount'), entry)
+  const scratch: MaskPreviewScratch = {}
+  const root = f.job.adjustments.localMasks![0]
+  const lower = {
+    ...root,
+    id: crypto.randomUUID(),
+    texture: 0,
+    light: { ...root.light, contrast: 4 },
+  }
+  let serial = 0
+  const run = async (
+    amount: number,
+    exposureEv = 0,
+    contrast = 4,
+    identity = f.job.parent.identity,
+  ) => {
+    const job = {
+      ...f.job,
+      parent: { ...f.job.parent, identity },
+      adjustments: {
+        ...f.job.adjustments,
+        exposureEv,
+        localMasks: [
+          { ...root, texture: amount },
+          { ...lower, light: { ...lower.light, contrast } },
+        ],
+      },
+    }
+    const compute = async (owner?: MaskPreviewScratch) => {
+      const path = info.outputPath(`field-${++serial}`)
+      await mkdir(path)
+      return prepareMaskStack(path, job, new AbortController().signal, owner)
+    }
+    const result = await compute(scratch)
+    const control = await compute()
+    expect(result.request!.stack.key).toBe(control.request!.stack.key)
+    expect(result.request!.stack.candidate.sha256).toBe(control.request!.stack.candidate.sha256)
+    expect(result.request!.stack.union.sha256).toBe(control.request!.stack.union.sha256)
+    return !!result.reusedField
+  }
+  expect(await run(25)).toBe(false)
+  expect(scratch.field?.data.byteLength).toBe(
+    Math.ceil(entry.width / 2) * Math.ceil(entry.height / 2) * 8,
+  )
+  expect(await run(-25)).toBe(true)
+  expect(await run(-24, 0.5)).toBe(false)
+  expect(await run(-23, 0.5, 8)).toBe(false)
+  expect(await run(-22, 0.5, 8, 'e'.repeat(64))).toBe(false)
+  scratch.field!.data[0] = NaN
+  expect(await run(-21, 0.5, 8, 'e'.repeat(64))).toBe(false)
+})
+
+test('optional Fit partial writes clean up only the owned inode, preserving cancellation', async ({}, info) => {
+  const file = await open(info.outputPath('probe'), 'wx')
+  const prototype = Object.getPrototypeOf(file) as FileHandle
+  await file.close()
+  const original = prototype.writeFile
+  for (const mode of ['partial', 'removed', 'replaced', 'cancelled']) {
+    const output = info.outputPath(mode)
+    await mkdir(output)
+    const path = join(output, 'interactive-fit.rgba16')
+    const controller = new AbortController()
+    const reports: string[] = []
+    prototype.writeFile = async function (this: FileHandle) {
+      await this.write(Buffer.from('partial'))
+      if (mode !== 'partial') await rm(path)
+      if (mode === 'replaced') {
+        const other = await open(path, 'wx')
+        try {
+          await other.write(Buffer.from('foreign'))
+        } finally {
+          await other.close()
+        }
+      }
+      if (mode === 'cancelled') controller.abort()
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+    }
+    try {
+      const task = publishInteractiveFit(
+        output,
+        { bytes: Buffer.alloc(64) } as Parameters<typeof publishInteractiveFit>[1],
+        async (event) => {
+          reports.push(event.status)
+        },
+        controller.signal,
+      )
+      if (mode === 'cancelled') await expect(task).rejects.toMatchObject({ name: 'AbortError' })
+      else await task
+    } finally {
+      prototype.writeFile = original
+    }
+    expect(reports).toEqual(mode === 'cancelled' ? [] : ['declined'])
+    if (mode === 'replaced') expect(await readFile(path, 'utf8')).toBe('foreign')
+    else await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  }
+})
+
+test('native edge preparation and the following raster proof outrank optional fields on a small crop', async ({}, info) => {
+  test.setTimeout(180000)
+  const entry = reference.cases.find((c) => c.id === 'raster-single-active')!
+  const width = 1024,
+    height = 1024,
+    M = 1024 ** 2
+  const f = await fixture(info.outputPath('native-crop'), {
+    ...entry,
+    width,
+    height,
+    rgba: new Array(width * height * 4).fill(0.25),
+    crop: {
+      sourceWidth: 6000,
+      sourceHeight: 4000,
+      settings: { ...identityCrop, width: width / 6000, height: height / 4000 },
+    },
+  })
+  const mask = {
+    ...f.job.adjustments.localMasks![0],
+    name: 'a'.repeat(64000),
+    edge: { featherPx: 1, shiftPx: 0 },
+    gradient: { kind: 'linear' as const, start: { x: 0.1, y: 0.3 }, end: { x: 0.8, y: 0.7 } },
+  }
+  const adjustments = { ...f.job.adjustments, localMasks: [mask] }
+  const policy = f.job.admission.policy
+  const admission = (remaining: number) => ({
+    policy,
+    reservation: { ramBytes: policy.ram.effectiveBytes - remaining * M, vramBytes: 0 },
+  })
+  const job = { ...f.job, adjustments, admission: admission(480) }
+  const signal = new AbortController().signal
+  const scratch: MaskPreviewScratch = {}
+  const run = async (name: string, remaining: number, cache?: MaskPreviewScratch) => {
+    const output = info.outputPath(name)
+    await mkdir(output)
+    const result = await prepareMaskStack(
+      output,
+      { ...job, admission: admission(remaining) },
+      signal,
+      cache,
+    )
+    return result.request!
+  }
+  const cold = await run('cache-off', 480)
+  const cached = await run('limited', 480, scratch)
+  expect(scratch.field).toBeUndefined()
+  expect(cached.stack.candidate.sha256).toBe(cold.stack.candidate.sha256)
+  expect(cached.stack.union.sha256).toBe(cold.stack.union.sha256)
+  // The cache-off arm does not reserve the optional 128 MiB edge cache.
+  await expect(run('refused', 340, scratch)).rejects.toThrow(/budget/)
+  const worker = new PreviewProcess(resolve('out/main/preview-worker.js'))
+  const options = {
+    workingAsset: job.parent.asset,
+    adjustments,
+    metadata: processingMetadata({}, []),
+    settings: { ...noLensSettings },
+    revision: 1,
+  }
+  try {
+    const proof = async (name: string, remaining: number) => {
+      const output = info.outputPath(name)
+      await mkdir(output)
+      const result = await worker.renderPreparedFull(output, options, signal, 'gpu', {
+        ...cached,
+        admission: admission(remaining),
+      })
+      return result.sha256
+    }
+    const narrow = Math.ceil(
+      480 - rasterProofSpare(job.parent.asset, adjustments, admission(480)) / M,
+    )
+    const control = await proof('proof-off', narrow)
+    const output = info.outputPath('prime')
+    await mkdir(output)
+    await worker.prepareMaskStack(output, { ...job, admission: f.job.admission }, signal)
+    expect(await proof('proof-on', narrow)).toBe(control)
+    await expect(proof('proof-refused', narrow - 1)).rejects.toThrow(/budget|admission/)
+  } finally {
+    await worker.close()
+  }
+})
+
+test('Fit-only file collision leaves the native ordered stack and foreign file intact', async ({}, info) => {
+  const entry = reference.cases.find((c) => c.id === 'scene-signed-partial-alpha')!
+  const width = 128,
+    height = 96
+  const f = await fixture(info.outputPath('fit-collision'), {
+    ...entry,
+    width,
+    height,
+    rgba: Array.from({ length: width * height * 4 }, (_, i) => entry.rgba[i % entry.rgba.length]),
+  })
+  let worker = new PreviewProcess(resolve('out/main/preview-worker.js'))
+  const run = async (fit: boolean) => {
+    const path = info.outputPath(fit ? 'collision' : 'control')
+    await mkdir(path)
+    const file = join(path, 'interactive-fit.rgba16')
+    const progress: string[] = []
+    if (fit) await writeFile(file, 'foreign')
+    const result = await worker.prepareMaskStack(
+      path,
+      {
+        ...f.job,
+        interactiveFit: fit
+          ? {
+              revision: 1,
+              originalSha256: f.job.parent.identity,
+              viewport: {
+                viewport: {
+                  width: width / 4,
+                  height: height / 4,
+                },
+                dpr: 1,
+                target: SDR_TARGET,
+              },
+            }
+          : undefined,
+      },
+      new AbortController().signal,
+      async (message) => {
+        progress.push(message.status === 'declined' ? message.reason : message.status)
+      },
+    )
+    if (fit) {
+      expect(progress).toEqual([expect.stringMatching(/Fit.*EEXIST/)])
+      expect(await readFile(file, 'utf8')).toBe('foreign')
+    }
+    const { candidate, union } = result.request!.stack
+    return [candidate.sha256, union.sha256, result.textureJobs]
+  }
+  try {
+    const control = await run(false)
+    // Both arms start cold. A shared worker could reuse a lower Texture prefix.
+    await worker.close()
+    worker = new PreviewProcess(resolve('out/main/preview-worker.js'))
+    expect(await run(true)).toEqual(control)
+  } finally {
+    await worker.close()
+  }
+})
+
+test('a retained mask Fit cannot authorize native pixels or bypass a tighter admission', async ({}, info) => {
+  const entry = reference.cases.find((c) => c.id === 'scene-signed-partial-alpha')!
+  const f = await fixture(info.outputPath('fit-owner'), entry)
+  const scratch: MaskPreviewScratch = {}
+  const job = {
+    ...f.job,
+    interactiveFit: {
+      revision: 1,
+      originalSha256: f.job.parent.identity,
+      viewport: { viewport: { width: 32, height: 24 }, dpr: 1, target: SDR_TARGET },
+    },
+  }
+  const first = info.outputPath('prime')
+  await mkdir(first)
+  const signal = new AbortController().signal
+  const declined = info.outputPath('declined-fit')
+  await mkdir(declined)
+  const withoutFit = await prepareMaskStack(declined, job, signal, scratch, async () => {})
+  expect(scratch.fit).toBeUndefined()
+  expect(withoutFit.memory!.ramBytes).toBeLessThan(160 * 1024 ** 2)
+  const leased = info.outputPath('display-lease')
+  await mkdir(leased)
+  const withFit = await prepareMaskStack(leased, job, signal, {}, async (_, __, ___, allowed) => {
+    expect(allowed).toBe(true)
+    return true
+  })
+  expect(withFit.memory!.ramBytes - withoutFit.memory!.ramBytes).toBe(768 * 1024 ** 2)
+  expect(withFit.memory!.gpuBytes - withoutFit.memory!.gpuBytes).toBe(512 * 1024 ** 2)
+  expect(withFit.request!.stack.candidate.sha256).toBe(withoutFit.request!.stack.candidate.sha256)
+  expect(withFit.request!.stack.union.sha256).toBe(withoutFit.request!.stack.union.sha256)
+  await prepareMaskStack(first, job, signal, scratch, async (read, _, session) => {
+    expect(await read()).toBe(await read())
+    expect(session).toBeDefined()
+    session!.pixels = new Float32Array(16 * 16 * 4)
+  })
+  expect(scratch.fit).toBeDefined()
+  expect(retainedMaskBytes({ fit: scratch.fit })).toBe(16 * 16 * 16)
+  const corrupted = Buffer.from(f.bytes)
+  corrupted[0] ^= 1
+  await writeFile(job.parent.asset.path, corrupted)
+  const next = info.outputPath('changed')
+  await mkdir(next)
+  let offered = false
+  await expect(
+    prepareMaskStack(next, job, signal, scratch, async (_, __, session) => {
+      expect(session).toBe(scratch.fit)
+      offered = true
+    }),
+  ).rejects.toThrow(/Damaged HDR working/)
+  expect(offered).toBe(true)
+  await writeFile(job.parent.asset.path, f.bytes)
+  const limited = {
+    ...job,
+    admission: {
+      ...job.admission,
+      reservation: {
+        ...job.admission.reservation,
+        ramBytes: job.admission.policy.ram.effectiveBytes - 64 * 1024 ** 2,
+      },
+    },
+  }
+  const stopped = new AbortController()
+  await expect(
+    prepareMaskStack(next, limited, stopped.signal, scratch, async (_, __, session) => {
+      expect(session).toBeUndefined()
+      stopped.abort()
+    }),
+  ).rejects.toThrow(/abort/i)
+  expect(scratch.fit).toBeUndefined()
 })
 
 test('production Texture uses native generated, compound and whole-mask edge coverage without dropping Texture-only roots', async ({}, info) => {

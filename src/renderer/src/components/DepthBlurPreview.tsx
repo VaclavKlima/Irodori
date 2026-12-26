@@ -1,6 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import type { DepthController } from '../hooks/useDepthBlur'
 import { useDepthMapSurface } from '../hooks/useDepthMapSurface'
+import { useDepthPhotoDraft } from '../hooks/useDepthPhotoDraft'
+import type { AdjustmentParameters } from '../../../shared/adjustments'
+import type { EditState } from '../../../shared/edits'
+import type { DisplayTarget } from '../../../shared/hdr'
 import {
   depthLimits,
   type DepthDraft,
@@ -19,6 +23,11 @@ export function DepthBlurPreview({
   onPresent,
   available,
   photoReady,
+  parameters,
+  state,
+  target,
+  main,
+  allowDraft,
   viewport,
   view,
 }: {
@@ -27,6 +36,11 @@ export function DepthBlurPreview({
   onPresent: (draft: DepthDraft) => void
   available: boolean
   photoReady: boolean
+  parameters: AdjustmentParameters
+  state: EditState | null | undefined
+  target: DisplayTarget
+  main: React.RefObject<HTMLCanvasElement | null>
+  allowDraft: boolean
   viewport: Size
   view: View
 }) {
@@ -36,6 +50,20 @@ export function DepthBlurPreview({
     d,
     canvas,
     depth.view,
+  )
+  const {
+    canvas: photoCanvas,
+    ready: photoDraftReady,
+    failure: photoDraftError,
+  } = useDepthPhotoDraft(
+    depth,
+    source,
+    parameters,
+    state,
+    target,
+    allowDraft && view.fit,
+    photoReady,
+    main,
   )
   const ox = (viewport.width - d.width * view.scale) / 2 + view.x,
     oy = (viewport.height - d.height * view.scale) / 2 + view.y
@@ -248,6 +276,8 @@ export function DepthBlurPreview({
       hidden={!available}
       data-testid="depth-surface"
       data-ready={ready}
+      data-photo-draft-ready={photoDraftReady}
+      data-photo-draft-error={photoDraftError || undefined}
       data-depth-view={displayed}
       tabIndex={0}
       aria-label={`Depth Blur ${displayed}`}
@@ -336,6 +366,9 @@ export function DepthBlurPreview({
         if (active.current?.pointer === e.pointerId) cancel()
       }}
     >
+      {d.view === 'photo' && depth.view === 'photo' && (
+        <canvas ref={photoCanvas} hidden aria-hidden="true" style={{ left, top, width, height }} />
+      )}
       <canvas
         ref={canvas}
         hidden={displayed === 'photo' || !presenter}

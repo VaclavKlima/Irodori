@@ -1,13 +1,14 @@
 import type { ImageStatistics } from '../shared/statistics'
 import type { HdrStatistics } from '../shared/hdr-statistics'
+import { DepthParentIntegrityError, FIT_EDIT_POLICY, isPreviewCancellation } from './preview-types'
 import type {
   HdrStatisticsJob,
   HdrPixelJob,
   PreviewWorkerRequest,
+  PreviewWorkerResponse,
   HdrFirstSurfaceProgress,
   PreviewWarmResult,
   HdrRawPreparation,
-  NativeRawMainMessage,
   WhiteBalanceSampleJob,
   PreviewAnalysisFrame,
   SdrDiagnosticsJob,
@@ -27,7 +28,9 @@ import { prepareNativeRawExecutable } from './native-raw-executable'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { constants, setPriority } from 'node:os'
+import { fitBackingBytes } from '../shared/edited-view'
 import type {
+  FitReceipt,
   FullPreviewProcessor,
   FullPreviewResult,
   PreviewProcessor,
@@ -35,6 +38,8 @@ import type {
   ThumbnailProcessor,
   ThumbnailResult,
 } from './preview-types'
+
+const workerShutdownGraceMs = 2_000
 
 function validWarmResult(
   value: unknown,
@@ -62,6 +67,10 @@ function validWarmResult(
 
 export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, ThumbnailProcessor {
   private child?: ChildProcess
+  // A published Fit belongs to the interactive request even after the
+  // native job completes. Only its matching disposal receipt makes this
+  // worker idle again. A replacement child cannot inherit that pin.
+  private fitLeases = new WeakMap<ChildProcess, string>()
   private retiring = new WeakMap<ChildProcess, Promise<void>>()
   private retirements = new Set<Promise<void>>()
   private nativeOwners = new WeakMap<ChildProcess, NativeRawOwner>()
@@ -69,6 +78,132 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
   private warming?: Promise<PreviewWarmResult>
   private lifecycle = 0
   private busy = false
+  private converting = false
+  private cooperativeJob?: { jobId: string; releaseFrame: boolean }
+  private scratchBytes = 0
+  get retainedMaskBytes() {
+    return this.scratchBytes
+  }
+
+  /** Side-band display conversion never waits for the full-source queue.
+   * Only the worker that owns the reduced texture may answer. */
+  async redisplayFit(
+    lease: string,
+    fit: import('../shared/edited-view').FitDisplay,
+    output?: string,
+  ) {
+    const child = this.child
+    if (!child?.connected || this.converting) return
+    const inline = output === undefined
+    const pipe = inline ? child.stdio[4] : undefined
+    const expected = inline ? fitBackingBytes(fit) : 0
+    if (inline && (!fit.edit || !expected || !pipe || !('readable' in pipe) || !pipe.readable))
+      return
+    this.converting = true
+    const id = randomBytes(16).toString('hex')
+    return new Promise<HdrFirstSurfaceProgress | undefined>((resolve, reject) => {
+      let received = 0
+      let pixels: Uint8Array<ArrayBuffer> | undefined
+      let receipt: Extract<FitReceipt, { status: 'interactive-fit' }> | undefined
+      let done = false
+      const cleanup = () => {
+        done = true
+        clearTimeout(timer)
+        child.off('message', receive)
+        child.off('exit', exited)
+        child.off('disconnect', retire)
+        pipe?.off('data', read)
+        pipe?.off('close', retire)
+      }
+      const finish = (progress?: HdrFirstSurfaceProgress) => {
+        cleanup()
+        resolve(progress)
+      }
+      const exited = () => finish()
+      // Only one conversion can own fd 4. The control receipt and final
+      // bytes may arrive in either order; neither alone releases the owner.
+      const joinFrame = () => {
+        if (receipt && pixels && received === expected) finish({ ...receipt, pixels })
+      }
+      const read = (part: Buffer) => {
+        if (received + part.length > expected) return retire()
+        // A standalone backing cannot expose neighbouring IPC messages.
+        // It is never published before every byte and the receipt arrive.
+        pixels ??= Buffer.allocUnsafeSlow(expected)
+        pixels.set(part, received)
+        received += part.length
+        joinFrame()
+      }
+      const receive = (response: PreviewWorkerResponse) => {
+        if (response.type !== 'retargeted-fit' || response.id !== id) return
+        const { progress } = response
+        if (progress?.status !== 'interactive-fit') return received ? retire() : finish(progress)
+        if (!inline && !progress.pixels) return finish({ ...progress, pixels: undefined })
+        if (!inline || receipt || progress.pixels?.byteLength !== expected) return retire()
+        receipt = progress
+        joinFrame()
+      }
+      // Releasing the original texture does not acknowledge the independent
+      // conversion. A late reply cannot discharge a retiring worker's bytes.
+      const retire = () => {
+        if (done) return
+        cleanup()
+        void this.retireChild(child, true).then(() => resolve(undefined), reject)
+      }
+      const timer = setTimeout(retire, Math.min(this.timeoutMs, 5000))
+      pipe?.on('data', read)
+      pipe?.once('close', retire)
+      child.on('message', receive)
+      child.once('exit', exited)
+      child.once('disconnect', retire)
+      try {
+        child.send({ type: 'retarget-fit', lease, fit, output, id }, (error) => {
+          if (error) retire()
+        })
+      } catch {
+        retire()
+      }
+    }).finally(() => {
+      this.converting = false
+    })
+  }
+  async releaseFit(lease: string) {
+    const child = this.child
+    if (!child) {
+      await Promise.all(this.retirements)
+      return
+    }
+    if (!child.connected) return this.retireChild(child, false)
+    await new Promise<void>((resolve, reject) => {
+      const finish = () => {
+        clearTimeout(timer)
+        child.off('message', receive)
+        child.off('exit', finish)
+        resolve()
+      }
+      const receive = (response: PreviewWorkerResponse) => {
+        if (response.type !== 'released-fit' || response.lease !== lease) return
+        if (this.fitLeases.get(child) === lease) {
+          this.fitLeases.delete(child)
+          if (this.child === child) this.scheduleIdle()
+        }
+        finish()
+      }
+      // A send callback confirms delivery, not disposal. If the owner
+      // stops answering, keep its charge through actual process exit.
+      const retire = () => void this.retireChild(child, true).then(finish, reject)
+      const timer = setTimeout(retire, Math.min(this.timeoutMs, workerShutdownGraceMs))
+      child.on('message', receive)
+      child.once('exit', finish)
+      try {
+        child.send({ type: 'release-fit', lease }, (error) => {
+          if (error) retire()
+        })
+      } catch {
+        retire()
+      }
+    })
+  }
   private captureSession = false
   private idle?: ReturnType<typeof setTimeout>
 
@@ -132,7 +267,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
   private scheduleIdle(): void {
     clearTimeout(this.idle)
     const child = this.child
-    if (!child || this.busy) return
+    if (!child || this.busy || this.fitLeases.has(child)) return
     this.idle = setTimeout(() => {
       if (this.child === child && !this.busy) void this.retireChild(child, false)
     }, this.idleMs)
@@ -156,15 +291,29 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     const child = fork(this.workerPath, [], {
       execPath: executable.replace('app.asar/', 'app.asar.unpacked/'),
       execArgv: [],
+      // Electron and bundled Node can use different V8 wire versions.
+      // Keep JSON IPC; never serialize a frame into it.
       env,
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc', FIT_EDIT_POLICY.memory ? 'pipe' : 'ignore'],
     })
     this.workerCloses.set(
       child,
       new Promise<void>((resolve) => child.once('close', () => resolve())),
     )
     child.stdout?.resume()
+    child.stdio[4]?.on('error', () => void this.retireChild(child, true))
+    // The serialized preview owner can keep a mip or native prefix between
+    // requests. Count it until the child releases it, including on idle exit.
+    child.on('message', (message: PreviewWorkerResponse) => {
+      if (
+        message?.type === 'mask-scratch' &&
+        Number.isSafeInteger(message.ramBytes) &&
+        message.ramBytes >= 0
+      )
+        this.scratchBytes = message.ramBytes
+    })
     child.once('exit', () => {
+      this.scratchBytes = 0
       if (this.child === child) this.child = undefined
     })
     return child
@@ -320,6 +469,32 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     return result
   }
 
+  async renderSavedFit(
+    path: string,
+    output: string,
+    signal: AbortSignal,
+    options: ProcessingOptions,
+    publish: (progress: HdrFirstSurfaceProgress) => Promise<void>,
+    preparation: HdrRawPreparation,
+  ) {
+    this.assertIdle(await this.waitForWarmup(signal))
+    const result = await this.run<{ savedFitComplete: true }>(
+      'saved-fit',
+      path,
+      output,
+      signal,
+      options,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      publish,
+      undefined,
+      preparation,
+    ).finally(() => this.scheduleIdle())
+    if (!result.savedFitComplete) throw new Error('Missing saved Fit completion.')
+  }
+
   async statistics(
     path: string,
     frame: { width: number; height: number; sha256: string },
@@ -382,7 +557,9 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
   }
 
   releaseFrame(): void {
-    if (!this.busy && this.child?.connected) this.child.send({ type: 'release' }, () => {})
+    // A photo switch can request release just before aborting the current refinement.
+    if (this.cooperativeJob) this.cooperativeJob.releaseFrame = true
+    else if (!this.busy && this.child?.connected) this.child.send({ type: 'release' }, () => {})
   }
 
   async whiteBalanceSample(
@@ -504,6 +681,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     output: string,
     job: import('./processing/mask-stack-preparation').MaskStackPreparationJob,
     signal: AbortSignal,
+    onFirstSurface?: (progress: HdrFirstSurfaceProgress) => Promise<void>,
   ): Promise<import('./processing/mask-stack-preparation').MaskStackPreparationResult> {
     const frozen = structuredClone(job)
     this.assertIdle(await this.waitForWarmup(signal))
@@ -519,6 +697,10 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
         sha256: frozen.parent.asset.sha256,
         maskStack: frozen,
       },
+      undefined,
+      undefined,
+      undefined,
+      onFirstSurface,
     ).finally(() => this.scheduleIdle())
   }
 
@@ -527,15 +709,27 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     output: string,
     job: DetailPreviewJob,
     signal: AbortSignal,
+    onFirstSurface?: (progress: HdrFirstSurfaceProgress) => Promise<void>,
   ): Promise<FullPreviewResult> {
     const frozen = structuredClone(job)
     this.assertIdle(await this.waitForWarmup(signal))
-    return this.run<FullPreviewResult>('detail-preview', path, output, signal, undefined, {
-      width: frozen.asset.width,
-      height: frozen.asset.height,
-      sha256: frozen.asset.sha256,
-      detailPreview: frozen,
-    }).finally(() => this.scheduleIdle())
+    return this.run<FullPreviewResult>(
+      'detail-preview',
+      path,
+      output,
+      signal,
+      undefined,
+      {
+        width: frozen.asset.width,
+        height: frozen.asset.height,
+        sha256: frozen.asset.sha256,
+        detailPreview: frozen,
+      },
+      undefined,
+      undefined,
+      undefined,
+      onFirstSurface,
+    ).finally(() => this.scheduleIdle())
   }
 
   private assertIdle(lifecycle = this.lifecycle) {
@@ -544,7 +738,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
   }
 
   private async run<T>(
-    mode: Exclude<PreviewWorkerRequest['type'], 'close' | 'release' | NativeRawMainMessage['type']>,
+    mode: Extract<PreviewWorkerRequest, { path: string }>['type'],
     path: string,
     output: string,
     signal: AbortSignal,
@@ -561,6 +755,12 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     clearTimeout(this.idle)
     if (this.busy || (this.captureSession && mode !== 'capture-metadata-session'))
       throw new Error('The preview worker is busy.')
+    const rawRequest = mode === 'full' || mode === 'saved-fit'
+    const job =
+      mode === 'mask-stack-working' || mode === 'saved-fit'
+        ? { jobId: randomBytes(16).toString('hex'), releaseFrame: false }
+        : undefined
+    this.cooperativeJob = job
     this.busy = true
     const lifecycle = this.lifecycle
     let child: ChildProcess | undefined
@@ -583,10 +783,13 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
       const worker = child
       worker.stderr?.on('data', diagnostic)
       return await new Promise<T>((resolve, reject) => {
+        let cancelTimer: ReturnType<typeof setTimeout> | undefined
         const cleanup = () => {
           clearTimeout(timer)
+          clearTimeout(cancelTimer)
           worker.off('message', message)
           worker.off('exit', exited)
+          worker.off('disconnect', disconnected)
           worker.off('error', failed)
           signal.removeEventListener('abort', aborted)
         }
@@ -601,14 +804,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
           cleanup()
           // The specific child and any in-progress file offer keep ownership until both drain.
           // Never clear busy/reuse a still-preparing worker after a publication failure.
-          finishing = Promise.all([
-            this.retireChild(worker, force),
-            publication.catch(() => undefined),
-          ]).then(
-            () => {
-              completed = true
-              reject(error)
-            },
+          finishing = Promise.allSettled([this.retireChild(worker, force), publication]).then(
             () => {
               completed = true
               reject(error)
@@ -616,18 +812,42 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
           )
         }
         const failed = (error: Error) => fail(error)
+        const disconnected = () => failed(new Error('The preview worker disconnected. Try again.'))
+        const sendJob = (request: Extract<PreviewWorkerRequest, { jobId: string }>) => {
+          try {
+            worker.send(request, (error) => {
+              if (error) failed(error)
+            })
+          } catch (error) {
+            failed(error instanceof Error ? error : new Error(String(error)))
+          }
+        }
         const message = (value: {
           type?: string
+          jobId?: string
           stage?: string
           result?: T
           error?: string
+          damagedDepthParent?: string
+          missingDepthParent?: boolean
           progress?: HdrFirstSurfaceProgress
           nonce?: unknown
         }) => {
-          if (terminal) return
-          if (value.type === 'raw-source-request' || value.type === 'raw-source-reader-ready') {
+          if (
+            terminal ||
+            value?.type === 'mask-scratch' ||
+            value?.type === 'retargeted-fit' ||
+            value?.type === 'released-fit'
+          )
+            return
+          // Source messages are authenticated by the RAW owner's nonce, not
+          // by the cancellation ID of the surrounding saved-preview job.
+          if (
+            rawRequest &&
+            (value.type === 'raw-source-request' || value.type === 'raw-source-reader-ready')
+          ) {
             try {
-              if (mode !== 'full' || !nativeOwner) throw new Error('Unexpected native RAW request.')
+              if (!nativeOwner) throw new Error('Unexpected native RAW request.')
               if (value.type === 'raw-source-request') nativeOwner.request(value.nonce)
               else nativeOwner.readerReady(value.nonce)
             } catch (error) {
@@ -635,6 +855,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
             }
             return
           }
+          if (value?.jobId !== job?.jobId) return
           if (value.type === 'stage') {
             if (process.env.IRODORI_PREVIEW_DIAGNOSTICS) console.info('Preview stage', value.stage)
             return
@@ -645,8 +866,41 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
               return
             }
             const progress = value.progress
-            publication = publication.then(() => onFirstSurface(progress))
+            if ('lease' in progress && progress.lease) this.fitLeases.set(worker, progress.lease)
+            publication = publication.then(() => {
+              if (job && signal.aborted) {
+                if ('lease' in progress && progress.lease) return this.releaseFit(progress.lease)
+                return
+              }
+              return onFirstSurface(progress)
+            })
+            if (job)
+              publication = publication.catch((error: unknown) => {
+                if (!isPreviewCancellation(signal, error)) throw error
+              })
             void publication.catch(failed)
+            return
+          }
+          if (job) {
+            const result = value.result
+            const receipt = mode === 'saved-fit' ? 'saved-fit-cancelled' : 'mask-stack-cancelled'
+            const cancelled = value.type === receipt && signal.aborted
+            if (!cancelled && (value.type !== 'result' || !result)) {
+              failed(new Error(value.error ?? 'Unexpected preview preparation response.'))
+              return
+            }
+            // Either the job stopped or its result crossed the cancel in flight. Both
+            // prove cleanup finished; neither permits reusing files still being offered.
+            terminal = true
+            clearTimeout(cancelTimer)
+            void Promise.all([publication, nativeOwner?.finish()]).then(() => {
+              if (finishing || completed) return
+              if (!worker.connected || this.child !== worker) return disconnected()
+              cleanup()
+              completed = true
+              if (signal.aborted || !result) reject(new Error('Preview generation cancelled.'))
+              else resolve(result)
+            }, failed)
             return
           }
           if (value.type !== 'result' && value.type !== 'error') {
@@ -658,7 +912,22 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
             .then(async () => {
               if (finishing || completed) return
               signal.throwIfAborted()
-              if (!value.result && (mode === 'full' || mode === 'warmup')) {
+              if (!value.result && (rawRequest || mode === 'warmup')) {
+                if (
+                  mode === 'full' &&
+                  value.type === 'error' &&
+                  value.damagedDepthParent &&
+                  value.damagedDepthParent === options?.rawDepthParent?.key
+                ) {
+                  fail(
+                    new DepthParentIntegrityError(
+                      value.damagedDepthParent,
+                      value.error ?? 'Damaged RAW parent.',
+                      value.missingDepthParent === true,
+                    ),
+                  )
+                  return
+                }
                 fail(new Error(value.error ?? 'Preview generation failed.'), mode !== 'warmup')
                 return
               }
@@ -700,21 +969,35 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
           fail(new Error('The preview worker stopped. Try again.'))
         }
         const forceCancellation =
-          mode === 'full' ||
+          rawRequest ||
+          mode === 'mask-stack-working' ||
           mode === 'output-proof' ||
           mode === 'thumbnail-fallback' ||
           importMode === 'fallback'
-        const aborted = () => fail(new Error('Preview generation cancelled.'), forceCancellation)
+        const aborted = () => {
+          const error = new Error('Preview generation cancelled.')
+          if (!job || this.child !== worker || !worker.connected)
+            return fail(error, forceCancellation)
+          if (terminal) return
+          // Give a cooperative refinement the same grace as worker shutdown, never
+          // extending the original deadline. A hung native call must still be reaped.
+          cancelTimer = setTimeout(() => fail(error), workerShutdownGraceMs)
+          sendJob({
+            type: mode === 'saved-fit' ? 'cancel-saved-fit' : 'cancel-mask-stack',
+            jobId: job.jobId,
+          })
+        }
         const timer = setTimeout(() => {
           fail(new Error('Preview generation timed out.'), forceCancellation)
         }, this.timeoutMs)
         worker.on('message', message)
         worker.once('exit', exited)
+        if (job) worker.once('disconnect', disconnected)
         worker.once('error', failed)
         signal.addEventListener('abort', aborted, { once: true })
         if (preparation) {
           try {
-            if (mode !== 'full') throw new Error('Native RAW admission requires a full request.')
+            if (!rawRequest) throw new Error('Native RAW admission requires a full request.')
             const context = { ...preparation, nonce: randomBytes(16).toString('hex') }
             nativeOwner = new NativeRawOwner({
               worker,
@@ -732,6 +1015,28 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
             failed(error instanceof Error ? error : new Error(String(error)))
             return
           }
+        }
+        if (job && mode === 'saved-fit') {
+          if (!nativeOwner || !options) return failed(new Error('Missing saved Fit preparation.'))
+          sendJob({
+            type: mode,
+            jobId: job.jobId,
+            path,
+            output,
+            options,
+            nativeRaw: nativeOwner.context,
+          })
+          return
+        }
+        if (job) {
+          sendJob({
+            type: 'mask-stack-working',
+            jobId: job.jobId,
+            path,
+            output,
+            frame: frame!,
+          })
+          return
         }
         worker.send(
           {
@@ -754,6 +1059,8 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
     } finally {
       child?.stderr?.off('data', diagnostic)
       this.busy = false
+      this.cooperativeJob = undefined
+      if (job?.releaseFrame) this.releaseFrame()
     }
   }
 
@@ -768,7 +1075,7 @@ export class PreviewProcess implements PreviewProcessor, FullPreviewProcessor, T
       child.exitCode !== null || child.signalCode !== null
         ? Promise.resolve()
         : new Promise<void>((resolve) => {
-            const timer = setTimeout(() => child.kill('SIGKILL'), 2000)
+            const timer = setTimeout(() => child.kill('SIGKILL'), workerShutdownGraceMs)
             child.once('exit', () => {
               clearTimeout(timer)
               resolve()

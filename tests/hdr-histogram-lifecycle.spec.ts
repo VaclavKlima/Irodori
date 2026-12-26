@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { HdrPresenter } from '../src/renderer/src/preview/hdr-presenter'
 import { HdrEditQueue } from '../src/renderer/src/preview/hdr-edit-queue'
+import { emptyMaskAtlas } from '../src/renderer/src/preview/preview-mask-plan'
 import {
   HDR_HISTOGRAM_WORDS,
   HDR_MASK_HISTOGRAM_WORDS,
@@ -42,7 +43,7 @@ test('a superseded masked histogram failure releases its readback without disabl
           key: 'old-pixels',
           parameters: new Float32Array(48),
           presentation,
-          masks: new Float32Array(4),
+          maskPlan: { packed: new Float32Array(4), atlas: emptyMaskAtlas },
         },
         queue = new HdrEditQueue<typeof snapshot>(),
         pass = {
@@ -100,7 +101,12 @@ test('a superseded masked histogram failure releases its readback without disabl
         texture: unknown
       }
       const work = owner.runHistogram()
-      await started
+      await Promise.race([
+        started,
+        work.then(() => {
+          throw new Error(`Masked histogram did not reach readback: ${errors.join(', ')}`)
+        }),
+      ])
       if (change === 'new-key') {
         owner.latestHistogram = { ...snapshot, key: 'new-healthy-pixels' }
         owner.requestedStatisticsKey = owner.latestHistogram.key

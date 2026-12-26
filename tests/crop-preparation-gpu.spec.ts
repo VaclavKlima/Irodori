@@ -92,10 +92,17 @@ test('the real preview worker prepares a native GPU HDR crop from a leased sourc
 })
 
 test('actual native GPU crop preparation and CPU fallback publish agreeing signed/HDR/alpha working assets', async () => {
+  await checkCropBands(97, 12.34)
+})
+
+test('a wide subpixel crop preserves the same reference filter across strip boundaries', async () => {
+  await checkCropBands(2097, 0)
+})
+
+async function checkCropBands(width: number, angle: number) {
   const root = await mkdtemp(join(tmpdir(), 'irodori-crop-gpu-'))
   try {
-    const width = 97,
-      height = 131,
+    const height = 131,
       data = new Float32Array(width * height * 4)
     for (let y = 0; y < height; y++)
       for (let x = 0; x < width; x++)
@@ -109,7 +116,7 @@ test('actual native GPU crop preparation and CPU fallback publish agreeing signe
     await writeFile(source, bytes)
     const job: CropPreparationJob = {
         asset,
-        settings: fitCrop(asset, { ...identityCrop, angle: 12.34, width: 0.7, height: 0.8 }),
+        settings: fitCrop(asset, { ...identityCrop, angle, width: 0.7, height: 0.8 }),
         backend: 'gpu',
         policy: resolveResourcePolicy(
           DEFAULT_RESOURCE_SETTINGS,
@@ -168,4 +175,4 @@ test('actual native GPU crop preparation and CPU fallback publish agreeing signe
   } finally {
     await rm(root, { recursive: true, force: true })
   }
-})
+}

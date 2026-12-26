@@ -22,6 +22,26 @@ import {
 import { neutralAdjustments } from '../src/shared/adjustments'
 import { SDR_TARGET } from '../src/shared/hdr'
 import {
+  editedRecipe,
+  editedView,
+  diskViewRef,
+  persistEditedView,
+} from '../src/renderer/src/preview/edited-view'
+import { setTimeout as wait } from 'node:timers/promises'
+import {
+  beginFitLookup,
+  matchingFit,
+  matchingFitSource,
+} from '../src/renderer/src/preview/fit-lookup'
+import {
+  fitBacking,
+  fitViewportBytes,
+  type InteractiveFit,
+  type FitSourceReady,
+} from '../src/shared/edited-view'
+import { initialSettings, type EditState } from '../src/shared/edits'
+import type { Photo } from '../src/shared/contracts'
+import {
   hdrPresentationMemory,
   hdrRestoredUploadMemory,
   HdrPresentationHeadroom,
@@ -38,6 +58,283 @@ import {
   type CompletedHdrPresentation,
   type HdrPresentationIdentityInput,
 } from '../src/renderer/src/preview/hdr-presentation-cache'
+
+test('a busy preview save drains only the newest still eligible serial without a redraw', async () => {
+  const saved: number[] = []
+  const supplied: number[] = []
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  let release!: () => void
+  let effectiveBytes = 1024 ** 2
+  let next = 0
+  const queue = (limit = 1024 ** 2) => {
+    const serial = ++next
+    const view = editedView(
+      { photoId: 'a'.repeat(64), key: `recipe-${serial}` },
+      { width: 8, height: 8 },
+      { fit: true, scale: 1, x: 0, y: 0 },
+      SDR_TARGET,
+      1,
+    )!
+    return persistEditedView(view, limit, () => {
+      supplied.push(serial)
+      return new Uint8Array(8 * 8 * 8).fill(serial)
+    })
+  }
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      irodori: {
+        getResourcePolicy: async () => ({ ram: { effectiveBytes } }),
+        saveEditedView: async (_: unknown, pixels: Uint8Array) => {
+          const serial = pixels[0]
+          saved.push(serial)
+          if (serial % 3 === 1)
+            await new Promise<void>((done) => {
+              release = done
+            })
+          if (serial === 4) throw Error('Injected disk failure')
+        },
+      },
+    },
+  })
+  try {
+    for (const mode of ['success', 'failure', 'navigate', 'pressure']) {
+      const base = next
+      queue()
+      await expect.poll(() => saved.at(-1)).toBe(base + 1)
+      const cancelB = queue()
+      await wait(400)
+      cancelB()
+      const cancelC = queue()
+      await wait(400)
+      expect(supplied.at(-1)).toBe(base + 1)
+      if (mode === 'navigate') cancelC()
+      if (mode === 'pressure') effectiveBytes = 1
+      release()
+      if (mode === 'navigate' || mode === 'pressure') {
+        await wait(80)
+        expect(saved.at(-1)).toBe(base + 1)
+        expect(supplied.at(-1)).toBe(base + 1)
+      } else await expect.poll(() => saved.at(-1)).toBe(base + 3)
+      expect(saved).not.toContain(base + 2)
+    }
+    expect(saved).toEqual([1, 3, 4, 6, 7, 10])
+  } finally {
+    release?.()
+    if (prior) Object.defineProperty(globalThis, 'window', prior)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+})
+
+function lookupFixture() {
+  const viewport = { width: 4, height: 3 }
+  const expected = {
+    viewport,
+    dpr: 2,
+    target: SDR_TARGET,
+    revision: 3,
+    photoId: 'photo',
+    requestId: 'live',
+    sourceSha256: 'a'.repeat(64),
+  }
+  const offer = { ...expected, pixels: new Uint8Array(fitViewportBytes(expected)) }
+  const listeners = new Set<(offer: InteractiveFit) => void>()
+  let ready!: (source: FitSourceReady) => void
+  let bytes = 0
+  const lookup = beginFitLookup(
+    (receive, authorize) => {
+      ready = authorize
+      listeners.add(receive)
+      return () => listeners.delete(receive)
+    },
+    (fit) => matchingFit(fit, expected, 2),
+    (size) => {
+      bytes += size
+      return () => {
+        bytes -= size
+      }
+    },
+    (source) => matchingFitSource(source, expected, 2),
+  )
+  return {
+    lookup,
+    ready,
+    offer,
+    expected,
+    deliver: (value: InteractiveFit = offer) => {
+      for (const listener of listeners) listener(value)
+    },
+    retained: () => [listeners.size, bytes],
+  }
+}
+
+for (const order of [
+  'miss then offer',
+  'deadline then offer then miss',
+  'deadline then offer then exact',
+]) {
+  test(`Fit publication: ${order}`, async () => {
+    const { lookup, offer, deliver, retained } = lookupFixture()
+    try {
+      if (order.startsWith('deadline')) {
+        expect(await lookup.progress).toBe(false)
+        deliver()
+        deliver({ ...offer, pixels: offer.pixels.slice() })
+        expect(retained()[1]).toBe(offer.pixels.byteLength)
+      }
+      if (order.endsWith('exact')) {
+        lookup.close(true)
+        expect(await lookup.miss()).toBeUndefined()
+      } else {
+        const next = lookup.miss()
+        if (order.startsWith('miss')) deliver()
+        expect(await next).toBe(offer)
+        expect(await lookup.miss()).toBeUndefined()
+      }
+      expect(retained()).toEqual([0, 0])
+    } finally {
+      lookup.close(false)
+    }
+  })
+}
+
+test('a cached view adopts only a matching live edit token on either side of a late disk hit', async () => {
+  for (const early of [false, true]) {
+    const { lookup, offer, deliver, retained } = lookupFixture()
+    const tokens: string[] = []
+    try {
+      const live = { ...offer, editable: true as const }
+      if (early) {
+        expect(await lookup.progress).toBe(false)
+        deliver(live)
+        expect(retained()[1]).toBe(offer.pixels.byteLength)
+      }
+      lookup.hit((token) => tokens.push(token))
+      expect(retained()[1]).toBe(0)
+      if (!early) {
+        expect(await lookup.progress).toBe(true)
+        deliver({ ...live, revision: 0 })
+        deliver({ ...live, requestId: 'old' })
+        expect(tokens).toEqual([])
+      }
+      deliver(live)
+      deliver(live)
+      expect(tokens).toEqual(['live'])
+      expect(retained()).toEqual([0, 0])
+    } finally {
+      lookup.close(false)
+    }
+  }
+})
+
+test('only a fenced cache hit may adopt a source-only receipt with no second upload', () => {
+  const { lookup, ready, expected, retained } = lookupFixture()
+  const tokens: string[] = []
+  ready(expected)
+  lookup.hit((id) => tokens.push(id))
+  ready({ ...expected, requestId: 'stale' })
+  ready({ ...expected, sourceSha256: 'b'.repeat(64) })
+  ready({ ...expected, revision: 4 })
+  ready({ ...expected, dpr: 1 })
+  ready({ ...expected, target: { ...expected.target, generation: expected.target.generation + 1 } })
+  expect(tokens).toEqual([])
+  expect(retained()).toEqual([1, 0])
+  ready(expected)
+  ready(expected)
+  expect(tokens).toEqual(['live'])
+  expect(retained()).toEqual([0, 0])
+})
+
+test('Fit publication rejects stale authorization, expiry, unmount and device loss without leaks', async () => {
+  const { lookup, offer, deliver, retained, expected } = lookupFixture()
+  for (const other of [
+    { photoId: 'other' },
+    { requestId: 'old' },
+    { revision: 4 },
+    { sourceSha256: 'b'.repeat(64) },
+    { target: { ...offer.target, generation: 99 } },
+    { viewport: { width: 3, height: 4 } },
+    { dpr: 1 },
+    { pixels: offer.pixels.slice(1) },
+  ]) {
+    deliver({ ...offer, ...other })
+    expect(retained()).toEqual([1, 0])
+  }
+  expect(matchingFit(offer, expected, 1)).toBe(false)
+  deliver()
+  expected.requestId = 'next'
+  lookup.revalidate()
+  expect(retained()).toEqual([1, 0])
+  deliver({ ...offer, requestId: 'next' })
+  lookup.expire()
+  expect(retained()).toEqual([0, 0])
+  expect(await lookup.miss()).toBeUndefined()
+  for (const waiting of [false, true]) {
+    const other = lookupFixture()
+    const work = waiting ? other.lookup.miss() : undefined
+    other.deliver()
+    other.lookup.close(false)
+    other.deliver()
+    expect(await work).toBeUndefined()
+    expect(other.retained()).toEqual([0, 0])
+  }
+})
+
+test('Fit publication charges nothing when declined and an exact hit releases native immediately', async () => {
+  const { lookup, offer } = lookupFixture()
+  lookup.close(true)
+  expect(await lookup.progress).toBe(true)
+  let send!: (value: InteractiveFit) => void
+  const refused = beginFitLookup(
+    (receive) => {
+      send = receive
+      return () => {}
+    },
+    () => true,
+    () => undefined,
+  )
+  send(offer)
+  refused.close(false)
+  expect(await refused.miss()).toBeUndefined()
+})
+
+test('Fit publication admits 3072 × 2048 physical pixels, not one column more', () => {
+  expect(fitViewportBytes({ viewport: { width: 1536, height: 1024 }, dpr: 2 })).toBe(48 * 1024 ** 2)
+  expect(fitViewportBytes({ viewport: { width: 1536.5, height: 1024 }, dpr: 2 })).toBe(0)
+})
+
+test('large Fit uses a keyed provisional backing, never a scaled native or exact hit', () => {
+  for (const [w, h, dpr] of [
+    [1536, 1024, 2],
+    [1537, 1024, 2],
+    [1600, 1000, 2],
+    [3840, 2160, 1],
+    [2591, 1643, 1.25],
+  ]) {
+    const viewport = { width: w, height: h }
+    const backing = fitBacking({ viewport, dpr })!
+    expect(backing.width * backing.height * 8).toBeLessThanOrEqual(48 * 1024 ** 2)
+    expect(Math.abs(backing.width / backing.height - w / h)).toBeLessThan(0.002)
+    const recipe = { key: 'photo', photoId: 'key' }
+    const v = editedView(recipe, viewport, { fit: true, scale: 0.2, x: 0, y: 0 }, SDR_TARGET, dpr)!
+    expect(v).toMatchObject({ ...backing, viewport, dpr })
+    if (w > 1536) {
+      expect(v.scaled).toBe(true)
+      expect(
+        editedView(recipe, viewport, { fit: false, scale: 1, x: 0, y: 0 }, SDR_TARGET, dpr),
+      ).toBeUndefined()
+    }
+    expect(v.key).not.toBe(
+      editedView(
+        recipe,
+        { ...viewport, width: w + 0.1 },
+        { fit: true, scale: 0.2, x: 0, y: 0 },
+        SDR_TARGET,
+        dpr,
+      )?.key,
+    )
+  }
+})
 
 function input(): HdrPresentationIdentityInput {
   return {
@@ -81,10 +378,13 @@ test('exact Before/Split presentations bind the original source while After iden
 })
 function resources() {
   const destroyed: string[] = []
-  const frame = (name: string): CompletedHdrPresentation<{ destroy: () => void }> => ({
-    surface: { destroy: () => destroyed.push(name) },
-    width: 64,
-    height: 32,
+  const frame = (
+    name: string,
+    { width, height } = { width: 64, height: 32 },
+  ): CompletedHdrPresentation<{ width: number; height: number; destroy: () => void }> => ({
+    surface: { width, height, destroy: () => destroyed.push(name) },
+    width,
+    height,
     completed: true,
     quality: 'normal',
     transient: false,
@@ -92,6 +392,117 @@ function resources() {
   })
   return { frame, destroyed }
 }
+
+test('a late Retina scale event cannot retain a texture under different backing dimensions', () => {
+  const device = {}
+  const viewport = { width: 1142, height: 647 }
+  const { frame } = resources()
+  for (const [actual, dpr] of [
+    [2, 1],
+    [1, 2],
+    [2, 2],
+    [1, 1],
+    [1.25, 1.25],
+  ]) {
+    const cache = new HdrPresentationCache()
+    const key = hdrPresentationIdentity({ ...input(), viewport, dpr })!
+    const surface = {
+      width: Math.round(viewport.width * actual),
+      height: Math.round(viewport.height * actual),
+      destroy() {},
+    }
+    const accepted = cache.retain(device, key, {
+      ...frame('change'),
+      surface,
+      width: key.width,
+      height: key.height,
+    })
+    expect.soft(accepted).toBe(actual === dpr)
+    expect.soft(cache.bytes).toBe(actual === dpr ? surface.width * surface.height * 8 : 0)
+    const lease = cache.acquire(device, key)
+    expect.soft(!!lease).toBe(actual === dpr)
+    lease?.release()
+  }
+})
+
+test('early Fit uses exact confirmed recipe and display, but not history sequence or session-local disk generation', async () => {
+  const { viewport, view, target, dpr } = input()
+  const photo: Photo = {
+    id: 'a'.repeat(64),
+    sourceSha256: 'c'.repeat(64),
+    filename: 'test.ARW',
+    width: 5496,
+    height: 3672,
+    format: 'ARW',
+    bytes: 1,
+    importedAt: '2026-12-01',
+    thumbnailUrl: '',
+    previewUrl: '',
+    previewSource: 'decoded',
+  }
+  const state: EditState = {
+    photoId: photo.id,
+    revision: 6,
+    settings: { ...initialSettings(), processing: 'hdr-v1' },
+    canUndo: true,
+    canRedo: false,
+  }
+  const recipe = editedRecipe(photo, state)!
+  const reenabled = { ...state, revision: 8 }
+  expect(editedRecipe(photo, reenabled)).toEqual(recipe)
+  expect(editedRecipe({ ...photo, sourceSha256: 'd'.repeat(64) }, state)).not.toEqual(recipe)
+  expect(editedRecipe({ ...photo, sourceStatus: 'changed' }, state)).toBeUndefined()
+  // Authored HDR can switch to a different SDR primary; neither rendition
+  // may be restored from a scene-linear RAW preview.
+  expect(
+    editedRecipe(photo, { ...state, hdrJpeg: { version: 1, state: 'supported', headroom: 4 } }),
+  ).toBeUndefined()
+  for (const encoding of ['apple-heic', 'iso-21496-1-heic'] as const) {
+    expect(
+      editedRecipe(photo, {
+        ...state,
+        heic: {
+          width: photo.width,
+          height: photo.height,
+          bitDepth: 10,
+          gainMap: { state: 'supported', encoding, headroom: 4 },
+        },
+      }),
+    ).toBeUndefined()
+  }
+  expect(
+    editedRecipe(photo, { ...state, settings: { ...state.settings, exposureEv: 0.1 } }),
+  ).not.toEqual(recipe)
+  const original = editedView(recipe, viewport, view, target, dpr)!
+  const restarted = editedView(
+    recipe,
+    viewport,
+    view,
+    { ...target, generation: target.generation + 1 },
+    dpr,
+  )!
+  expect(restarted.key).not.toBe(original.key)
+  expect(await diskViewRef(restarted)).toEqual(await diskViewRef(original))
+  for (const other of [
+    editedView(recipe, viewport, { ...view, fit: false }, target, dpr)!,
+    editedView(recipe, viewport, view, target, 1)!,
+    editedView(recipe, viewport, view, { ...target, mode: 'hdr' }, dpr)!,
+    editedView(recipe, viewport, view, { ...target, headroom: 2 }, dpr)!,
+  ])
+    expect((await diskViewRef(other)).key).not.toBe((await diskViewRef(original)).key)
+  const cache = new HdrPresentationCache<{ width: number; height: number; destroy: () => void }>()
+  const device = {},
+    { frame, destroyed } = resources()
+  expect(cache.retain(device, { ...identity(), editedView: original }, frame('a'))).toBe(true)
+  expect(cache.acquireEdited(device, restarted.key)).toBeNull()
+  expect(cache.acquireEdited({}, original.key)).toBeNull()
+  const lease = cache.acquireEdited(device, original.key)!
+  cache.forgetPhoto(photo.id)
+  expect(cache.acquireEdited(device, original.key)).toBeNull()
+  expect(destroyed).toEqual([])
+  lease.release()
+  expect(destroyed).toEqual(['a'])
+})
 
 test('exact presentation identity covers source, edits, output, framing and native Retina dimensions', () => {
   const original = input(),
@@ -215,7 +626,7 @@ test('only completed exact normal frames transfer ownership; all bypasses preser
     cache = new HdrPresentationCache(),
     device = {},
     key = identity()
-  const failures: Partial<CompletedHdrPresentation<{ destroy: () => void }>>[] = [
+  const failures: Partial<ReturnType<typeof frame>>[] = [
     { completed: false },
     { quality: 'draft' },
     { transient: true },
@@ -258,9 +669,7 @@ test('deterministic LRU admission preflights allocation without evicting on over
   expect(cache.retain(device, b, frame('blocked'))).toBe(false)
   const huge = hdrPresentationIdentity({ ...input(), viewport: { width: 128, height: 64 } })!
   expect(cache.canRetain(huge)).toBe(false)
-  expect(
-    cache.retain(device, huge, { ...frame('huge'), width: huge.width, height: huge.height }),
-  ).toBe(false)
+  expect(cache.retain(device, huge, frame('huge', huge))).toBe(false)
   expect(destroyed).toEqual(['b'])
   expect(cache.bytes).toBe(a.byteLength * 2)
   aLease.release()
@@ -441,9 +850,7 @@ test('two native-size retained surfaces and the active source fit independent RA
     })!,
   )
   for (const [i, key] of identities.entries())
-    expect(
-      cache.retain(device, key, { ...frame(String(i)), width: key.width, height: key.height }),
-    ).toBe(true)
+    expect(cache.retain(device, key, frame(String(i), key))).toBe(true)
   expect(cache.bytes).toBe(2452 * 1896 * 8 * 2)
   expect(cache.bytes).toBeLessThanOrEqual(HDR_PRESENTATION_CACHE_BUDGET)
   for (const [width, height] of [

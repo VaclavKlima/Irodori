@@ -9,6 +9,8 @@ export interface CameraProfile {
   aliases: readonly string[]
   gpu?: { algorithm: 'bayer-ahd'; cfa: readonly [0, 1, 3, 2]; colors: 3; pixelAspect: 1 }
   whiteBalance?: string
+  unpackFunction?: string
+  minimumKelvin?: number
   coordinates: 'active-sensor'
   orientation: 'decoder-flip-once'
 }

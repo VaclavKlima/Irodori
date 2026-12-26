@@ -1,4 +1,11 @@
-import { composeDepth } from '../depth-blur/gpu'
+import { depthPixels } from '../depth-blur/gpu'
+import { depthAllocation } from '../depth-blur/resources'
+import { activeDepth } from '../../shared/depth-blur'
+import {
+  validateWorkingAsset,
+  WorkingAssetIntegrityError,
+  workingSourceIdentity,
+} from '../working-assets'
 import { depthHdrFile } from '../depth-blur/hdr'
 import { createHash } from 'node:crypto'
 import { copyFile, open, writeFile } from 'node:fs/promises'
@@ -33,8 +40,10 @@ import { analyzeHdr, hdrStatistics } from '../../shared/hdr-statistics'
 import { validateNativeInspectionBounds } from '../../shared/inspection'
 import type { ProcessingOptions } from '../../shared/lens'
 import { validateMergeVersion } from '../../shared/merge'
-import { frameByteLength } from '../../shared/preview-frame'
+import { frameByteLength, validateLinearRgba } from '../../shared/preview-frame'
 import { renderFirstSurface } from '../gpu/hdr-first-surface'
+import { DepthParentIntegrityError } from '../preview-types'
+import { publishInteractiveFit, renderInteractiveFit, type FitSource } from '../gpu/interactive-fit'
 import { createPointGpu } from '../gpu/point-renderer'
 import { type FirstSurfaceConsumer, type RawGpuRenderer } from '../gpu/raw-renderer'
 import type { RawSource } from '../gpu/raw-source'
@@ -156,13 +165,19 @@ export async function sampleHdrPixel(path: string, job: HdrPixelJob): Promise<Hd
 }
 
 /** Disk strips keep corrections, presentation and analysis independent of full float copies. */
-export async function* readHdrStrips(path: string, asset: HdrWorkingAsset, onlyStrip?: number) {
+export async function* readHdrStrips(
+  path: string,
+  asset: HdrWorkingAsset,
+  onlyStrip?: number,
+  destination?: Float32Array<ArrayBuffer>,
+) {
   validateHdrSource(asset?.source)
   if (
     asset.kind !== 'hdr-working-v1' ||
     asset.source.processing !== 'hdr-v1' ||
     asset.byteLength !== frameByteLength(asset.width, asset.height) * 4 ||
     asset.byteLength > 512 * 1024 ** 2 ||
+    (destination && destination.byteLength !== asset.byteLength) ||
     !Array.isArray(asset.strips) ||
     asset.strips.length !== Math.ceil(asset.height / 64) ||
     !/^[a-f0-9]{64}$/.test(asset.sha256) ||
@@ -184,7 +199,9 @@ export async function* readHdrStrips(path: string, asset: HdrWorkingAsset, onlyS
     for (const strip of strips) {
       const expected = Math.min(64 * asset.width * 16, asset.byteLength - offset)
       if (strip.byteLength !== expected) throw new Error('Invalid HDR strip size.')
-      const bytes = Buffer.alloc(expected)
+      const bytes = destination
+        ? Buffer.from(destination.buffer, destination.byteOffset + offset, expected)
+        : Buffer.alloc(expected)
       let read = 0
       while (read < expected) {
         const result = await file.read(bytes, read, expected - read, offset + read)
@@ -194,9 +211,7 @@ export async function* readHdrStrips(path: string, asset: HdrWorkingAsset, onlyS
       if (sha(bytes) !== strip.sha256) throw new Error('Damaged HDR strip.')
       digest.update(bytes)
       const data = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4)
-      for (let i = 0; i < data.length; i++)
-        if (!Number.isFinite(data[i]) || (i % 4 === 3 && (data[i] < 0 || data[i] > 1)))
-          throw new Error('Invalid HDR pixels.')
+      validateLinearRgba(data, 'Invalid HDR pixels.')
       yield data
       offset += expected
     }
@@ -210,6 +225,43 @@ export async function* readHdrStrips(path: string, asset: HdrWorkingAsset, onlyS
   }
 }
 
+/** A saved Fit uses the very same corrected RAW and optional Depth pass,
+ * but cannot publish a working asset. Do not write, hash and then delete
+ * a full-resolution linear file for each off-screen photograph. */
+export async function prepareSavedFit(
+  path: string,
+  output: string,
+  options: ProcessingOptions,
+  gpu: RawGpuRenderer,
+  publish: (progress: HdrFirstSurfaceProgress) => Promise<void>,
+  rawSource: HdrRawSourceFactory,
+  preparation: HdrRawPreparation,
+  signal: AbortSignal,
+) {
+  if (
+    !options.interactiveFit?.background ||
+    !options.workingOnly ||
+    options.rawDepthParent ||
+    options.workingAsset ||
+    options.firstSurface ||
+    options.metadata.mergeMaster ||
+    options.retouch?.length
+  )
+    throw new Error('Invalid saved Fit source.')
+  await prepare(
+    path,
+    output,
+    options,
+    gpu,
+    process.env.IRODORI_PREVIEW_BACKEND ?? 'auto',
+    publish,
+    rawSource,
+    preparation,
+    'fit',
+    signal,
+  )
+}
+
 async function prepare(
   path: string,
   output: string,
@@ -220,11 +272,14 @@ async function prepare(
   onFirstSurface?: (progress: HdrFirstSurfaceProgress) => Promise<void>,
   rawSource?: HdrRawSourceFactory,
   rawPreparation?: HdrRawPreparation,
+  destination: 'native' | 'fit' = 'native',
+  signal = new AbortController().signal,
 ) {
+  signal.throwIfAborted()
   if (!['auto', 'gpu'].includes(backend))
     throw new Error('The CPU RAW preparation override was retired.')
   const started = performance.now()
-  const timings: HdrPreparationTimings = {}
+  const timings: HdrPreparationTimings & Record<string, number> = {}
   const decoder = rawDecoder(path)
   if (!decoder) throw new Error('HDR processing requires a verified Sony RAW.')
   let session: RawSession | undefined
@@ -247,8 +302,92 @@ async function prepare(
   let firstSurface: HdrFirstSurfaceArtifact | undefined
   let firstSurfaceDecline: string | undefined
   let profile: ReturnType<typeof cameraProfile>
+  const captureFit =
+    options.interactiveFit && rawPreparation && onFirstSurface
+      ? async (source: FitSource, geometry: MaskGeometry, signal: AbortSignal) => {
+          const start = performance.now()
+          const result = await renderInteractiveFit(
+            source,
+            options,
+            geometry,
+            rawPreparation,
+            signal,
+            timings,
+            (lease) => onFirstSurface({ status: 'fit-source', lease, editable: true }),
+          )
+          if (!result) return
+          await publishInteractiveFit(output, result, onFirstSurface, signal)
+          timings.workerInteractiveFitMs = performance.now() - start
+        }
+      : undefined
+  // Both the cold sensor path and a verified parent converge here, before
+  // Detail, crop, ordered masks, analysis or presentation.
+  const finish = async (input: Float32Array<ArrayBuffer>, asset: HdrWorkingAsset) => {
+    const { width, height, maskGeometry } = asset
+    const started = performance.now()
+    const data = await depthPixels(
+      { data: input, width, height, maskGeometry },
+      options.depthBlur,
+      options.depthAdmission,
+      signal,
+      gpu.mergeDevice
+        ? {
+            mergeDevice: gpu.mergeDevice.bind(gpu),
+            get failure() {
+              return gpu.failure
+            },
+          }
+        : undefined,
+      timings,
+    )
+    if (options.depthBlur) timings.workerDepthMs = performance.now() - started
+    if (captureFit && options.depthBlur && maskGeometry && gpu.mergeDevice) {
+      const { device, adapter } = await gpu.mergeDevice()
+      await captureFit({ device, adapter, data, width, height, flip: 0 }, maskGeometry, signal)
+    }
+    if (destination === 'native') await writeNative(output, data, asset, timings)
+  }
+  const parent = options.rawDepthParent
+  if (parent) {
+    const { asset } = parent
+    const hdr = asset.hdr
+    if (
+      !options.workingOnly ||
+      options.workingAsset ||
+      !options.sourceSha256 ||
+      options.metadata.mergeMaster ||
+      !activeDepth(options.depthBlur?.edit) ||
+      parent.key !==
+        workingSourceIdentity(options.sourceSha256, { ...options, depthBlur: undefined }, true) ||
+      !hdr?.source.highlightBlend ||
+      hdr.source.display ||
+      !hdr.maskGeometry ||
+      hdr.maskGeometry.crop ||
+      hdr.source.decoder !== `${decoder.id}-${decoder.version}` ||
+      hdr.source.orientation !== 'applied-once' ||
+      !Number.isSafeInteger(asset.byteLength) ||
+      asset.byteLength <= 0 ||
+      asset.byteLength > 384 * 1024 ** 2
+    )
+      throw new Error('Unverified Depth Blur RAW parent.')
+    depthAllocation(options.depthAdmission, asset.byteLength * 2 + 1024 ** 2, 0)
+    const pixels = new Float32Array(asset.byteLength / 4)
+    try {
+      await validateWorkingAsset(asset, new AbortController().signal, new Uint8Array(pixels.buffer))
+    } catch (error) {
+      if (error instanceof WorkingAssetIntegrityError)
+        throw new DepthParentIntegrityError(parent.key, error.message, error.missing)
+      throw error
+    }
+    timings.workerDepthParentMs = performance.now() - started
+    const child = { ...hdr, sha256: '', strips: [] }
+    await finish(pixels, child)
+    timings.workerPreparationMs = performance.now() - started
+    return { asset: child, backend: 'gpu' as const, applied: parent.appliedCorrections, timings }
+  }
   try {
     const native = rawSource ? await rawSource() : null
+    signal.throwIfAborted()
     let source: RawSource | null
     if (native) {
       source = native.source
@@ -262,6 +401,7 @@ async function prepare(
       timings.workerSensorSourceMs = native.timings.validateMs
     } else {
       const active = await wasmSession()
+      signal.throwIfAborted()
       profile = cameraProfile(active.metadata.make, active.metadata.model)
       const unpacking = performance.now()
       active.unpack()
@@ -298,7 +438,7 @@ async function prepare(
         const baseEstimatedRamBytes =
           source.pixels.byteLength * 3 +
           gpuPlan.width * gpuPlan.height * 16 +
-          Math.ceil((gpuPlan.width * 16) / 256) * 256 * 64
+          Math.ceil((gpuPlan.width * 16) / 256) * 256 * 128
         let firstConsumer: FirstSurfaceConsumer | undefined
         if (
           options.firstSurface &&
@@ -307,7 +447,6 @@ async function prepare(
           !options.depthBlur
         ) {
           const preparation = options.firstSurface
-          const signal = new AbortController().signal
           firstConsumer = {
             signal,
             // Copied sensor source, decoder source/upload allowance, full F32 destination and readback strip.
@@ -395,6 +534,14 @@ async function prepare(
               await onFirstSurface({ status: 'ready', artifact: firstSurface })
             },
           }
+        } else if (captureFit && !options.depthBlur) {
+          const geometry = maskGeometry
+          firstConsumer = {
+            signal,
+            baseEstimatedRamBytes,
+            captureOnly: destination === 'fit',
+            capture: (borrow) => captureFit(borrow, geometry, signal),
+          }
         } else if (options.firstSurface) firstSurfaceDecline = 'first-surface-callback-unavailable'
         gpuStarted = performance.now()
         const rendered = await gpu.render(
@@ -408,6 +555,8 @@ async function prepare(
           firstConsumer,
           rawPreparation ? { ...rawPreparation, baseEstimatedRamBytes } : undefined,
         )
+        signal.throwIfAborted()
+        if (firstConsumer?.captureOnly) return
         timings.workerGpuTotalMs = performance.now() - gpuStarted
         for (const [sourceKey, outputKey] of gpuPreparationTimingFields) {
           const value = rendered.timings?.[sourceKey]
@@ -463,11 +612,6 @@ async function prepare(
       new AbortController().signal,
       'scene-linear-rec2020',
     )
-  await composeDepth(
-    { data: frame.data, width, height, maskGeometry },
-    options.depthBlur,
-    options.depthAdmission,
-  )
   const asset: HdrWorkingAsset = {
     maskGeometry,
     kind: 'hdr-working-v1',
@@ -491,6 +635,26 @@ async function prepare(
       orientation: 'applied-once',
     },
   }
+  await finish(frame.data, asset)
+  timings.workerPreparationMs = performance.now() - started
+  return {
+    asset,
+    backend: 'gpu' as const,
+    applied: plan.applied,
+    timings,
+    sourceBackend,
+    firstSurface,
+    firstSurfaceDecline,
+  }
+}
+
+async function writeNative(
+  output: string,
+  pixels: Float32Array,
+  asset: HdrWorkingAsset,
+  timings: HdrPreparationTimings,
+) {
+  const { width, height } = asset
   const openingNative = performance.now()
   const file = await open(join(output, 'linear.f32'), 'wx')
   timings.workerNativeOpenMs = performance.now() - openingNative
@@ -501,17 +665,23 @@ async function prepare(
   try {
     for (let top = 0; top < height; top += 64) {
       const count = Math.min(64, height - top)
-      const data = frame.data.subarray(top * width * 4, (top + count) * width * 4)
+      const data = pixels.subarray(top * width * 4, (top + count) * width * 4)
       const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-      const writing = performance.now()
-      await writeHdrStrip(file, bytes, top * width * 16)
-      timings.workerNativeWriteMs += performance.now() - writing
-      const hashingWhole = performance.now()
-      digest.update(bytes)
-      timings.workerNativeWholeHashMs += performance.now() - hashingWhole
-      const hashingStrip = performance.now()
-      asset.strips.push({ byteLength: bytes.byteLength, sha256: sha(bytes) })
-      timings.workerNativeStripHashMs += performance.now() - hashingStrip
+      // The writer only borrows immutable bytes. Hash this strip while the
+      // filesystem consumes it; join even on failure before closing the file.
+      const write = writeHdrStrip(file, bytes, top * width * 16)
+      try {
+        const hashingWhole = performance.now()
+        digest.update(bytes)
+        timings.workerNativeWholeHashMs += performance.now() - hashingWhole
+        const hashingStrip = performance.now()
+        asset.strips.push({ byteLength: bytes.byteLength, sha256: sha(bytes) })
+        timings.workerNativeStripHashMs += performance.now() - hashingStrip
+      } finally {
+        const waiting = performance.now()
+        await write
+        timings.workerNativeWriteMs += performance.now() - waiting
+      }
     }
     const hashingWhole = performance.now()
     asset.sha256 = digest.digest('hex')
@@ -520,16 +690,6 @@ async function prepare(
     const closingNative = performance.now()
     await file.close()
     timings.workerNativeCloseMs = performance.now() - closingNative
-  }
-  timings.workerPreparationMs = performance.now() - started
-  return {
-    asset,
-    backend: 'gpu' as const,
-    applied: plan.applied,
-    timings,
-    sourceBackend,
-    firstSurface,
-    firstSurfaceDecline,
   }
 }
 
@@ -548,6 +708,7 @@ export async function renderHdr(
   if (options.metadata.mergeMaster)
     validateMergeVersion(options.metadata.mergeMaster.recipe?.version)
   const cached = options.workingAsset?.hdr
+  if (options.rawDepthParent && cached) throw new Error('Ambiguous RAW working source.')
   const prepared = cached
     ? undefined
     : await prepare(path, output, options, gpu, backend, onFirstSurface, rawSource, rawPreparation)

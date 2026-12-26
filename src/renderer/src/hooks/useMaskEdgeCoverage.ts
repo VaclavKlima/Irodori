@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AdjustmentParameters } from '../../../shared/adjustments'
 import { maskEdgePixelIdentity } from '../../../shared/mask-edges'
-import { maskCoverageNodes, mapMaskCoverage } from '../../../shared/masks-gpu'
+import { maskCoverageNodes } from '../../../shared/masks-gpu'
 import {
   hasMaskAdjustments,
   maskHasEdges,
   validatePreparedMaskCoverage,
   type PreparedMaskCoverage,
   type MaskMutation,
+  type ResolvedMask,
 } from '../../../shared/masks'
+import {
+  preparedPreviewMasks,
+  previewValues,
+  withPreviewValues,
+} from '../preview/preview-adjustments'
 
 interface Options {
   photoId: string | undefined
@@ -28,6 +34,17 @@ interface Completed {
   rangeBases: Record<string, PreparedMaskCoverage>
 }
 
+// Coverage needs the source geometry. Let the Editor enqueue its own source
+// request first so a geometry-only read can't consume a cold RAW miss without
+// the viewport. Wait for submission, not for rendering or editing readiness.
+function sourceSubmission(photoId: string | undefined) {
+  let submitted!: () => void
+  const pending = new Promise<void>((resolve) => {
+    submitted = resolve
+  })
+  return { photoId, pending, submitted }
+}
+
 /** Main prepares committed coverage and validated geometry drafts without publishing draft history. */
 export function useMaskEdgeCoverage({
   photoId,
@@ -39,26 +56,37 @@ export function useMaskEdgeCoverage({
   overlayVisible,
   mutation,
 }: Options) {
-  const requiredById = new Map<string, import('../../../shared/masks').ResolvedMask>()
-  for (const root of parameters.localMasks ?? []) {
-    if (root.enabled && hasMaskAdjustments(root))
-      for (const node of maskCoverageNodes(root))
-        if (maskHasEdges(node) || node.range) requiredById.set(node.id, node)
-    if (overlayVisible && selectedId) {
-      const selected = maskCoverageNodes(root, true).find((node) => node.id === selectedId)
-      if (selected)
-        for (const node of maskCoverageNodes(selected))
+  const { identity, requiredIds } = useMemo(() => {
+    const requiredById = new Map<string, ResolvedMask>()
+    const numeric = previewValues(parameters.localMasks)
+    for (const root of parameters.localMasks ?? []) {
+      // A zero crossing must not retire the plane the next input needs.
+      if (
+        root.enabled &&
+        (hasMaskAdjustments(root) ||
+          (numeric &&
+            numeric.base[numeric.index].id === root.id &&
+            hasMaskAdjustments(numeric.base[numeric.index])))
+      )
+        for (const node of maskCoverageNodes(root))
           if (maskHasEdges(node) || node.range) requiredById.set(node.id, node)
+      if (overlayVisible && selectedId) {
+        const selected = maskCoverageNodes(root, true).find((node) => node.id === selectedId)
+        if (selected)
+          for (const node of maskCoverageNodes(selected))
+            if (maskHasEdges(node) || node.range) requiredById.set(node.id, node)
+      }
     }
-  }
-  const required = [...requiredById.values()]
-  const identity = JSON.stringify([
-    photoId,
-    revision,
-    mutation,
-    required.map((mask) => [mask.id, maskEdgePixelIdentity(mask)]).sort(),
-  ])
-  const requiredIds = required.map((mask) => mask.id)
+    return {
+      identity: JSON.stringify([
+        photoId,
+        revision,
+        mutation,
+        [...requiredById.values()].map((mask) => [mask.id, maskEdgePixelIdentity(mask)]).sort(),
+      ]),
+      requiredIds: [...requiredById.keys()],
+    }
+  }, [parameters.localMasks, photoId, revision, mutation, selectedId, overlayVisible])
   const request = useRef({ identity, requiredIds, photoId, revision, confirmation, mutation })
   useLayoutEffect(() => {
     request.current = { identity, requiredIds, photoId, revision, confirmation, mutation }
@@ -71,7 +99,9 @@ export function useMaskEdgeCoverage({
   } | null>(null)
   const [attempt, setAttempt] = useState(0)
   const retirement = useRef<Promise<unknown>>(Promise.resolve())
+  const source = useMemo(() => sourceSubmission(photoId), [photoId])
   useEffect(() => {
+    const { photoId } = source
     if (!enabled || !photoId || revision === undefined || !request.current.requiredIds.length)
       return
     const current = request.current
@@ -79,7 +109,7 @@ export function useMaskEdgeCoverage({
     let active = true
     const work = async () => {
       // Electron invokes can otherwise let an old cancellation overtake a new request.
-      await retirement.current
+      await Promise.all([retirement.current, source.pending])
       if (!active) return
       const response = await window.irodori.prepareMaskCoverage({
         photoId,
@@ -118,49 +148,27 @@ export function useMaskEdgeCoverage({
         .cancelMaskCoverage(photoId, requestId)
         .catch(() => undefined)
     }
-  }, [enabled, photoId, revision, identity, confirmation, attempt])
-  const ready =
-    !requiredIds.length ||
-    (enabled && completed?.identity === identity && completed.confirmation === confirmation)
+  }, [enabled, revision, identity, confirmation, attempt, source])
+  const current =
+    requiredIds.length &&
+    enabled &&
+    completed?.identity === identity &&
+    completed.confirmation === confirmation
+      ? completed
+      : null
+  const ready = !requiredIds.length || !!current
   const error =
     !ready && failure?.identity === identity && failure.confirmation === confirmation
       ? failure.message
       : ''
+  const numeric = previewValues(parameters.localMasks)
+  const base = numeric?.base ?? parameters.localMasks
+  const planes = useMemo(() => preparedPreviewMasks(base, current), [base, current])
   const localMasks = useMemo(() => {
-    const masks = parameters.localMasks
-    if (!masks?.length) return masks
-    if (
-      (!ready || !completed || completed.identity !== identity) &&
-      !masks.some((mask) =>
-        maskCoverageNodes(mask, true).some(
-          (node) => node.preparedCoverage || node.preparedRangeBase,
-        ),
-      )
-    )
-      return masks
-    if (
-      !requiredIds.length &&
-      !masks.some((mask) =>
-        maskCoverageNodes(mask, true).some(
-          (node) => node.preparedCoverage || node.preparedRangeBase,
-        ),
-      )
-    )
-      return masks
-    return masks.map((root) =>
-      mapMaskCoverage(root, (mask) => {
-        const current = { ...mask }
-        delete current.preparedCoverage
-        delete current.preparedRangeBase
-        const coverage =
-          ready && completed?.identity === identity ? completed.coverages[mask.id] : undefined
-        const rangeBase =
-          ready && completed?.identity === identity ? completed.rangeBases[mask.id] : undefined
-        if (rangeBase && mask.range) current.preparedRangeBase = rangeBase
-        return coverage && maskHasEdges(mask) ? { ...current, preparedCoverage: coverage } : current
-      }),
-    )
-  }, [parameters.localMasks, completed, identity, ready, requiredIds.length])
+    if (!numeric || !planes) return planes
+    const root = parameters.localMasks![numeric.index]
+    return withPreviewValues(planes, root.id, root)
+  }, [planes, numeric, parameters.localMasks])
   const prepared = useMemo<AdjustmentParameters>(
     () => ({ ...parameters, localMasks }),
     [parameters, localMasks],
@@ -170,6 +178,7 @@ export function useMaskEdgeCoverage({
     setAttempt((value) => value + 1)
   }, [])
   return {
+    onSourceRequested: source.submitted,
     parameters: prepared,
     ready,
     pending: !!requiredIds.length && enabled && !ready && !error,

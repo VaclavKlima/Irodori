@@ -1,6 +1,6 @@
 import { sameAdjustments, type AdjustmentParameters } from '../../../shared/adjustments'
 import type { EditSettings, EditState } from '../../../shared/edits'
-import { resolveMasks } from '../../../shared/masks'
+import { confirmedMasks, snapshotPreviewMasks } from '../preview/preview-adjustments'
 import { correctionKinds } from '../../../shared/lens'
 import type { EditGestureCommit } from '../preview/edit-gesture'
 import { creativeColorIdentity } from '../../../shared/creative-color'
@@ -14,14 +14,6 @@ export interface EditGestureScope {
 export interface EditGestureCommitSnapshot {
   readonly scope: EditGestureScope
   readonly commit: EditGestureCommit
-}
-
-function freezeCoverage<T>(value: T): T {
-  if (value && typeof value === 'object') {
-    Object.values(value).forEach(freezeCoverage)
-    Object.freeze(value)
-  }
-  return value
 }
 
 function parametersSnapshot(parameters: AdjustmentParameters): AdjustmentParameters {
@@ -66,9 +58,7 @@ function parametersSnapshot(parameters: AdjustmentParameters): AdjustmentParamet
     vibrance: parameters.vibrance,
     ...(colorMixer === undefined ? {} : { colorMixer }),
     ...(colorGrading === undefined ? {} : { colorGrading }),
-    ...(parameters.localMasks
-      ? { localMasks: freezeCoverage(structuredClone(parameters.localMasks)) }
-      : {}),
+    ...(parameters.localMasks ? { localMasks: snapshotPreviewMasks(parameters.localMasks) } : {}),
   })
 }
 function settingsKey(settings: EditSettings) {
@@ -135,6 +125,7 @@ export class EditGestureCommits {
     base: EditState,
     fromEpoch: number,
     parameters: AdjustmentParameters,
+    fit?: EditGestureCommit['fit'],
   ): EditGestureCommit | null {
     if (
       !this.isActive(scope) ||
@@ -152,6 +143,7 @@ export class EditGestureCommits {
       previous?.snapshot.scope === scope &&
       previous.snapshot.commit.fromEpoch === fromEpoch &&
       previous.snapshot.commit.baseRevision === base.revision &&
+      previous.snapshot.commit.fit?.serial === fit?.serial &&
       previous.expectedSettings === expectedSettings
     )
       return previous.snapshot.commit
@@ -160,11 +152,10 @@ export class EditGestureCommits {
       photoId: base.photoId,
       fromEpoch,
       baseRevision: base.revision,
+      ...(fit && { fit }),
       parameters: parametersSnapshot({
         ...parameters,
-        localMasks: base.settings.maskStack.length
-          ? resolveMasks(base.settings.maskStack, base.maskContent ?? [], base.maskBases ?? [])
-          : undefined,
+        localMasks: base.settings.maskStack.length ? confirmedMasks(base) : undefined,
       }),
       phase: 'pending',
       revision: null,

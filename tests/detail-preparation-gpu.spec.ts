@@ -14,8 +14,15 @@ import { sha, workingAsset } from './export.helpers'
 import { prepareDetailReference } from './spatial-reference'
 
 test('tiny real GPU strip preparation agrees with canonical CPU through native band halos and fenced retirement', async () => {
+  await checkBands(19, 3)
+})
+
+test('wide Detail bands preserve signed channels, transparent pixels and both internal seams', async () => {
+  await checkBands(1551, process.platform === 'darwin' ? 9 : 21)
+})
+
+async function checkBands(width: number, expectedTiles: number) {
   const root = await mkdtemp(join(tmpdir(), 'irodori-detail-gpu-strips-')),
-    width = 19,
     height = 131,
     data = new Float32Array(width * height * 4),
     gpu = createSpatialDetailGpu()
@@ -92,7 +99,7 @@ test('tiny real GPU strip preparation agrees with canonical CPU through native b
     expect(exactAlpha && exactTransparent).toBe(true)
     expect(result).toMatchObject({
       backend: 'gpu',
-      gpuTiles: 3,
+      gpuTiles: expectedTiles,
       cpuTiles: 0,
       precisionRecoveryTiles: 0,
       maxSourceStrips: 3,
@@ -110,4 +117,4 @@ test('tiny real GPU strip preparation agrees with canonical CPU through native b
     await gpu.close()
     await rm(root, { recursive: true, force: true })
   }
-})
+}

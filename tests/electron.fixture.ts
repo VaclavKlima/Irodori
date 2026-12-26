@@ -17,7 +17,7 @@ interface DesktopWindow {
   page: Page
 }
 
-interface DesktopSession extends DesktopWindow {
+export interface DesktopSession extends DesktopWindow {
   restart: (clearPreviewCache?: boolean) => Promise<DesktopWindow>
   crashAndRestart: () => Promise<DesktopWindow>
   expectQuit: (action: () => Promise<void>) => Promise<void>
@@ -40,7 +40,9 @@ export const test = base.extend<{
   profileSetup: { run(dir: string): Promise<void> } | null
   desktopUpdates: { launch(index: number): DesktopUpdateFixture } | null
 }>({
-  hdrDisplay: [false, { option: true }],
+  // Compare ordinary production builds on the same physical target even
+  // when the older build ignores Chromium's forced sRGB profile on macOS.
+  hdrDisplay: [process.env.IRODORI_COMPARE_MONITOR === '1', { option: true }],
   profileSetup: [null, { option: true }],
   desktopUpdates: [null, { option: true }],
   irodori: async ({ hdrDisplay, profileSetup, desktopUpdates }, use, testInfo) => {
