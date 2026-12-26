@@ -1,4 +1,4 @@
-# Irodori 0.3.13 for Linux x86-64
+# Irodori 0.3.14 for Linux x86-64
 
 This is the unsigned portable photo editor for Bazzite. Extract the whole
 directory, keep it somewhere you own, then run `./irodori` from that directory.
