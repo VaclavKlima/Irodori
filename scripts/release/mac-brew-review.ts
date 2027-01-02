@@ -99,7 +99,13 @@ export function inventory(path: string, ...args: string[]) {
   return result
 }
 
-export async function review(trust: string, input: string, version: string, staged?: string) {
+export async function review(
+  trust: string,
+  input: string,
+  version: string,
+  staged?: string,
+  releaseChangelog?: string,
+) {
   assert(eligibleBrewVersion(version), 'Not a managed release version.')
   const config: DesktopUpdateConfig = await json(join(trust, 'desktop.json'))
   const { keys, minimumRevision } = desktopUpdateSource(config)
@@ -238,7 +244,7 @@ export async function review(trust: string, input: string, version: string, stag
       { protocol: 1, ...pins, discovery: config },
       'Wrong supervisor or discovery policy.',
     )
-    const changelog = await readFile('CHANGELOG.md', 'utf8')
+    const changelog = releaseChangelog ?? (await readFile('CHANGELOG.md', 'utf8'))
     const highlights = brewTrial ? trialHistory : desktopHistory
     assert.deepEqual(history, highlights(changelog, history.at(-1)!.version))
     assert.deepEqual(await json(join(module, highlightsFile), maxDesktopFeedBytes), {

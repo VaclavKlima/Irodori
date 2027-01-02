@@ -3,7 +3,8 @@
 ## Choose a workflow
 
 - **Prepare the next Mac update pilot** with [one local command](#prepare-the-mac-pilot).
-  It builds and checks the editor and source downloads, then stops for review.
+  It builds and checks the editor and source downloads. The owner can then
+  [review and publish the pilot](#review-and-publish-the-mac-pilot) in Terminal.
 - **Prepare a normal download:** [start or resume](#start-or-resume), then
   [build on each selected host](#prepare-a-candidate-on-its-own-host).
   The [private queue](#optional-private-github-exchange) is optional. Stop
@@ -59,6 +60,53 @@ Follow [pilot qualification and signing](MACOS-BREW-DISTRIBUTION.md#sign-and-sta
 and the [public rollout checks](MACOS-BREW-DISTRIBUTION.md#public-release-gates)
 before any distribution. The manual and Linux workflows below stay separate.
 
+### Review and publish the Mac pilot
+
+On the configured Mac, check the saved build without accessing signing keys.
+
+```sh
+npm run release:pilot -- 0.3.17
+```
+
+The check reconstructs the exact version commit in a temporary Git repository,
+checks the local ZIP and its extracted app, and compares the live update feed
+with the saved receipt. The first run may download several GB of previously
+published archives. Keep the verified cache for later runs. Nothing is launched,
+signed or published by this check.
+
+After [qualifying the exact build and its source downloads](#prepare-and-qualify),
+the owner can start the attended run in a private Terminal. Use a clean,
+reviewed checkout and the configured signer. Keep passwords in 1Password.
+
+```sh
+npm run release:pilot -- 0.3.17 --approve
+```
+
+1. Compare the version, commit, ZIP digest and CDHash with the qualification
+   record. Approve the enrollment signature only if they match.
+2. **PUBLISH** makes the version tag public, then uploads and verifies the five
+   downloads in a draft. It publishes a prerelease without changing Latest or
+   the update feeds. The tag remains public if an upload fails.
+3. The tool downloads all five assets anonymously and verifies their hashes.
+   The installed signer then opens the desktop review. Approve the exact new
+   revision. The tool requests enrollment signatures for supported transitions
+   and the first-install record. The first managed version has no transitions.
+4. **ACTIVATE** offers this version to **every eligible client**. Withhold
+   approval to leave the downloads available without changing discovery.
+   After approval the tool publishes both signed files in one Pages commit,
+   verifies both over HTTPS and schedules the renewal reminder.
+
+Return cancels a typed challenge. Rerun the same command after an interruption.
+The tool checks completed signatures and the saved GitHub release ID before
+reusing them. If creation, publication or a signer reservation is uncertain,
+inspect the existing state first. Never delete receipts to retry. The tag points
+to the reviewed source plus the version patch. Carry those changes into the
+development branch separately before preparing the following version.
+
+This workflow does not publish Setup, a tap or an installer. The
+[public rollout requirements](MACOS-BREW-DISTRIBUTION.md#public-release-gates)
+still apply. Existing manual copies still require manual installation.
+
 ### Provision the build Mac once
 
 Use the [Mac prerequisites](#apple-silicon-download), including the accepted
@@ -70,6 +118,17 @@ reviewed supervisor [pins](MACOS-BREW-DISTRIBUTION.md#prepare-one-shared-candida
 in `public-policy`. Populate `cache` with
 `python3.12 scripts/release/linux-sources.py "$HOME/Library/Application Support/Irodori Releases/cache"`.
 Refresh it if the source lock changes. No signing key or password belongs here.
+
+For the first attended pilot, use the [configured pilot signer](MACOS-FEED-SIGNER.md#upgrade-a-configured-kit)
+and a signed-in GitHub CLI with write access to IrodoriApp/Irodori. In the
+same release root, create private `pilot/VERSION/` directories (0700).
+Save the previous independently approved desktop receipt as `previous.signed`.
+Save `review.json` with three lowercase SHA-256 strings. Use `candidate` from the
+build review, `signer` from the installed kit review, and `previous` from the
+previous release record. Keep both files owner-only (0600). Never learn these
+values from a public download. After a confirmed publication, `release:mac`
+carries the verified receipt and signer pin into the next version automatically.
+Keep earlier private identity records for skipped-version upgrades.
 
 ## Resumable release preparation
 

@@ -338,6 +338,13 @@ ordinary manual wrapper separate. Staging grants no publication permission.
 
 ## Sign and stage
 
+For an authorized pilot on the configured Mac, use the
+[attended publication command](README.md#review-and-publish-the-mac-pilot).
+It automates the sequence below, with separate approval for the public tag
+and downloads, signing each payload, and activating the two public feeds.
+The default review mode stops before all three. Setup and the public tap
+remain separate.
+
 Complete the [release checks](README.md#prepare-and-qualify) separately.
 Review the exact ZIP SHA-256, arm64 CDHash, minimum macOS version, migration
 floor, licensing, sources and bundle inventory. Do not infer qualification

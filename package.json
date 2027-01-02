@@ -56,6 +56,7 @@
     "icons:generate": "node scripts/generate-icons.mjs",
     "release": "node scripts/release/desktop-release.ts start",
     "release:mac": "node scripts/release/mac-release.ts",
+    "release:pilot": "node scripts/release/mac-release-pilot.ts",
     "release:status": "node scripts/release/desktop-release.ts status",
     "release:resume": "node scripts/release/desktop-release.ts resume",
     "package:desktop": "npm run build && node scripts/package-desktop.mjs"

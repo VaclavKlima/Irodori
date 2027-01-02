@@ -23,7 +23,7 @@ import {
 } from './mac-brew-review.ts'
 import { releaseSignature, signingArguments } from './release-signature.ts'
 
-async function stage(output: string, result: Review, proof: Buffer) {
+export async function stageDistribution(output: string, result: Review, proof: Buffer) {
   const { files, wire, kit, record } = result
   const refresh = brewFeed(proof, record.version, files)
   const setup = join(output, 'first-install')
@@ -49,62 +49,64 @@ async function stage(output: string, result: Review, proof: Buffer) {
   await writeFile(join(setup, proofName), proof, { flag: 'wx' })
 }
 
-process.umask(0o077)
-const { args, attended } = signingArguments(process.argv.slice(2), process.argv[2])
-const [action, policy, source, version, extra, current, ...rest] = args
-if (
-  !policy ||
-  !source ||
-  !version ||
-  rest.length ||
-  !['review', 'sign', 'stage', 'verify', 'preflight'].includes(action) ||
-  (action === 'preflight' ? !current : current !== undefined) ||
-  (action === 'review' ? extra !== undefined : !extra)
-)
-  throw Error(
-    'Usage: node scripts/release/mac-brew-distribution.ts review|sign|stage|verify|preflight TRUST INPUT VERSION [REVIEW_SHA256|NEW_DIRECTORY|STAGED_DIRECTORY] [CURRENT_VERSION|new]',
+if (import.meta.main) {
+  process.umask(0o077)
+  const { args, attended } = signingArguments(process.argv.slice(2), process.argv[2])
+  const [action, policy, source, version, extra, current, ...rest] = args
+  if (
+    !policy ||
+    !source ||
+    !version ||
+    rest.length ||
+    !['review', 'sign', 'stage', 'verify', 'preflight'].includes(action) ||
+    (action === 'preflight' ? !current : current !== undefined) ||
+    (action === 'review' ? extra !== undefined : !extra)
   )
-assert(process.platform === 'darwin' && process.arch === 'arm64' && process.getuid!() > 0)
-const input = resolve(source)
-const staged = action === 'verify' || action === 'preflight' ? resolve(extra) : undefined
-const result = await review(resolve(policy), input, version, staged)
-const { record, payload } = result
-const hash = createHash('sha256').update(payload).digest('hex')
-if (action === 'review') {
-  console.log(JSON.stringify(record, null, 2))
-  console.log(`Review SHA-256: ${hash}`)
-} else if (action === 'sign') {
-  assert.equal(hash, extra, 'Review changed. Do not sign.')
-  const signature = await releaseSignature(
-    attended,
-    'enrollment',
-    payload,
-    result.signer,
-    `first installation ${version}, revision ${record.discovery.revision}`,
-    { revision: record.discovery.revision, config: record.config },
-  )
-  assert(Date.now() < record.discovery.expiresAt, 'Review expired while signing.')
-  const signed = Buffer.concat([signature, payload])
-  authenticate(result, signed)
-  await writeFile(join(input, proofName), signed, { flag: 'wx' })
-  console.log(`Signed first-install review ${hash}.`)
-} else if (staged) {
-  console.log(`Verified ${version}, ${record.inventory}, revision ${record.discovery.revision}.`)
-  if (action === 'preflight') {
-    const plan = await firstInstallPreflight(
-      result.feed,
-      result.build,
-      record.discovery.digest,
-      current,
+    throw Error(
+      'Usage: node scripts/release/mac-brew-distribution.ts review|sign|stage|verify|preflight TRUST INPUT VERSION [REVIEW_SHA256|NEW_DIRECTORY|STAGED_DIRECTORY] [CURRENT_VERSION|new]',
     )
-    console.log(JSON.stringify(plan, null, 2))
-    console.log('Review only. No tap, trust, installation, registration or launch performed.')
+  assert(process.platform === 'darwin' && process.arch === 'arm64' && process.getuid!() > 0)
+  const input = resolve(source)
+  const staged = action === 'verify' || action === 'preflight' ? resolve(extra) : undefined
+  const result = await review(resolve(policy), input, version, staged)
+  const { record, payload } = result
+  const hash = createHash('sha256').update(payload).digest('hex')
+  if (action === 'review') {
+    console.log(JSON.stringify(record, null, 2))
+    console.log(`Review SHA-256: ${hash}`)
+  } else if (action === 'sign') {
+    assert.equal(hash, extra, 'Review changed. Do not sign.')
+    const signature = await releaseSignature(
+      attended,
+      'enrollment',
+      payload,
+      result.signer,
+      `first installation ${version}, revision ${record.discovery.revision}`,
+      { revision: record.discovery.revision, config: record.config },
+    )
+    assert(Date.now() < record.discovery.expiresAt, 'Review expired while signing.')
+    const signed = Buffer.concat([signature, payload])
+    authenticate(result, signed)
+    await writeFile(join(input, proofName), signed, { flag: 'wx' })
+    console.log(`Signed first-install review ${hash}.`)
+  } else if (staged) {
+    console.log(`Verified ${version}, ${record.inventory}, revision ${record.discovery.revision}.`)
+    if (action === 'preflight') {
+      const plan = await firstInstallPreflight(
+        result.feed,
+        result.build,
+        record.discovery.digest,
+        current,
+      )
+      console.log(JSON.stringify(plan, null, 2))
+      console.log('Review only. No tap, trust, installation, registration or launch performed.')
+    }
+  } else {
+    const signed = await bytes(join(input, proofName), maxDesktopFeedBytes)
+    authenticate(result, signed)
+    await stageDistribution(resolve(extra), result, signed)
+    console.log(
+      `Staged ${version}, revision ${record.discovery.revision}. Nothing published or installed.`,
+    )
   }
-} else {
-  const signed = await bytes(join(input, proofName), maxDesktopFeedBytes)
-  authenticate(result, signed)
-  await stage(resolve(extra), result, signed)
-  console.log(
-    `Staged ${version}, revision ${record.discovery.revision}. Nothing published or installed.`,
-  )
 }

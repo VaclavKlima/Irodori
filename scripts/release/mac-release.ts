@@ -9,6 +9,8 @@ import { basename, join, resolve } from 'node:path'
 import {
   compareStableVersions,
   desktopAsset,
+  maxDesktopFeedBytes,
+  verifyDesktopFeed,
 } from '../../src/main/desktop-updates/discovery/releases.ts'
 import {
   brewFile,
@@ -83,7 +85,7 @@ export function releaseMetadata(version: string, source: (file: string) => strin
     assert(updated !== text, `Review the source links in ${file}.`)
     files.set(file, updated)
   }
-  return { version, files, changelog, notes }
+  return { version, previous: String(previous), files, changelog, notes }
 }
 
 function planMac(version: string) {
@@ -294,7 +296,7 @@ export async function verifyDownloads(dir: string, names: string[], checksums: s
   }
 }
 
-async function prepareMac(plan: Plan, dir: string, trust: string, cache: string) {
+async function prepareMac(plan: Plan, dir: string, trust: string, cache?: string) {
   const file = join(dir, 'candidate.json')
   let audit: Audit
   const existing = await present(file)
@@ -306,6 +308,7 @@ async function prepareMac(plan: Plan, dir: string, trust: string, cache: string)
     )
     audit = saved.audit
   } else {
+    assert(cache, 'Missing prepared Mac candidate.')
     audit = await buildMac(plan, dir, trust, cache)
   }
   const { receipt, checksums, draft } = await record(plan, dir, trust, audit)
@@ -337,8 +340,72 @@ async function prepareMac(plan: Plan, dir: string, trust: string, cache: string)
     'candidate.json',
     'candidate.sha256',
   ])
-  cleanSource(plan.commit)
-  return digest(json(receipt))
+  if (cache) cleanSource(plan.commit)
+  return { receipt, draft, sha256: digest(json(receipt)) }
+}
+
+// A later operator tool may review an earlier, independently pinned build.
+// Always reconstruct its notes and versioned files from that build's source.
+export async function reviewMacCandidate(root: string, version: string, expected: string) {
+  assert(eligibleBrewVersion(version))
+  const dir = join(root, version)
+  await privateDirectory(dir)
+  const saved = await readBrewFile(join(dir, 'candidate.json'), 16384, true)
+  assert(digest(saved.bytes) === expected, 'Unexpected candidate fingerprint.')
+  const { baseCommit: commit } = JSON.parse(saved.bytes.toString())
+  assert(typeof commit === 'string' && /^[a-f0-9]{40}$/.test(commit))
+  const metadata = releaseMetadata(version, (file) => git('cat-file', 'blob', `${commit}:${file}`))
+  const patch = (await readBrewFile(join(dir, 'release.patch'), 1024 ** 2, true)).bytes.toString()
+  const plan = { ...metadata, commit, patch }
+  const { receipt, draft, sha256 } = await prepareMac(plan, dir, join(root, 'public-policy'))
+  assert(sha256 === expected)
+  const downloads = join(dir, 'downloads')
+  const assets = [...receipt.assets]
+  for (const name of [assets[0].name + '.sha256', 'SHA256SUMS']) {
+    const { bytes } = await readBrewFile(join(downloads, name), 4096, true)
+    assets.push({ name, size: bytes.length, sha256: digest(bytes) })
+  }
+  return { plan, receipt, draft, assets, downloads }
+}
+
+// The first pilot needs independently recorded pins. Once the operator has
+// confirmed both live files, carry that receipt into the next local build.
+export async function nextPilotReview(
+  root: string,
+  version: string,
+  previous: string,
+  candidate: string,
+) {
+  assert(eligibleBrewVersion(version) && compareStableVersions(version, previous) > 0)
+  assert.match(candidate, /^[a-f0-9]{64}$/)
+  const pilot = join(root, 'pilot')
+  const old = join(pilot, previous)
+  const published = join(old, 'published.signed')
+  if (!(await present(published))) return
+  for (const dir of [pilot, old]) await privateDirectory(dir)
+  const { signer } = JSON.parse(
+    (await readBrewFile(join(old, 'review.json'), 1024, true)).bytes.toString(),
+  )
+  assert(typeof signer === 'string' && /^[a-f0-9]{64}$/.test(signer))
+  const { bytes } = await readBrewFile(published, maxDesktopFeedBytes, true)
+  const { keys, minimumRevision } = await readReleasePolicy(join(root, 'public-policy'))
+  const feed = verifyDesktopFeed(bytes, keys, minimumRevision)
+  assert.equal(feed.history.at(-1)?.version, previous, 'Check the previous pilot receipt.')
+  const next = join(pilot, version)
+  const record = Buffer.from(json({ candidate, signer, previous: digest(bytes) }))
+  if (!(await present(next))) {
+    await stageDirectory(next, async (dir) => {
+      await put(join(dir, 'review.json'), record)
+      await put(join(dir, 'previous.signed'), bytes)
+    })
+  }
+  await privateDirectory(next)
+  assert((await readBrewFile(join(next, 'review.json'), 1024, true)).bytes.equals(record))
+  assert(
+    (await readBrewFile(join(next, 'previous.signed'), maxDesktopFeedBytes, true)).bytes.equals(
+      bytes,
+    ),
+  )
 }
 
 async function main() {
@@ -365,13 +432,15 @@ async function main() {
       await present(join(dir, 'candidate.json')),
       'Incomplete candidate. Nothing was replaced.',
     )
-    receiptHash = await prepareMac(plan, dir, trust, cache)
+    receiptHash = (await prepareMac(plan, dir, trust, cache)).sha256
   } else {
     await privateDirectory(cache)
     await stageDirectory(dir, async (temp) => {
-      receiptHash = await prepareMac(plan, temp, trust, cache)
+      receiptHash = (await prepareMac(plan, temp, trust, cache)).sha256
     })
   }
+  assert(receiptHash)
+  await nextPilotReview(root, version, plan.previous, receiptHash)
   console.log(
     `Verified private Mac candidate in ${dir}\nReview record SHA-256: ${receiptHash}\nReview release.patch before tagging. Qualification, signing and publication remain pending.`,
   )
