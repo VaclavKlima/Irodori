@@ -55,6 +55,7 @@
     "research:presentation": "node scripts/verify.mjs --target research-presentation",
     "icons:generate": "node scripts/generate-icons.mjs",
     "release": "node scripts/release/desktop-release.ts start",
+    "release:mac": "node scripts/release/mac-release.ts",
     "release:status": "node scripts/release/desktop-release.ts status",
     "release:resume": "node scripts/release/desktop-release.ts resume",
     "package:desktop": "npm run build && node scripts/package-desktop.mjs"

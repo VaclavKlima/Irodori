@@ -2,6 +2,8 @@
 
 ## Choose a workflow
 
+- **Prepare the next Mac update pilot** with [one local command](#prepare-the-mac-pilot).
+  It builds and checks the editor and source downloads, then stops for review.
 - **Prepare a normal download:** [start or resume](#start-or-resume), then
   [build on each selected host](#prepare-a-candidate-on-its-own-host).
   The [private queue](#optional-private-github-exchange) is optional. Stop
@@ -20,6 +22,54 @@
 See the [updater architecture](../../docs/desktop-update-research.md),
 [historical evidence](../../docs/desktop-update-research.md#evidence-and-limits)
 and [outstanding public release requirements](MACOS-BREW-DISTRIBUTION.md#public-release-gates).
+
+## Prepare the Mac pilot
+
+From a clean checkout on the configured Apple Silicon Mac, run:
+
+```sh
+npm run release:mac -- 0.3.17
+```
+
+Choose the next unused stable version. Add `--plan` to preview the notes and
+check the proposed version without building or accessing the release folder.
+The first bullet under `## Unreleased` in [the changelog](../../CHANGELOG.md)
+becomes the short highlight. An optional heading such as
+`## Unreleased — Review a photo` supplies the title. Keep all applicable
+[format warnings](#prepare-and-qualify). The command checks local tags only.
+
+The command exports the commit and changes versions, source links and notes
+inside that copy. It runs the release and distribution tests there, rebuilds
+the supervisor against the reviewed pins, verifies locked sources offline,
+prepares both source downloads, builds the native CPU helper and editor, and
+compares the sealed app with its ZIP. It does not open the editor. A failure
+leaves no completed candidate. Running the same command again checks the
+saved assets and records against that source without overwriting them.
+
+The private output is under
+`~/Library/Application Support/Irodori Releases/VERSION/`. Only
+`downloads/` contains potential release assets. Review `candidate.json`,
+`release-notes.md`, the local `github-draft.json` preview and `release.patch`.
+The patch must be reviewed and applied to the recorded base before selecting
+a release commit. Keep the displayed review digest separately. It detects
+changes against that record and does not authorize distribution. Never tag the unmodified base or submit the draft preview
+as an API request. Keep the separately verified supervisor in `kit/` private.
+There is no remote draft, signing request, tag, enrollment or publication.
+Follow [pilot qualification and signing](MACOS-BREW-DISTRIBUTION.md#sign-and-stage)
+and the [public rollout checks](MACOS-BREW-DISTRIBUTION.md#public-release-gates)
+before any distribution. The manual and Linux workflows below stay separate.
+
+### Provision the build Mac once
+
+Use the [Mac prerequisites](#apple-silicon-download), including the accepted
+native HDR codec, local dependencies, cached Electron ZIP and offline Cargo
+inputs. Install `zstd`. Under `~/Library/Application Support/Irodori Releases`
+use owner-only directories (mode `0700`) for the root, `public-policy` and
+`cache`. Place only the four reviewed public trust files and the independently
+reviewed supervisor [pins](MACOS-BREW-DISTRIBUTION.md#prepare-one-shared-candidate)
+in `public-policy`. Populate `cache` with
+`python3.12 scripts/release/linux-sources.py "$HOME/Library/Application Support/Irodori Releases/cache"`.
+Refresh it if the source lock changes. No signing key or password belongs here.
 
 ## Resumable release preparation
 

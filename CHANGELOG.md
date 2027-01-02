@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## Unreleased — Mac update pilot and reusable Console instructions
 
+- On Apple Silicon, the Mac pilot adds in-app updates for copies installed through Irodori Setup and registered in the editor. You choose when to update and restart. If you installed the ZIP yourself, continue to install updates manually.
+- Save instructions you use often as **Agent Presets**. Reuse them in Console or draft a preset from the current photo.
 - **Console** can now check HDR highlights before and after an edit, even with curves and local masks. Ask it to check a bright area against your display’s reported limits or compare how the HDR and SDR versions of an export look.
 - **About Irodori** now says “Irodori is up to date.” when a check confirms you have the latest version for your platform. A compatibility message appears only when a newer version has system requirements your computer doesn’t meet.
 

@@ -1,19 +1,8 @@
 // Maintainer CLI. Requests describe a commit, never a command to execute.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import {
-  copyFile,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readdir,
-  realpath,
-  rename,
-  rm,
-  writeFile,
-} from 'node:fs/promises'
+import { copyFile, mkdir, readdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
   desktopAsset,
@@ -26,8 +15,13 @@ import {
   readBrewFile,
 } from '../../src/main/desktop-updates/homebrew/files.ts'
 import { hashFile } from '../../src/main/export/files.ts'
-import { skyModelCredit } from '../../src/shared/sky-model-license.ts'
-import { desktopHistory } from './desktop-highlights.ts'
+import {
+  cleanSource,
+  git,
+  present,
+  stageDirectory,
+  releaseNotes,
+} from './desktop-release-workspace.ts'
 import { buildCandidate } from './desktop-release-build.ts'
 import { privateQueue, releaseRepository } from './desktop-release-queue.ts'
 
@@ -48,30 +42,6 @@ Private GitHub exchange (requires IRODORI_RELEASE_QUEUE):
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value, null, 2) + '\n')
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 const hex = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
-const present = (path: string) =>
-  lstat(path).catch((error) => {
-    if (error.code !== 'ENOENT') throw error
-  })
-
-function git(...args: string[]) {
-  return execFileSync(
-    'git',
-    ['--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', ...args],
-    { encoding: 'utf8', stdio: 'pipe', maxBuffer: 2 * 1024 ** 2, timeout: 30_000 },
-  )
-}
-
-function cleanSource(commit: string) {
-  assert(git('rev-parse', '--show-toplevel').trim() === process.cwd(), 'Use the checkout root.')
-  assert(
-    git('rev-parse', '--verify', 'HEAD').trim() === commit,
-    `Return to the approved commit ${commit} before resuming.`,
-  )
-  assert(
-    !git('status', '--porcelain=v1', '-z', '--untracked-files=normal'),
-    'Use a clean checkout.',
-  )
-}
 
 // Reconstruct from Git objects, not a possibly newer working copy or release page.
 function prepare(commit: string, selection: string) {
@@ -88,17 +58,10 @@ function prepare(commit: string, selection: string) {
     'The release package and lockfile must agree.',
   )
   const changelog = source('CHANGELOG.md')
-  const history = desktopHistory(changelog, version)
   const tag = `refs/tags/v${version}`
   if (git('tag', '--list', `v${version}`).trim())
     assert(git('rev-parse', `${tag}^{commit}`).trim() === commit, 'Existing tag points elsewhere.')
-  const section = changelog
-    .split(/^## /m)
-    .slice(1)
-    .find((text) => text.startsWith(`${version} — `))
-  assert(section && history.at(-1)?.version === version, 'Missing release notes.')
-  const notes = Buffer.from(`## ${section.trim()}\n\n${skyModelCredit}\n`)
-  assert(notes.length <= 256 * 1024, 'Release notes too long.')
+  const notes = releaseNotes(changelog, version)
   const request = encode({
     schema: 'irodori-release-request-v1',
     repository: releaseRepository,
@@ -113,22 +76,6 @@ function prepare(commit: string, selection: string) {
 type Plan = ReturnType<typeof prepare>
 const archiveName = (plan: Plan, platform: Platform) =>
   basename(desktopAsset(plan.version, platform).url)
-
-// One immutable directory per completed step. A crash can leave an ignored
-// private scratch directory, but never a receipt for a partially copied file.
-async function stageDirectory(destination: string, fill: (dir: string) => Promise<void>) {
-  const parent = dirname(destination)
-  assert((await realpath(parent)) === parent, 'Use a real directory, not a link.')
-  assert(!(await present(destination)), 'Destination already exists. Inspect it instead.')
-  const temp = await mkdtemp(join(parent, '.preparing-'))
-  try {
-    await fill(temp)
-    await rename(temp, destination)
-  } catch (error) {
-    await rm(temp, { recursive: true, force: true })
-    throw error
-  }
-}
 
 async function start(root: string, selection: string) {
   const commit = git('rev-parse', '--verify', 'HEAD').trim()
