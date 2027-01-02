@@ -12,8 +12,7 @@ import {
   type DesktopBuild,
   type DesktopFeed,
 } from '../../src/main/desktop-updates/discovery/releases.ts'
-import { checkPrefix } from '../../src/main/desktop-updates/homebrew/enrollment.ts'
-import { brewLayout } from '../../src/main/desktop-updates/homebrew/layout.ts'
+import { brewLayout, managedBrewPrefix } from '../../src/main/desktop-updates/homebrew/layout.ts'
 import {
   brewApp,
   brewAppDirectory,
@@ -21,13 +20,12 @@ import {
   brewToken,
   tapDirectory,
 } from '../../src/main/desktop-updates/homebrew/proof.ts'
-import { verifyBrewRuntime } from '../../src/main/desktop-updates/homebrew/runtime.ts'
+import { brewVersion, rubyVersion } from '../../src/main/desktop-updates/homebrew/runtime-pins.ts'
 import {
   selectDesktopUpdate,
   supportsMacOS,
 } from '../../src/main/desktop-updates/discovery/runtime.ts'
 import { DesktopUpdateStore } from '../../src/main/desktop-updates/store.ts'
-import { inventory } from './mac-brew-review.ts'
 
 async function exists(path: string) {
   return lstat(path).then(
@@ -50,7 +48,6 @@ const system = (tool: string, ...args: string[]) =>
 // files. A dangling symlink is occupied, not permission to repair a location.
 export async function inspectFirstInstall(
   home: string,
-  prefix: string,
   productVersion: string,
   feed: DesktopFeed,
   build: DesktopBuild,
@@ -62,41 +59,28 @@ export async function inspectFirstInstall(
   )
   const apps = join(home, 'Applications')
   const profile = join(home, 'Library/Application Support', APP_NAME)
+  const prefix = managedBrewPrefix(home)
   const tap = join(prefix, tapDirectory)
   const destination = join(apps, brewAppDirectory)
-  const caskroom = join(prefix, 'Caskroom')
   const volume = (await lstat(home)).dev
-  for (const dir of [
-    home,
-    join(home, 'Library'),
-    dirname(profile),
-    apps,
-    profile,
-    prefix,
-    join(prefix, 'Library'),
-    join(prefix, 'Library/Taps'),
-    dirname(tap),
-    caskroom,
-  ]) {
-    if ([apps, profile, dirname(tap)].includes(dir) && !(await exists(dir))) continue
+  for (const dir of [home, join(home, 'Library'), dirname(profile), apps, profile]) {
+    if ([apps, profile].includes(dir) && !(await exists(dir))) continue
     const stat = await lstat(dir)
-    const shared = dir === caskroom && stat.gid === 80
     assert(
       stat.isDirectory() &&
         (await realpath(dir)) === dir &&
         stat.uid === process.getuid!() &&
         stat.dev === volume &&
         (stat.mode & 0o700) === 0o700 &&
-        !(stat.mode & (shared ? 0o002 : 0o022)),
+        !(stat.mode & 0o022),
       `Unsupported installation directory: ${dir}`,
     )
   }
   for (const path of [
     destination,
-    tap,
-    join(caskroom, brewToken),
-    join(prefix, 'var/homebrew/pinned_casks', brewToken),
-    join(prefix, 'etc/homebrew/brew.env'),
+    // The entire parent is reserved exclusively by this install. Never
+    // adopt an existing runtime, even an empty directory or dangling link.
+    dirname(prefix),
     join(home, '.homebrew/brew.env'),
     ...[
       'SingletonLock',
@@ -165,6 +149,7 @@ export async function inspectFirstInstall(
     changes,
     release: build.releaseUrl,
     cask: `${brewTap}/${brewToken}`,
+    runtime: { prefix, brewVersion, rubyVersion },
     tap,
     destination: join(destination, brewApp),
     supervisor: join(profile, 'homebrew-supervisor'),
@@ -187,20 +172,31 @@ export async function firstInstallPreflight(
   )
   assert.equal(system('/usr/sbin/spctl', '--status'), 'assessments enabled')
   assert(!(await exists('/etc/homebrew/brew.env')))
-  await checkPrefix(prefix)
+  assert.equal(prefix, managedBrewPrefix(home))
   const space = await statfs(home)
   assert(space.bavail * space.bsize >= build.size + 6 * 1024 ** 3, 'Insufficient space.')
-  const plan = await inspectFirstInstall(
+  return inspectFirstInstall(
     home,
-    prefix,
     system('/usr/bin/sw_vers', '-productVersion'),
     feed,
     build,
     digest,
     current,
   )
-  await verifyBrewRuntime(prefix, inventory)
-  return plan
+}
+
+// Probe the selected developer tools before running any of the command
+// line shims. A missing SDK must not leave a partially installed runtime.
+export function requireSetupTools() {
+  try {
+    assert(system('/usr/bin/xcode-select', '-p'))
+    for (const tool of ['git', 'python3']) assert(system('/usr/bin/xcrun', '--find', tool))
+    assert(system('/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path'))
+  } catch {
+    throw Error(
+      'Apple Command Line Tools with the macOS SDK are required. Install them and reopen Setup.',
+    )
+  }
 }
 
 export async function existingVersion(home: string) {

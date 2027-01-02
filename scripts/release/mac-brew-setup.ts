@@ -19,7 +19,10 @@ import { dirname, join, relative } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { APP_NAME } from '../../src/shared/app-identity.ts'
 import { verifyDesktopArchive } from '../../src/main/desktop-updates/discovery/releases.ts'
-import { inspectInstalledBrewCopy } from '../../src/main/desktop-updates/homebrew/enrollment.ts'
+import {
+  checkPrefix,
+  inspectInstalledBrewCopy,
+} from '../../src/main/desktop-updates/homebrew/enrollment.ts'
 import {
   brewCache,
   brewFile,
@@ -35,8 +38,17 @@ import { prepareBrew } from '../../src/main/desktop-updates/homebrew/runtime.ts'
 import { offlineCurl } from '../../src/main/desktop-updates/homebrew/runtime-pins.ts'
 import { brewArchiveName } from '../../src/main/desktop-updates/homebrew/download.ts'
 import { catalogLifetime } from '../../src/main/desktop-updates/setup/proof.ts'
-import { existingVersion, firstInstallPreflight } from './mac-brew-first-install.ts'
+import {
+  existingVersion,
+  firstInstallPreflight,
+  requireSetupTools,
+} from './mac-brew-first-install.ts'
 import { bytes, contents, inventory, review } from './mac-brew-review.ts'
+import {
+  homebrewKeyDigest,
+  inspectRuntimeMedia,
+  provisionRuntimeMedia,
+} from './mac-brew-runtime-media.ts'
 
 export type SetupPlan = Awaited<ReturnType<typeof firstInstallPreflight>>
 type Layout = { home: string; prefix: string }
@@ -66,6 +78,7 @@ export async function requestSetupApproval(plan: SetupPlan, input: Readable, out
     current: plan.current,
     destination: plan.destination,
     cask: plan.cask,
+    runtime: plan.runtime,
     notice: plan.notice,
     warnings: plan.changes.flatMap(({ migrationWarning }) =>
       migrationWarning ? [migrationWarning] : [],
@@ -86,7 +99,7 @@ export async function requestSetupApproval(plan: SetupPlan, input: Readable, out
 // Homebrew 7 needs its own OS catalog even for an offline, app-only cask.
 // Use the pinned Homebrew release's JWS key, not a key from the envelope or
 // a machine-wide cache. Only copy the original signed file, never sidecars.
-export async function setupCatalog(directory: string, prefix: string, os: string) {
+export async function setupCatalog(directory: string, publicKey: Buffer, os: string) {
   const tag = os.startsWith('27.')
     ? 'arm64_golden_gate'
     : os.startsWith('26.')
@@ -95,11 +108,7 @@ export async function setupCatalog(directory: string, prefix: string, os: string
   assert(tag, 'This macOS version has no reviewed Homebrew catalog.')
   const name = `packages.${tag}.jws.json`
   const data = await bytes(join(directory, name), 40_000_000)
-  const publicKey = await bytes(join(prefix, 'Library/Homebrew/api/homebrew-1.pem'))
-  assert.equal(
-    digest(publicKey),
-    'ef2d2c9e0219d485df9f07fff7b037feadc36c93085be9ffefb1390f31a3de1d',
-  )
+  assert.equal(digest(publicKey), homebrewKeyDigest)
   const { payload, signatures } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data))
   assert(typeof payload === 'string' && Array.isArray(signatures))
   const signature = signatures.find((s) => s.header?.kid === 'homebrew-1')
@@ -135,8 +144,10 @@ export async function setupCatalog(directory: string, prefix: string, os: string
   return { name, data, generatedAt, expiresAt: generatedAt + catalogLifetime }
 }
 
-async function inspect(media: string, version: string, layout: Layout) {
-  const { home, prefix } = layout
+async function inspect(media: string, version: string, layout: Layout, packDigest: string) {
+  const { home } = layout
+  requireSetupTools()
+  const catalogKey = await inspectRuntimeMedia(join(media, 'runtime'), packDigest)
   const release = await review(join(media, 'trust'), media, version, join(media, 'distribution'))
   const profileState = await setupState(home)
   const current = await existingVersion(home)
@@ -147,7 +158,7 @@ async function inspect(media: string, version: string, layout: Layout) {
     current,
     layout,
   )
-  const catalog = await setupCatalog(media, prefix, plan.productVersion)
+  const catalog = await setupCatalog(media, catalogKey, plan.productVersion)
   assert.deepEqual(await setupState(home), profileState, 'Manual copy or update settings changed.')
   return { release, plan, catalog, profileState }
 }
@@ -180,7 +191,7 @@ async function setupState(home: string) {
 
 // Never pull a tap or inherit hooks, remotes, credentials or user Git settings.
 // Homebrew records the local tap's Git HEAD in its receipt.
-function initializeTap(tap: string, version: string) {
+export function initializeTap(tap: string, version: string) {
   const git = (...args: string[]) =>
     execFileSync('/usr/bin/git', ['-c', 'core.hooksPath=/dev/null', ...args], {
       cwd: tap,
@@ -214,14 +225,15 @@ export async function installManagedCopy(
   layout: Layout,
   confirm: (plan: SetupPlan) => Promise<boolean>,
   approvedDigest: string,
+  packDigest: string,
 ) {
   const { home, prefix } = layout
-  const reviewed = await inspect(media, version, layout)
+  const reviewed = await inspect(media, version, layout, packDigest)
   assert.equal(digest(reviewed.release.payload), approvedDigest, 'Wrong first-install review.')
   if (!(await confirm(reviewed.plan))) return false
 
   // Nothing above this line writes to the account, profile or prefix.
-  const { release, plan, catalog, profileState } = await inspect(media, version, layout)
+  const { release, plan, catalog, profileState } = await inspect(media, version, layout, packDigest)
   assert.deepEqual(plan, reviewed.plan, 'Installation plan changed.')
   assert.deepEqual(profileState, reviewed.profileState, 'Manual copy or update settings changed.')
   assert(
@@ -269,9 +281,18 @@ export async function installManagedCopy(
 
   try {
     await owned()
+    // Reserve the entire private parent exclusively. The same lock covers
+    // provisioning, installation, and admission of the managed editor.
+    const roots = new Map<string, string>()
+    const runtimeRoot = dirname(prefix)
+    roots.set(runtimeRoot, await createDir(runtimeRoot))
+    await provisionRuntimeMedia(join(media, 'runtime'), prefix, inventory, packDigest)
+    assert.equal(await privateDirectory(runtimeRoot), roots.get(runtimeRoot))
+    roots.set(prefix, await privateDirectory(prefix))
+    await checkPrefix(prefix)
+    await owned()
     await parent(dirname(apps))
     await parent(dirname(tap))
-    const roots = new Map<string, string>()
     for (const dir of [
       apps,
       supervisor,

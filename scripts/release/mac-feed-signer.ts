@@ -18,6 +18,13 @@ import {
   type DesktopBuild,
   type DesktopFeed,
 } from '../../src/main/desktop-updates/discovery/releases.ts'
+import { desktopFeedEndpoint } from '../../src/main/desktop-updates/discovery/source.ts'
+import {
+  checkSupervisorPins,
+  eligibleBrewVersion,
+  verifyBrewIdentity,
+  type SupervisorPins,
+} from '../../src/main/desktop-updates/homebrew/proof.ts'
 import {
   brewFile,
   brewFileIdentity,
@@ -156,7 +163,24 @@ async function archiveMetadata(path: string, member: string, maxBuffer = maxDesk
   return (await result).stdout
 }
 
-async function checkMacPackage(path: string, version: string, minimum: string) {
+export interface FeedPilot {
+  policy: string
+  hashes: SupervisorPins
+}
+
+type Policy = Awaited<ReturnType<typeof readReleasePolicy>>
+type PilotDownload = { url: string; cdhash: string }
+
+async function checkMacPackage(
+  path: string,
+  build: DesktopBuild & { platform: 'darwin' },
+  pins: Policy,
+  pilot?: FeedPilot,
+): Promise<PilotDownload | undefined> {
+  const {
+    version,
+    requirements: { minimumMacOS: minimum },
+  } = build
   const plist = await archiveMetadata(path, 'Irodori.app/Contents/Info.plist')
   const info = JSON.parse(
     execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '-'], {
@@ -177,14 +201,68 @@ async function checkMacPackage(path: string, version: string, minimum: string) {
     'Irodori.app/Contents/Resources/app/out/main/index.js',
     8 * 1024 ** 2,
   )
+  const resources = 'Irodori.app/Contents/Resources'
+  const dir = resources + '/app/out/main'
+  const members = execFileSync('/usr/bin/tar', ['-tf', path, '--include', dir + '/*'], {
+    cwd: '/',
+    env: supervisorEnvironment,
+    encoding: 'utf8',
+    maxBuffer: maxDesktopFeedBytes,
+    timeout: 60_000,
+  }).split('\n')
   assert(
-    main.length && !main.includes('verify-irodori-setup') && !main.includes('homebrew-supervisor'),
+    main.length &&
+      !main.includes('verify-irodori-setup') &&
+      !members.includes(dir + '/setup-bridge.json'),
     'Not a public editor.',
   )
+  const admission = dir + '/homebrew-admission.json'
+  const managed = main.includes('homebrew-supervisor')
+  if (!managed && !members.includes(admission)) return
+  assert(
+    pilot && managed && eligibleBrewVersion(version) && pilot.policy === pins.policy,
+    'Not an approved Mac pilot.',
+  )
+  checkSupervisorPins(pilot.hashes)
+  const { enrollment: key, config: discovery } = pins.trust
+  const expected = { protocol: 1, key, hashes: pilot.hashes, discovery }
+  assert(members.filter((name) => name === admission).length === 1)
+  assert(
+    (await archiveMetadata(path, admission, 1024)).equals(encode(expected)),
+    'Unexpected pilot admission policy.',
+  )
+  for (const value of [
+    desktopFeedEndpoint,
+    key,
+    ...discovery.publicKeys,
+    ...Object.values(pilot.hashes),
+  ])
+    assert(main.includes(value), 'Missing compiled pilot policy.')
+  const notice = await archiveMetadata(path, resources + '/READ-ME-FIRST.md')
+  assert(
+    notice.toString().startsWith(`# Irodori ${version} · Mac update pilot\n`),
+    'Missing pilot notice.',
+  )
+  // The enrollment owner can authorize the exact archive before discovery.
+  // This is an identity only. Upgrades must still bind the final signed feed.
+  const { bytes } = await readBrewFile(
+    join(dirname(path), 'tap/Identities', version + '.signed'),
+    4096,
+  )
+  const identity = verifyBrewIdentity(bytes, version, key)
+  assert(identity.sha256 === build.sha256, 'Pilot identity does not match the ZIP.')
+  return { url: build.url, cdhash: identity.cdhash }
 }
 
-async function checkArchives(directory: string, feed: DesktopFeed, additions: DesktopBuild[]) {
+async function checkArchives(
+  directory: string,
+  feed: DesktopFeed,
+  additions: DesktopBuild[],
+  pins: Policy,
+  pilot?: FeedPilot,
+) {
   const identities: string[] = []
+  const pilots: PilotDownload[] = []
   for (const build of feed.builds) {
     const path = join(directory, basename(build.url))
     const before = await brewFile(path, archiveLimit)
@@ -192,8 +270,10 @@ async function checkArchives(directory: string, feed: DesktopFeed, additions: De
     if (additions.includes(build)) {
       // Read only fixed metadata members to stdout, never unpack or run
       // a package. A request alone cannot rewrite the bundled release notes.
-      if (build.platform === 'darwin')
-        await checkMacPackage(path, build.version, build.requirements.minimumMacOS)
+      if (build.platform === 'darwin') {
+        const shared = await checkMacPackage(path, build, pins, pilot)
+        if (shared) pilots.push(shared)
+      }
       const base =
         build.platform === 'darwin'
           ? 'Irodori.app/Contents/Resources/app'
@@ -217,12 +297,13 @@ async function checkArchives(directory: string, feed: DesktopFeed, additions: De
       assert(brewFileIdentity(info) === brewFileIdentity(actual) && info.ctimeNs === actual.ctimeNs)
     identities.push(`${brewFileIdentity(actual)}:${actual.ctimeNs}`)
   }
-  return identities
+  return { identities, pilots }
 }
 
 export interface FeedReview {
   kind: 'First feed' | 'New downloads' | 'Refresh'
   added: string[]
+  pilots?: PilotDownload[]
   payload: string
   sha256: string
   policy: string
@@ -237,6 +318,7 @@ export async function signFeed(
   provider: Vault,
   review: (plan: FeedReview) => Promise<boolean>,
   expectedDigest?: string,
+  pilot?: FeedPilot,
 ) {
   const owner = await signerOwner(root)
   assert(provider.account === owner.account && provider.vault === owner.vault)
@@ -295,11 +377,13 @@ export async function signFeed(
       )
     assert(isDeepStrictEqual(await previousFeed(records, pins), prior))
   }
-  const identities = await checkArchives(directory, feed, additions)
+  const checked = await checkArchives(directory, feed, additions, pins, pilot)
+  const { identities, pilots } = checked
   await unchanged()
   const plan: FeedReview = {
     kind: !prior ? 'First feed' : additions.length ? 'New downloads' : 'Refresh',
     added: additions.map((build) => build.url),
+    ...(pilots.length ? { pilots } : {}),
     payload: payload.toString('base64'),
     sha256,
     policy: pins.policy,
@@ -314,7 +398,12 @@ export async function signFeed(
         assert(challenge === `SIGN ${sha256.slice(0, 8)}`)
         if (!(await review(plan))) return false
         await unchanged()
-        assert(isDeepStrictEqual(await checkArchives(directory, feed, []), identities))
+        assert(
+          isDeepStrictEqual(
+            await checkArchives(directory, feed, pilots.length ? additions : [], pins, pilot),
+            checked,
+          ),
+        )
         await unchanged()
         return true
       },

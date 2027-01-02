@@ -70,7 +70,7 @@ def check_candidate(dist):
     directions = (TOOLS / "MACOS-README.md").read_text()
     for link in (f"tree/v{version}", f"releases/download/v{version}/Irodori-{version}-linux-x64-sources.tar.zst",
                  f"releases/download/v{version}/ffmpeg-2b68d2ba.tar.gz"):
-        if f"https://github.com/VaclavKlima/Irodori/{link})" not in directions:
+        if f"https://github.com/IrodoriApp/Irodori/{link})" not in directions:
             raise ValueError("Review source links for this application version.")
     return version, module
 

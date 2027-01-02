@@ -27,25 +27,13 @@ pub struct Snapshot {
 }
 
 pub fn directory(path: &Path) -> Result<File> {
-    checked_directory(path, false)
-}
-
-// Only Homebrew's Caskroom container can be admin-group writable. The
-// installation and all descendants still require exclusive user ownership.
-fn checked_directory(path: &Path, caskroom: bool) -> Result<File> {
     ensure!(path.canonicalize()? == path, "noncanonical directory");
     let file = File::from(fs::open(path, FLAGS | OFlags::DIRECTORY, Mode::empty())?);
     let m = file.metadata()?;
     ensure!(
         m.uid() == rustix::process::geteuid().as_raw()
             && m.dev() == symlink_metadata(".")?.dev()
-            && m.mode()
-                & (if caskroom && m.gid() == 80 {
-                    0o002
-                } else {
-                    0o022
-                })
-                == 0,
+            && m.mode() & 0o022 == 0,
         "untrusted directory"
     );
     Ok(file)
@@ -184,7 +172,7 @@ pub fn exchange(
         return Ok(());
     }
     let container = active.parent().context("no parent")?;
-    let parent = checked_directory(container, container.ends_with("Caskroom"))?;
+    let parent = directory(container)?;
     let storage = control::directory(".")?;
     fs::renameat_with(
         &parent,

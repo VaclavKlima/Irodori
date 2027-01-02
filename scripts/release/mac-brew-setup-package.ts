@@ -17,6 +17,7 @@ import { brewFeedName } from '../../src/main/desktop-updates/discovery/source.ts
 import { pageFiles } from './desktop-pages.ts'
 import { proofName, review } from './mac-brew-review.ts'
 import { setupCatalog } from './mac-brew-setup.ts'
+import { buildRuntimeMedia, inspectRuntimeMedia } from './mac-brew-runtime-media.ts'
 
 const [policy, source, version, stage, expected, output] = process.argv.slice(2)
 assert(
@@ -30,7 +31,6 @@ const staged = resolve(stage)
 const release = await review(trust, input, version, staged)
 assert.equal(createHash('sha256').update(release.payload).digest('hex'), expected)
 const os = execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim()
-const catalog = await setupCatalog(input, '/opt/homebrew', os)
 const root = resolve(output)
 const app = join(root, 'Irodori Setup.app')
 const contents = join(app, 'Contents')
@@ -44,6 +44,9 @@ const copy = async (file: string, dest: string) => {
 await mkdir(root, { mode: 0o700 })
 await mkdir(join(contents, 'MacOS'), { recursive: true })
 await copy(release.archive, join(media, basename(release.archive)))
+const runtime = join(media, 'runtime')
+const packDigest = await buildRuntimeMedia(runtime, join(input, 'ruby.tar.gz'))
+const catalog = await setupCatalog(input, await inspectRuntimeMedia(runtime, packDigest), os)
 await writeFile(join(media, catalog.name), catalog.data, { flag: 'wx' })
 for (const name of ['desktop.json', 'enrollment.der', 'pins.json'])
   await copy(join(trust, name), join(media, 'trust', name))
@@ -82,6 +85,7 @@ await build({
     __IRODORI_BREW_TRIAL__: JSON.stringify(brewTrial),
     __IRODORI_SETUP_VERSION__: JSON.stringify(version),
     __IRODORI_SETUP_DIGEST__: JSON.stringify(expected),
+    __IRODORI_SETUP_PACK_DIGEST__: JSON.stringify(packDigest),
   },
 })
 const run = (tool: string, ...args: string[]) =>
@@ -143,7 +147,8 @@ const final = await review(
   join(recipient, 'distribution'),
 )
 assert(final.payload.equals(release.payload), 'Re-extracted setup media changed.')
-const extractedCatalog = await setupCatalog(recipient, '/opt/homebrew', os)
+const extractedKey = await inspectRuntimeMedia(join(recipient, 'runtime'), packDigest)
+const extractedCatalog = await setupCatalog(recipient, extractedKey, os)
 assert(extractedCatalog.data.equals(catalog.data), 'Re-extracted setup catalog changed.')
 const hash = createHash('sha256')
 for await (const chunk of createReadStream(archive, { end: Number(before.size) }))

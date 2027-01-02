@@ -135,6 +135,11 @@ test('wrong pins, unsafe copies, interrupted signing and backup collisions prese
     rmSync(pending)
   }
   const backup = join(home, kitName + '.backup')
+  const pendingReview = join(f.kit, 'pending-review')
+  mkdirSync(pendingReview)
+  await expect(run()).rejects.toThrow(/pending review/)
+  expect(existsSync(pendingReview)).toBe(true)
+  rmSync(pendingReview, { recursive: true })
   expect(existsSync(backup)).toBe(false)
   mkdirSync(backup)
   await expect(run()).rejects.toThrow(/EEXIST/)

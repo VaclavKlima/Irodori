@@ -1,17 +1,24 @@
 # Private Homebrew editor trial
 
-**Preparation is not permission to launch.** This is the offline handoff for
-[native Setup and automatic refresh](https://github.com/VaclavKlima/Irodori/issues/259), not
-an installer for users. Never publish the handoff, tap, ZIPs, feeds or keys.
+**Preparation is not permission to launch.** This offline trial for
+[#224](https://github.com/IrodoriApp/Irodori/issues/224) builds on the
+[native Setup and automatic refresh trial](https://github.com/IrodoriApp/Irodori/issues/259).
+Never publish the handoff, tap, ZIPs, feeds or keys.
 Use a fresh disposable **Standard** account on an Apple Silicon Mac with
 macOS 27, local APFS, normal Gatekeeper and the Xcode command line tools.
-No administrator access, Homebrew setup, account sign-in or real photos are
-needed in that account. The private prefix is a Homebrew Tier 3 configuration.
+The updater runs as that user and requires no existing Homebrew, Apple Account
+or personal photos. Installing Apple's tools and creating the account are
+separate administrator tasks. Gatekeeper can also require administrator
+approval for the initial launch. The private prefix is a Homebrew Tier 3
+configuration.
 
 ## Prepare without launching
 
-Use the [integrated 0.3.14 checkout](https://github.com/VaclavKlima/Irodori/tree/f6520946f7dda9001ae12d8974b9ef686dc58d53),
-not the earlier public tag or a newer release. With [native prerequisites](../../../docs/install.md#native-prerequisites),
+Use the #224 integration checkout with the private runtime provisioner.
+The [trial base](../../../src/main/desktop-updates/homebrew/layout.ts) must
+match the package version and the latest real changelog entry (currently
+0.3.16). Keep the complete release history when moving that pin.
+With [native prerequisites](../../../docs/install.md#native-prerequisites),
 Python 3.12, Node 24, cached npm/Electron and locked Cargo inputs, local
 Homebrew tag `7.0.18` and at least 12 GiB free after setup:
 
@@ -51,10 +58,10 @@ Rebuild normally before using
   The ordinary publisher rejects these builds. Neither setup nor the editor
   accepts a runtime switch to select the trial. The trial does not use a
   public feed or the normal `/opt/homebrew` installation.
-- The [operator](mac-brew-trial-operator.ts) verifies the media, unpacks only
-  the isolated Homebrew prerequisite on request and records the closed-store
-  baseline. It cannot install a cask, stage a recipe, enroll or launch an
-  editor. Do **not** mix this kit with the earlier command-line trial.
+- The [operator](mac-brew-trial-operator.ts) verifies the media and records the
+  closed-store baseline. Only Setup can create the runtime and install a
+  cask. The operator cannot enroll or launch an editor. Do **not** mix this
+  kit with the earlier command-line trial.
 
 ## Operator handoff — only after separate approval
 
@@ -84,14 +91,15 @@ Rebuild normally before using
    ```
 
 2. Review the identities and `inputs/0.251.*/Casks/irodori.rb` recipes.
-   Run `trial prepare-runtime` **once**. This creates `~/IrodoriTrial/prefix`
-   and checks the signed first install and OS catalog. It must leave the
+   Run `trial before-install` to check the signed first install, bundled
+   runtime and OS catalog. It must leave `~/IrodoriTrial/.irodori-updates`,
    app, profile, trust, tap and receipt absent. Stop before opening anything
    unless that check and the independent archive check passed.
 3. Open `~/IrodoriTrial/Irodori Setup.app` in Finder. Record initial macOS
    prompts separately. Confirm it shows a new installation of **0.251.1**
-   in `~/IrodoriTrial/Applications/Irodori (Homebrew)` with the single cask
-   `vaclavklima/irodori/irodori`. Choose **Cancel**. After Setup quits,
+   in `~/IrodoriTrial/Applications/Irodori (Homebrew)` and the private runtime
+   at `~/IrodoriTrial/.irodori-updates/homebrew` with the single cask
+   `irodoriapp/irodori/irodori`. Choose **Cancel**. After Setup quits,
    `trial before-install` must still pass. Reopen that exact Setup app;
    only if you approve this plan, choose **Install**. Keep the editor closed.
    After Setup reports success and quits, run `trial installed`. Require a
@@ -101,12 +109,17 @@ Rebuild normally before using
    decision belongs to the operator. Check the version and choose **Irodori
    → Homebrew registration… → Register this copy**. Open only the supplied
    `~/IrodoriTrial/Photos` folder. View both photos; select only `sony-zv1.ARW`
-   in Editor. Set preview to SDR, change exposure, change contrast, create
-   one named checkpoint, undo the contrast change and verify Redo is available.
-   Let saves finish. Quit normally, run `trial baseline` and reopen that same
-   path. This setup quit must not install anything.
-5. If needed, use **About Irodori → Check for updates** to refresh the offer
-   after registration. Click **Update & restart** once. Leave the app in front
+   in Editor. Select **SDR** explicitly, even if Auto already shows SDR.
+   In **Light**, enter Exposure **0.50** and press Return. Wait for Undo to
+   become available, then enter Contrast **20** and press Return. In
+   **Versions → Save checkpoint…**, save a checkpoint named `before`.
+   Wait for it to appear. Click **Undo photo edit** once. Check that
+   Exposure is still +0.50, Contrast is 0 and Redo is available. Let saves
+   finish. Quit normally, run `trial baseline` and reopen that same path.
+   This setup quit must not install anything.
+5. If needed, click the version at the bottom right and choose **Check for
+   updates** to refresh the offer after registration. The native macOS About
+   window only shows the version. Click **Update & restart** once. Leave the app in front
    and idle. Record click-to-ready time, any prompts, executable path, version,
    automatic reopening, restored RAW selection, SDR, edits, checkpoint and
    Undo/Redo availability. Confirm **What’s new** opens once and stays open
@@ -123,6 +136,9 @@ Rebuild normally before using
    and preference evidence to the baseline and checks the originals. Record
    the observed results separately; the report cannot establish the prompts,
    focus or click count.
+7. Only after a successful report, reopen 0.251.3 offline. Confirm that
+   **What’s new** stays closed. Redo should restore Contrast +20 and Undo
+   should return it to 0 with Exposure +0.50 unchanged. Quit normally.
 
 **Stop on unexpected prompts, repeat approval, unverified paths, extra clicks,
 timeouts or ambiguity.** Do not remove quarantine, change security settings,
@@ -167,7 +183,7 @@ installer and relaunches separately.
 
 ## Attended native Setup and automatic refresh — December 26, 2026
 
-[Trial #259](https://github.com/VaclavKlima/Irodori/issues/259) used the
+[Trial #259](https://github.com/IrodoriApp/Irodori/issues/259) used the
 `cb0fea1` kit in a Standard account on an Apple M4 Pro, macOS 27.2.1
 (26B131), APFS, with Gatekeeper enabled and private Homebrew 7.0.18.
 Unlike the earlier command-line trial below, Setup installed the first
@@ -213,7 +229,7 @@ remain unqualified.
 
 ## Disk rehearsal — December 20, 2026
 
-The following two reports describe the earlier [#251](https://github.com/VaclavKlima/Irodori/issues/251)
+The following two reports describe the earlier [#251](https://github.com/IrodoriApp/Irodori/issues/251)
 kit with command-line installation and manually staged recipes. They are
 not evidence of attended native Setup or automatic refresh.
 
@@ -278,5 +294,5 @@ December 20 archives or keys.
 We did not time the restarts or confirm whether What’s New stayed open
 across app switching. The local recipe refresh, disposable keys and unchanged
 storage formats do not qualify production HTTPS delivery, publisher trust,
-migration or rollback. [Mac release qualification](https://github.com/VaclavKlima/Irodori/issues/224)
+migration or rollback. [Mac release qualification](https://github.com/IrodoriApp/Irodori/issues/224)
 remains open.

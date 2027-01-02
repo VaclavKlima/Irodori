@@ -36,6 +36,7 @@ export function signedRefresh(
   build: DesktopBuild,
   to: ReturnType<typeof brewIdentity>,
   hashes: SupervisorPins = fixturePins,
+  inventory = `9:${build.sha256}`,
 ) {
   const { version: next, url, sha256, size } = build
   const data = brewUpgradePayload(discovery, build, f.source, to, Date.now())
@@ -50,7 +51,7 @@ export function signedRefresh(
     Buffer.from(
       JSON.stringify({
         schema: 'irodori-brew-first-install-v1',
-        tap: 'vaclavklima/irodori',
+        tap: 'irodoriapp/irodori',
         version: next,
         discovery: { revision, issuedAt, expiresAt, digest },
         config,
@@ -58,7 +59,7 @@ export function signedRefresh(
         sha256,
         size,
         cdhash: to.cdhash,
-        inventory: `9:${sha256}`,
+        inventory,
         supervisor: { key, hashes },
         runtime: brewRuntimePins,
         files: Object.fromEntries([...files].map(([name, data]) => [name, sha(data)])),
@@ -71,8 +72,12 @@ export function signedRefresh(
 // Use a disposable, ad-hoc signed non-GUI process. No Homebrew command,
 // installed editor, LaunchServices, profile, or connection to a feed is needed.
 export type BrewFixture = ReturnType<typeof setup>
-export async function withBrewCopy(root: string, run: (f: BrewFixture) => Promise<void>) {
-  const f = setup(root)
+export async function withBrewCopy(
+  root: string,
+  run: (f: BrewFixture) => Promise<void>,
+  runtime: 'stub' | 'provisioned' = 'stub',
+) {
+  const f = setup(root, runtime)
   const closed = once(f.child, 'close')
   try {
     await once(f.child, 'spawn')
@@ -111,7 +116,7 @@ export function signedBundle(bundle: string, version: string, binary = '/bin/cat
   return /^CDHash=([a-f0-9]{40})$/m.exec(display.stderr)![1]
 }
 
-function setup(root: string) {
+function setup(root: string, runtime: 'stub' | 'provisioned') {
   const home = join(root, 'home')
   const prefix = join(root, 'prefix')
   const profile = join(home, 'Library/Application Support/Irodori')
@@ -125,7 +130,7 @@ function setup(root: string) {
   const saved = join(meta, version, '20261220010101.000/Casks')
   const receipt = join(meta, 'INSTALL_RECEIPT.json')
   const settings = join(meta, 'config.json')
-  const tap = join(prefix, 'Library/Taps/vaclavklima/homebrew-irodori')
+  const tap = join(prefix, 'Library/Taps/irodoriapp/homebrew-irodori')
   const recipe = join(tap, 'Casks/irodori.rb')
   const identities = join(tap, 'Identities')
   const pins = join(prefix, 'var/homebrew/pinned_casks')
@@ -139,7 +144,8 @@ function setup(root: string) {
     pins,
   ])
     dir(path)
-  writeFileSync(join(prefix, 'bin/brew'), 'must not run', { mode: 0o700 })
+  if (runtime === 'stub')
+    writeFileSync(join(prefix, 'bin/brew'), 'must not run', { mode: 0o700, flag: 'wx' })
   const cdhash = signedBundle(bundle, version)
   function publish(v: string, hash = cdhash, digest = archive) {
     const identity = brewIdentity(v, digest, hash)
@@ -159,12 +165,15 @@ function setup(root: string) {
     uninstall_flight_blocks: false,
     runtime_dependencies: {},
     uninstall_artifacts: [{ app: ['Irodori.app'] }],
-    source: { tap: 'vaclavklima/irodori', path: recipe, tap_git_head: 'a1'.repeat(20), version },
+    source: { tap: 'irodoriapp/irodori', path: recipe, tap_git_head: 'a1'.repeat(20), version },
   }
   writeFileSync(receipt, JSON.stringify(tab))
   writeFileSync(settings, JSON.stringify({ explicit: { appdir: apps } }))
   writeFileSync(join(saved, 'irodori.json'), '{}')
-  const child = spawn(executable, [], { stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 })
+  const child = spawn(executable, [], {
+    stdio: ['pipe', 'ignore', 'ignore'],
+    timeout: runtime === 'stub' ? 30_000 : 120_000,
+  })
   const copy = { home, prefix, profile, executable, version, pid: child.pid!, key }
   const registration = new BrewEnrollment(copy)
   return {

@@ -484,6 +484,10 @@ export class BrewInstaller implements UpdateInstaller {
     readonly healthy?: () => Promise<void>,
   ) {}
 
+  needsRegistration() {
+    return this.enrollment.needsRegistration()
+  }
+
   async inspect(
     selected: DesktopBuild,
     envelope: Discovery,

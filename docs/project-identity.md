@@ -2,7 +2,7 @@
 
 **Irodori — Personal photo editing.** The project owner selected this name and
 requested complete adoption across the application on 2026-10-28. The existing
-GitHub repository is `VaclavKlima/Irodori`. Original source and documentation use
+GitHub repository is `IrodoriApp/Irodori`. Original source and documentation use
 Apache-2.0, subject to the [documented exceptions](licensing.md).
 
 ## Application and developer interfaces

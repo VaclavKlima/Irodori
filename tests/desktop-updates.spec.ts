@@ -88,7 +88,7 @@ test('public build input accepts a revision floor and independent Ed25519 pins, 
 test('streams only the bounded signed response without redirects, credentials or identity', async () => {
   const signal = AbortSignal.timeout(2000)
   const bytes = await fetchDesktopFeed(signal, async (url, init) => {
-    expect(url).toBe('https://vaclavklima.github.io/Irodori/updates/desktop-v1.signed')
+    expect(url).toBe('https://irodoriapp.github.io/Irodori/updates/desktop-v1.signed')
     expect(init).toEqual({
       signal,
       redirect: 'error',
@@ -498,6 +498,74 @@ test('quiet checks wait for startup, respect the last attempt across restarts an
     tick(2 * 86_400_000)
     expect(view.automatic).toBe(false)
     expect(requests).toBe(1)
+  } finally {
+    mock.timers.reset()
+  }
+})
+
+test('managed discovery waits for registration and honors skip and opt-out on registration', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const app = await launch({
+      installer: {
+        needsRegistration: async () => true,
+        inspect: async () => ({
+          ready: false,
+          issuedAt: now,
+          expiresAt: now + 3600_000,
+          download: async () => false,
+          discard: async () => {},
+          async restart() {
+            throw Error('Unexpected restart')
+          },
+        }),
+      },
+    })
+    expect(view).toMatchObject({ status: 'unavailable', automatic: true, offer: null })
+    expect(view.message).toContain('Homebrew registration…')
+    await app.setAutomatic(false)
+    expect(view).toMatchObject({ status: 'unavailable', automatic: false })
+    await app.setAutomatic(true)
+    clock += 8000
+    mock.timers.tick(8000)
+    await app.check()
+    await app.reviewRegistration(async () => undefined)
+    expect(requests).toBe(0)
+    const path = join(directory, 'desktop-updates.json')
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ checkedAt: 0, trusted: null })
+
+    const register = () => app.reviewRegistration(async () => true)
+    const forget = () => app.reviewRegistration(async () => false)
+    await register()
+    expect(requests).toBe(1)
+    const id = view.offer!.id
+    await app.reviewRegistration(async () => {
+      await app.check()
+      await expect(app.dismiss(id, 'skip')).rejects.toThrow()
+      return false
+    })
+    expect(view).toMatchObject({ status: 'unavailable', offer: null })
+    await expect(app.dismiss(id, 'later')).rejects.toThrow()
+    expect(requests).toBe(1)
+
+    await register()
+    await app.dismiss(view.offer!.id, 'skip')
+    await forget()
+    await register()
+    expect(requests).toBe(3)
+    expect(view).toMatchObject({ skipped: '0.3.10', offer: null })
+    await forget()
+    const saving = app.setAutomatic(false)
+    await register()
+    await saving
+    expect(requests).toBe(3)
+    expect(view).toMatchObject({ automatic: false, status: 'idle', skipped: '0.3.10' })
+    await app.check()
+    expect(view).toMatchObject({ automatic: false, skipped: null, offer: { id } })
+    const checking = app.check()
+    expect(await forget()).toBe(false)
+    await checking
+    expect(view.offer?.id).toBe(id)
   } finally {
     mock.timers.reset()
   }

@@ -7,6 +7,7 @@ import { installManagedCopy, requestSetupApproval } from './mac-brew-setup'
 
 declare const __IRODORI_SETUP_VERSION__: string
 declare const __IRODORI_SETUP_DIGEST__: string
+declare const __IRODORI_SETUP_PACK_DIGEST__: string
 
 async function main() {
   process.umask(0o077)
@@ -24,6 +25,7 @@ async function main() {
     layout,
     (plan) => requestSetupApproval(plan, process.stdin, process.stdout),
     __IRODORI_SETUP_DIGEST__,
+    __IRODORI_SETUP_PACK_DIGEST__,
   )
   if (!installed) process.exitCode = 2
 }
@@ -33,6 +35,7 @@ main().catch((error: unknown) => {
   const message = error instanceof Error ? error.message : ''
   const reason = [
     'Setup stopped.',
+    'Apple Command Line Tools',
     'Already occupied:',
     'Occupied or conflicting path:',
     'This macOS version',
@@ -43,7 +46,7 @@ main().catch((error: unknown) => {
     'Cannot identify the previous version',
   ].some((start) => message.startsWith(start))
     ? message
-    : 'Could not verify the package, profile or required Homebrew installation. Check the setup instructions.'
+    : 'Could not verify the package, profile or included update tools. Check the setup instructions.'
   process.stderr.write(reason.slice(0, 512))
   process.exitCode = 1
 })

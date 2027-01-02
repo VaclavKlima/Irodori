@@ -4,7 +4,7 @@
 
 The user requested splitting the oversized professional-editing goal into
 individual tasks because it was taking too long. The
-[GitHub issue backlog](https://github.com/VaclavKlima/Irodori/issues) is the source of
+[GitHub issue backlog](https://github.com/IrodoriApp/Irodori/issues) is the source of
 work scope, priority and completion status. The [legacy map](README.md#workspace-feedback-backlog)
 preserves old references. Select one item for a small goal; finish its
 bounded deliverable and relevant checks before selecting another.
@@ -46,7 +46,7 @@ upscaling already available.
 
 ## Task index
 
-Select current work in [GitHub Issues](https://github.com/VaclavKlima/Irodori/issues).
+Select current work in [GitHub Issues](https://github.com/IrodoriApp/Irodori/issues).
 The [static legacy map](README.md#workspace-feedback-backlog) resolves every
 former TODO number, including split and shared requirements; this guide does not
 maintain a second status table.

@@ -14,7 +14,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/VaclavKlima/Irodori.git",
+    "url": "git+https://github.com/IrodoriApp/Irodori.git",
     "directory": "vendor/libraw"
   },
   "license": "MIT AND CDDL-1.0",

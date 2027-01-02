@@ -15,6 +15,7 @@ import {
 import { trialVersions } from '../src/main/desktop-updates/homebrew/layout.ts'
 import { CATALOG_VERSION } from '../src/main/catalog/editing-migration'
 import {
+  currentDesktopAsset,
   desktopChanges,
   desktopAsset,
   highlightsFile,
@@ -92,6 +93,38 @@ async function generate(qualified: QualifiedArchive[], revision = 1) {
   return { bytes, feed, name }
 }
 
+test('only the five signed pre-transfer records keep their original GitHub addresses', async () => {
+  const { feed } = await generate(
+    [
+      await archive('0.3.14', mac),
+      await archive('0.3.15', mac),
+      await archive('0.3.15', linux),
+      await archive('0.3.16', mac),
+      await archive('0.3.16', linux),
+      await archive('1.0.0', mac),
+    ],
+    5,
+  )
+  expect(feed.builds).toHaveLength(6)
+  for (const build of feed.builds) {
+    const old = build.version !== '1.0.0'
+    const owner = old ? 'VaclavKlima' : 'IrodoriApp'
+    const otherOwner = old ? 'IrodoriApp' : 'VaclavKlima'
+    const live = currentDesktopAsset(build.version, build.platform)
+    for (const field of ['url', 'releaseUrl'] as const) {
+      expect(build[field]).toContain(`https://github.com/${owner}/Irodori/releases/`)
+      expect(live[field]).toBe(build[field].replace(owner, 'IrodoriApp'))
+      const builds = feed.builds.map((b) =>
+        b === build ? { ...b, [field]: b[field].replace(owner, otherOwner) } : b,
+      )
+      const data = Buffer.from(JSON.stringify({ ...feed, builds }))
+      const wire = Buffer.concat([sign(null, data, privateKey), data])
+      expect(() => verifyDesktopFeed(wire, [publicKey], 1)).toThrow()
+    }
+  }
+  expect(desktopAsset('0.3.14', 'linux').url).toContain('/IrodoriApp/')
+})
+
 test('a late Mac ZIP on an older tag coexists with Linux; source-only tags offer nothing', async () => {
   const tar = await archive('0.3.10', linux)
   const supported = [tar, await archive('0.3.6', linux)]
@@ -103,7 +136,7 @@ test('a late Mac ZIP on an older tag coexists with Linux; source-only tags offer
   expect(feed.notice).toBe('Select Sky model: noncommercial use only (CC BY-NC 4.0).')
   expect(feed.builds).toHaveLength(3)
   expect(feed.builds.slice(1)).toEqual(first.feed.builds)
-  const base = 'https://github.com/VaclavKlima/Irodori/releases'
+  const base = 'https://github.com/IrodoriApp/Irodori/releases'
   expect(feed.builds[2]).toMatchObject({
     ...tar,
     arch: 'x64',
@@ -206,6 +239,23 @@ test('only the exact verified live feed sets a deadline seven days before expira
     )
   }
   expect(cli('verify-published', 'feed-7.signed', 'public.der', '.').stderr).toContain('Usage:')
+})
+
+test('a managed publication requires a complete stage and an explicit trust directory', async () => {
+  const { name } = await generate([await archive('1.0.0', mac)])
+  expect(cli('config', '1', 'public.der', 'desktop.json').status).toBe(0)
+  const verify = (...args: string[]) => cli('verify-published', name, 'desktop.json', '.', ...args)
+  for (const args of [['--managed'], ['--managed', 'trust'], ['--other', 'trust', 'stage']])
+    expect(verify(...args).stderr).toContain('Usage:')
+  expect(verify('--managed', '.', 'missing').stderr).toContain('enrollment.der')
+  for (const file of ['first-install.signed', 'homebrew-v1.json']) {
+    await writeFile(join(directory, file), 'incomplete')
+    expect(verify().stderr).toContain('verify-published with --managed')
+    expect(cli('stage-pages', name, 'desktop.json', '.', 'partial').stderr).toContain(
+      'stage both files',
+    )
+    await rm(join(directory, file))
+  }
 })
 
 test('the Mac reminder reuses its own task, refuses conflicts and confirms the saved alarm', async () => {
@@ -346,7 +396,7 @@ test('discovery consumes the staged Pages feed, not the newest tag or a source-o
   try {
     await app.start()
     await app.check()
-    expect(requests).toEqual(['https://vaclavklima.github.io/Irodori/updates/desktop-v1.signed'])
+    expect(requests).toEqual(['https://irodoriapp.github.io/Irodori/updates/desktop-v1.signed'])
     expect(views.at(-1)?.notice).toBe(skyModelCredit)
     const offer = views.at(-1)?.offer
     expect(offer).toMatchObject({ version: '0.3.6', sha256: zip.sha256 })
@@ -354,7 +404,7 @@ test('discovery consumes the staged Pages feed, not the newest tag or a source-o
     expect(links).toEqual([])
     await app.openLink(offer!.id, 'download')
     expect(links).toEqual([
-      'https://github.com/VaclavKlima/Irodori/releases/download/v0.3.6/Irodori-0.3.6-macos-arm64.zip',
+      'https://github.com/IrodoriApp/Irodori/releases/download/v0.3.6/Irodori-0.3.6-macos-arm64.zip',
     ])
   } finally {
     await app.stop()
@@ -494,7 +544,7 @@ test('even correctly signed metadata must satisfy the desktop contract', async (
   const [build] = feed.builds
   for (const patch of [
     { url: build.url.replace('https:', 'http:') },
-    { url: build.url.replace('VaclavKlima', 'someone-else') },
+    { url: build.url.replace('IrodoriApp', 'someone-else') },
     { url: `${build.url}?redirect=1` },
     { arch: 'arm64' },
     { packageType: 'zip' },

@@ -4,9 +4,9 @@ Bug reports, documentation fixes and code contributions are welcome. You don’t
 
 ## Start with an issue
 
-Search [open and closed issues](https://github.com/VaclavKlima/Irodori/issues?q=is%3Aissue) before opening a new one. For a bug, include the Irodori version, OS, steps, and what you expected versus what happened. For a photo or display problem, the file format, camera model and GPU/display mode can help. Don’t upload personal photographs or metadata; use an existing redistributable fixture when possible.
+Search [open and closed issues](https://github.com/IrodoriApp/Irodori/issues?q=is%3Aissue) before opening a new one. For a bug, include the Irodori version, OS, steps, and what you expected versus what happened. For a photo or display problem, the file format, camera model and GPU/display mode can help. Don’t upload personal photographs or metadata; use an existing redistributable fixture when possible.
 
-For a change, pick one issue or describe the proposed outcome in a new one. [GitHub Issues](https://github.com/VaclavKlima/Irodori/issues) is the source of scope and priorities; the [task guide](docs/task-management.md) explains how work is tracked.
+For a change, pick one issue or describe the proposed outcome in a new one. [GitHub Issues](https://github.com/IrodoriApp/Irodori/issues) is the source of scope and priorities; the [task guide](docs/task-management.md) explains how work is tracked.
 
 ## Run a development checkout
 
@@ -27,6 +27,6 @@ Read [AGENTS.md](AGENTS.md) for project conventions. Keep source, UI and documen
 
 ## Open a pull request
 
-Target `main` from your topic branch or fork. Link the issue, describe what changes for the user, and list the checks you ran and anything you couldn’t verify. The [default-branch ruleset](https://github.com/VaclavKlima/Irodori/rules/29036204) requires a pull request and resolved review conversations; it blocks force-pushes and deletion.
+Target `main` from your topic branch or fork. Link the issue, describe what changes for the user, and list the checks you ran and anything you couldn’t verify. The [default-branch ruleset](https://github.com/IrodoriApp/Irodori/rules/29036204) requires a pull request and resolved review conversations; it blocks force-pushes and deletion.
 
 Contributions to Irodori’s original code and docs use [Apache-2.0](LICENSE); changes to separately licensed material keep its existing terms. See [NOTICE](NOTICE) and the [licensing inventory](docs/licensing.md).

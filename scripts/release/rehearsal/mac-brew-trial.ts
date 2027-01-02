@@ -4,13 +4,11 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
 import {
   chmodSync,
-  closeSync,
   copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -39,7 +37,7 @@ import {
 } from '../../../src/main/desktop-updates/discovery/source.ts'
 import { legacySkyModelNotice, skyModelCredit } from '../../../src/shared/sky-model-license.ts'
 import { trialHistory } from '../desktop-highlights.ts'
-import { brewCommit, catalog, hashedInputs, rubyDigest } from './mac-brew-trial-inputs.ts'
+import { catalog, hashedInputs, rubyDigest } from './mac-brew-trial-inputs.ts'
 
 const tools = 'scripts/release'
 const cache = resolve('artifacts/desktop-distribution-inputs')
@@ -50,26 +48,6 @@ const der = (k: KeyObject) => k.export({ type: 'spki', format: 'der' }) as Buffe
 const pem = (k: KeyObject) => k.export({ type: 'pkcs8', format: 'pem' })
 
 function runtime(inputs: string) {
-  // Transfer exactly one tagged tree, not the operator's Git config, taps,
-  // working copy, local changes, Ruby installation, or global cache.
-  const git = ['--no-optional-locks', '--no-replace-objects', '-C', '/opt/homebrew']
-  assert.equal(run('/usr/bin/git', [...git, 'rev-parse', 'refs/tags/7.0.18^{commit}']), brewCommit)
-  const objects = new Set([
-    brewCommit,
-    run('/usr/bin/git', [...git, 'rev-parse', `${brewCommit}^{tree}`]),
-    ...run('/usr/bin/git', [...git, 'ls-tree', '-rt', '--format=%(objectname)', brewCommit]).split(
-      '\n',
-    ),
-  ])
-  const fd = openSync(join(inputs, 'brew.pack'), 'wx', 0o600)
-  try {
-    execFileSync('/usr/bin/git', [...git, 'pack-objects', '--stdout', '--quiet'], {
-      input: [...objects].sort().join('\n') + '\n',
-      stdio: ['pipe', fd, 'inherit'],
-    })
-  } finally {
-    closeSync(fd)
-  }
   const download = (name: string, url: string, ...args: string[]) =>
     run('/usr/bin/curl', [
       '-q',
@@ -317,6 +295,7 @@ async function prepare(work: string, home: string) {
     console.log(publish('verify', [stage]))
     if (!source) {
       copyFileSync(join(inputs, catalog), join(wrapped, catalog))
+      renameSync(join(inputs, 'ruby.tar.gz'), join(wrapped, 'ruby.tar.gz'))
       const { metadata } = JSON.parse(
         JSON.parse(readFileSync(join(inputs, catalog), 'utf8')).payload,
       )
@@ -326,6 +305,11 @@ async function prepare(work: string, home: string) {
       const setup = join(work, 'setup')
       console.log(run(process.execPath, [packager, trust, wrapped, version, stage, hash, setup]))
       renameSync(join(setup, 'unpacked/Irodori Setup.app'), join(home, 'Irodori Setup.app'))
+      hashes['brew.pack'] = createHash('sha256')
+        .update(
+          readFileSync(join(home, 'Irodori Setup.app/Contents/Resources/media/runtime/brew.pack')),
+        )
+        .digest('hex')
       rmSync(setup, { recursive: true })
     } else {
       const pages = join(stage, 'pages/updates')

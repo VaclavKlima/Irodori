@@ -49,14 +49,36 @@ function downloadFolder() {
   return realpathSync(downloads)
 }
 
+test('the historical Mac probe skips the owner redirect and keeps the original cache key', async () => {
+  const version = '0.3.16'
+  const original = { ...release, version, ...desktopAsset(version, 'darwin') }
+  const requests: string[] = []
+  const { path } = await stageBrewDownload(
+    original,
+    downloadFolder(),
+    new AbortController().signal,
+    () => {},
+    async (url) => {
+      requests.push(String(url))
+      return requests.length === 1 ? redirect() : response()
+    },
+  )
+  expect(requests).toEqual([
+    'https://github.com/IrodoriApp/Irodori/releases/download/v0.3.16/Irodori-0.3.16-macos-arm64.zip',
+    cdn,
+  ])
+  expect(path).toContain(sha(original.url) + '--')
+})
+
 test('trial notes and local transfers are limited to the exact next private editor', async () => {
   expect(brewTrial).toBe(false)
   const changelog = readFileSync('CHANGELOG.md', 'utf8')
+  const version = JSON.parse(readFileSync('package.json', 'utf8')).version as string
   const [first, second, last] = trialVersions
   expect(() => desktopHistory(changelog, second)).toThrow(/Missing desktop changelog/)
-  expect(() => trialRequest('.', '0.3.14')).toThrow(/Unknown trial/)
+  expect(() => trialRequest('.', version)).toThrow(/Unknown trial/)
   const history = trialHistory(changelog, second)
-  expect(history.at(-3)?.version).toBe('0.3.14')
+  expect(history.slice(0, -2)).toEqual(desktopHistory(changelog, version))
   expect(history.slice(-2).map((entry) => entry.version)).toEqual([first, second])
   const downloads = downloadFolder()
   const home = join(downloads, '..')

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import {
   chmodSync,
   copyFileSync,
@@ -17,16 +17,24 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { desktopHistory } from '../scripts/release/desktop-highlights'
+import {
+  history,
+  prepareDistribution,
+  prior,
+  target,
+  version,
+} from './desktop-update-distribution.helpers'
 import { desktopUpdateBuild } from '../scripts/release/desktop-update-build'
 import { existingVersion, inspectFirstInstall } from '../scripts/release/mac-brew-first-install'
+import { publishedManagedReminder } from '../scripts/release/mac-brew-published'
 import { inventory } from '../scripts/release/mac-brew-review'
 import { requestSetupApproval, setupCatalog } from '../scripts/release/mac-brew-setup'
+import { brewFeedName, desktopFeedEndpoint } from '../src/main/desktop-updates/discovery/source'
 import { manualBrewCandidate } from '../src/main/desktop-updates/homebrew/enrollment'
 import { brewFeed, verifyBrewRefresh } from '../src/main/desktop-updates/homebrew/feed'
-import { trialVersions } from '../src/main/desktop-updates/homebrew/layout'
+import { managedBrewPrefix, trialVersions } from '../src/main/desktop-updates/homebrew/layout'
 import {
   brewIdentity,
   eligibleBrewVersion,
@@ -45,14 +53,9 @@ import {
 import { skyModelCredit } from '../src/shared/sky-model-license'
 import { DesktopUpdateStore } from '../src/main/desktop-updates/store'
 import { DesktopUpdates } from '../src/main/desktop-updates/coordinator'
-import { der, dir, key, privateKey, seal, signedBundle } from './desktop-update-brew.helpers'
-import { build, config, feed, signed } from './desktop-updates.helpers'
+import { der, dir, key, privateKey, seal } from './desktop-update-brew.helpers'
+import { config, feed, signed } from './desktop-updates.helpers'
 
-const version = '1.2.4'
-const prior = '1.2.3'
-const target = build(version, { platform: 'darwin', requirements: { minimumMacOS: '26.0' } })
-const changelog = `## ${version} — Test update\n\n- Local only.\n\n## ${prior} — Test install\n\n- Local only.\n\n${readFileSync('CHANGELOG.md', 'utf8')}`
-const history = desktopHistory(changelog, version)
 const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 let root: string
 test.beforeEach(() => {
@@ -68,13 +71,10 @@ test('real enrollment excludes the manual releases and the offline trial channel
 
 test('setup requires a complete response for the current review, with every warning visible', async () => {
   const home = join(root, 'home')
-  const prefix = join(root, 'prefix')
-  for (const dirName of ['Library/Taps', 'Caskroom']) dir(join(prefix, dirName))
   dir(join(home, 'Library/Application Support'))
   const listing = { ...feed(), builds: [target], history }
   const plan = await inspectFirstInstall(
     home,
-    prefix,
     '27.0',
     listing,
     target,
@@ -90,6 +90,11 @@ test('setup requires a complete response for the current review, with every warn
       version,
       current: '0.3.8',
       cask: plan.cask,
+      runtime: {
+        prefix: join(home, '.irodori-updates/homebrew'),
+        brewVersion: brewRuntimePins.brewVersion,
+        rubyVersion,
+      },
       destination: plan.destination,
       notice: skyModelCredit,
       warnings: plan.changes.flatMap((note) =>
@@ -115,7 +120,8 @@ test('setup requires a complete response for the current review, with every warn
   current.input.end('\n')
   expect(await current.approved).toBe(true)
   expect(readdirSync(join(home, 'Library/Application Support'))).toEqual([])
-  await expect(setupCatalog(root, prefix, '28.0')).rejects.toThrow(/no reviewed/)
+  expect(readdirSync(home)).toEqual(['Library'])
+  await expect(setupCatalog(root, Buffer.alloc(0), '28.0')).rejects.toThrow(/no reviewed/)
 })
 
 test('the manual path cannot bypass a supervisor or an interrupted transaction', async () => {
@@ -150,18 +156,23 @@ test('the manual path cannot bypass a supervisor or an interrupted transaction',
 
 test('first-install planning is read-only and respects version, OS, migration, collisions and saved trust', async () => {
   const home = join(root, 'home')
-  const prefix = join(root, 'prefix')
+  const prefix = managedBrewPrefix(home)
   const profile = join(home, 'Library/Application Support/Irodori')
-  for (const path of [dirname(profile), join(prefix, 'Library/Taps'), join(prefix, 'Caskroom')])
-    dir(path)
+  dir(dirname(profile))
   const listing = { ...feed(), builds: [target], history }
   const digest = sha(signed(listing))
   const inspect = (current = '0.3.14', os = '26.0') =>
-    inspectFirstInstall(home, prefix, os, listing, target, digest, current)
+    inspectFirstInstall(home, os, listing, target, digest, current)
   expect(await existingVersion(home)).toBe('new')
   const plan = await inspect('new')
-  expect(plan.cask).toBe('vaclavklima/irodori/irodori')
+  expect(plan.cask).toBe('irodoriapp/irodori/irodori')
   expect(plan.tap).toBe(join(prefix, tapDirectory))
+  expect(plan.runtime.prefix).toBe(prefix)
+  expect(existsSync(dirname(prefix))).toBe(false)
+  dir(dirname(prefix))
+  await expect(inspect('new')).rejects.toThrow(/Occupied/)
+  expect(readdirSync(dirname(prefix))).toEqual([])
+  rmSync(dirname(prefix), { recursive: true })
   expect(plan.destination).toBe(join(home, 'Applications/Irodori (Homebrew)/Irodori.app'))
   expect(plan.changes).toEqual([])
   expect((await inspect('0.3.8')).changes.filter((entry) => entry.migrationWarning)).toHaveLength(1)
@@ -173,10 +184,9 @@ test('first-install planning is read-only and respects version, OS, migration, c
   await expect(existingVersion(home)).rejects.toThrow(/Cannot identify/)
   await expect(inspect('new')).rejects.toThrow(/existing installation/)
   for (const path of [
-    plan.tap,
+    dirname(prefix),
     dirname(plan.destination),
     plan.supervisor,
-    join(prefix, 'Caskroom/irodori'),
     join(profile, 'SingletonLock'),
     join(profile, 'homebrew-install.lock'),
   ]) {
@@ -191,15 +201,7 @@ test('first-install planning is read-only and respects version, OS, migration, c
   expect((await inspect('0.3.14')).changes[0].migrationWarning).toContain('Before upgrading')
   const narrow = { ...target, upgradeFrom: '0.3.14' }
   await expect(
-    inspectFirstInstall(
-      home,
-      prefix,
-      '27.0',
-      { ...listing, builds: [narrow] },
-      narrow,
-      digest,
-      '0.3.14',
-    ),
+    inspectFirstInstall(home, '27.0', { ...listing, builds: [narrow] }, narrow, digest, '0.3.14'),
   ).rejects.toThrow(/forward/)
   await store.save({
     lastLaunch: '0.3.14',
@@ -210,7 +212,7 @@ test('first-install planning is read-only and respects version, OS, migration, c
   expect((await inspect()).current).toBe('0.3.14')
   await expect(inspect('0.3.13')).rejects.toThrow(/Newer profile/)
   await expect(
-    inspectFirstInstall(home, prefix, '27.0', listing, target, 'ff'.repeat(32), '0.3.14'),
+    inspectFirstInstall(home, '27.0', listing, target, 'ff'.repeat(32), '0.3.14'),
   ).rejects.toThrow(/changed revision/)
   expect(readdirSync(profile)).toEqual(['desktop-updates.json'])
   expect(readFileSync(join(profile, 'desktop-updates.json'))).toEqual(original)
@@ -266,6 +268,27 @@ test.describe('offline Apple Silicon distribution', () => {
       await expect(desktopUpdateBuild(env)).rejects.toThrow()
   })
 
+  test('runtime inventory counts the entire tree across directories and rejects overflow', () => {
+    const prefix = join(root, 'prefix')
+    const library = join(prefix, 'Library/Homebrew')
+    dir(join(prefix, 'bin'))
+    writeFileSync(join(prefix, 'bin/brew'), '')
+    // The wrapper, Homebrew and its two subdirectories also count toward the limit.
+    for (const name of ['lib', 'vendor']) {
+      const path = join(library, name)
+      dir(path)
+      for (let i = 0; i < 4094; i++) writeFileSync(join(path, String(i).padStart(4, '0')), '')
+    }
+    const measure = () => inventory(prefix, '--runtime', rubyVersion)
+    const full = measure()
+    expect(full).toMatch(/^8192:[a-f0-9]{64}$/)
+    // The last file in sorted order must still contribute to the digest.
+    writeFileSync(join(library, 'vendor/4093'), 'changed')
+    expect(measure()).not.toBe(full)
+    writeFileSync(join(library, 'vendor/extra'), '')
+    expect(measure).toThrow(/Oversized Homebrew runtime\./)
+  })
+
   test('runtime inventory covers ignored libraries, link targets and modes without executing brew', async () => {
     const prefix = join(root, 'prefix')
     const library = join(prefix, 'Library/Homebrew')
@@ -318,98 +341,7 @@ test.describe('offline Apple Silicon distribution', () => {
     await expect(verifyBrewRuntime(prefix, inventory)).rejects.toThrow(/Unsupported Homebrew/)
   })
 
-  function prepare() {
-    const trust = join(root, 'trusted')
-    const input = join(root, 'private')
-    const staged = join(root, 'review')
-    const tap = join(input, 'tap')
-    const kit = join(input, 'kit')
-    const bundle = join(input, 'unpacked/Irodori.app')
-    const module = join(bundle, 'Contents/Resources/app')
-    for (const path of [
-      trust,
-      kit,
-      join(tap, 'Identities'),
-      join(tap, 'Casks'),
-      join(module, 'out/main'),
-    ])
-      dir(path)
-    writeFileSync(join(root, 'CHANGELOG.md'), changelog)
-    writeFileSync(join(trust, 'enrollment.der'), der)
-    writeFileSync(join(trust, 'desktop.json'), JSON.stringify(config))
-    // Two signed non-GUI tools and an inert owner; no staged code is executed.
-    const hashes: Record<string, string> = {}
-    for (const name of supervisorFiles) {
-      const file = join(kit, name)
-      if (name === 'owner.mjs') writeFileSync(file, 'throw Error("must not execute")')
-      else copyFileSync('/bin/cat', file)
-      chmodSync(file, name === 'owner.mjs' ? 0o600 : 0o700)
-      hashes[name] = sha(readFileSync(file))
-    }
-    const pins = { key, hashes }
-    writeFileSync(join(trust, 'pins.json'), JSON.stringify(pins))
-    writeFileSync(
-      join(module, 'out/main/homebrew-admission.json'),
-      JSON.stringify({ protocol: 1, ...pins, discovery: config }),
-    )
-    const listing = { ...feed(), history, builds: [{ ...target }] }
-    writeFileSync(
-      join(module, 'release-highlights.json'),
-      JSON.stringify({ schema: 1, notice: skyModelCredit, history }),
-    )
-    const cdhash = signedBundle(bundle, version)
-    const archive = join(input, basename(target.url))
-    execFileSync('/usr/bin/ditto', [
-      '--norsrc',
-      '--noextattr',
-      '--noacl',
-      '-c',
-      '-k',
-      '--keepParent',
-      bundle,
-      archive,
-    ])
-    const zip = readFileSync(archive)
-    const identity = brewIdentity(version, sha(zip), cdhash)
-    Object.assign(listing.builds[0], { sha256: identity.sha256, size: zip.length })
-    const feedPath = join(input, 'desktop-v1.signed')
-    writeFileSync(feedPath, signed(listing))
-    writeFileSync(join(tap, `Identities/${version}.signed`), seal(identity.payload))
-    const cask = join(tap, 'Casks/irodori.rb')
-    writeFileSync(cask, identity.cask)
-    writeFileSync(join(input, 'private-notes'), 'do not copy')
-    writeFileSync(join(kit, 'unrelated'), 'do not copy')
-    const cli = (script: string, args: string[], signer?: KeyObject) =>
-      execFileSync(process.execPath, [resolve('scripts/release', script + '.ts'), ...args], {
-        cwd: root,
-        encoding: 'utf8',
-        stdio: 'pipe',
-        input: signer?.export({ format: 'pem', type: 'pkcs8' }),
-      })
-    const command = (action: string, args: string[], signer?: KeyObject) =>
-      cli('mac-brew-distribution', [action, trust, input, version, ...args], signer)
-    const review = () => /^Review SHA-256: ([a-f0-9]{64})$/m.exec(command('review', []))![1]
-    const sign = (hash: string, signer = privateKey) => command('sign', [hash], signer)
-    const stage = () => command('stage', [staged])
-    const verify = () => command('verify', [staged])
-    return {
-      review,
-      sign,
-      stage,
-      verify,
-      cli,
-      trust,
-      input,
-      staged,
-      listing,
-      archive,
-      feedPath,
-      cask,
-      kit,
-      tap,
-      zip,
-    }
-  }
+  const prepare = () => prepareDistribution(root)
 
   test('review → sign → stage → reverify preserves exact public bytes and refuses substitutions', () => {
     const f = prepare()
@@ -462,6 +394,50 @@ test.describe('offline Apple Silicon distribution', () => {
     expect(f.verify).toThrow(/Unexpected staging contents/)
   })
 
+  test('only the exact authenticated Pages pair permits a managed renewal reminder', async () => {
+    const f = prepare()
+    f.listing.expiresAt += 86400_000
+    const desktop = signed(f.listing)
+    writeFileSync(f.feedPath, desktop)
+    f.sign(f.review())
+    f.stage()
+    const path = join(f.staged, 'pages/updates', brewFeedName)
+    const refresh = readFileSync(path)
+    const endpoint = new URL(brewFeedName, desktopFeedEndpoint).href
+    const requests: string[] = []
+    const verify = (served: Buffer, companion: Buffer, expected = desktop) =>
+      publishedManagedReminder(
+        expected,
+        config,
+        f.input,
+        f.trust,
+        f.staged,
+        async (url, options) => {
+          expect(options).toMatchObject({
+            redirect: 'error',
+            credentials: 'omit',
+            cache: 'no-store',
+          })
+          requests.push(String(url))
+          return new Response(new Uint8Array(url === endpoint ? companion : served))
+        },
+      )
+    expect(await verify(desktop, refresh)).toMatchObject({
+      digest: sha(desktop),
+      revision: f.listing.revision,
+    })
+    expect(requests.sort()).toEqual([desktopFeedEndpoint, endpoint].sort())
+    const next = signed({ ...f.listing, revision: f.listing.revision + 1 })
+    const changed = Buffer.concat([refresh, Buffer.from('\n')])
+    await expect(verify(next, refresh)).rejects.toThrow(/approved feed/)
+    await expect(verify(desktop, changed)).rejects.toThrow(/approved Homebrew feed/)
+    requests.length = 0
+    await expect(verify(next, refresh, next)).rejects.toThrow(/staged release differs/)
+    writeFileSync(path, changed)
+    await expect(verify(desktop, changed)).rejects.toThrow(/Changed Homebrew refresh/)
+    expect(requests).toEqual([])
+  })
+
   test('Setup signature binds the final archive to an independent, current release review', () => {
     const f = prepare()
     const review = f.review()
@@ -506,15 +482,24 @@ test.describe('offline Apple Silicon distribution', () => {
     expect(() => issue()).toThrow(/EEXIST/)
     unlinkSync(archive + '.review')
     expect(verify()).toContain(`Verified Setup ${version}`)
+    const tap = join(root, 'setup-tap')
+    const stage = (dest = tap, digest = sha(payload)) =>
+      f.cli('mac-brew-setup-signature', ['stage-cask', ...args, digest, dest])
+    expect(() => stage(tap, 'aa'.repeat(32))).toThrow(/Setup review changed/)
+    expect(() => stage(join(f.trust, 'tap'))).toThrow(/separately/)
+    expect(() => stage(join(directory, 'tap'))).toThrow(/separately/)
+    expect(existsSync(tap)).toBe(false)
     expect(() => verify([directory, directory, version, review])).toThrow(/separate trust/)
     expect(() => verify([f.trust, directory, trialVersions[0], review])).toThrow(/managed release/)
     expect(() => verify([f.trust, directory, version, 'cd'.repeat(32)])).toThrow(/first-install/)
     writeFileSync(archive, Buffer.alloc(data.length))
     expect(() => verify()).toThrow(/digest mismatch/)
+    expect(() => stage()).toThrow(/digest mismatch/)
     writeFileSync(archive, data)
     const original = readFileSync(proof)
     writeFileSync(proof, seal(payload))
     expect(() => verify()).toThrow(/Invalid Setup signature/)
+    expect(() => stage()).toThrow(/Invalid Setup signature/)
     for (const patch of [
       { schema: 'irodori-brew-first-install-v1' },
       { extra: 'unexpected' },
@@ -527,9 +512,26 @@ test.describe('offline Apple Silicon distribution', () => {
       const bad = Buffer.from(JSON.stringify({ ...JSON.parse(payload.toString()), ...patch }))
       writeFileSync(proof, Buffer.concat([sign(null, bad, setup.privateKey), bad]))
       expect(() => verify()).toThrow()
+      expect(() => stage(tap, sha(bad))).toThrow()
     }
+    expect(existsSync(tap)).toBe(false)
     writeFileSync(proof, original)
     expect(verify()).toContain('Verified Setup')
+    const url = `https://github.com/IrodoriApp/Irodori/releases/download/setup-${version}-macos-${macOS}-${record.sha256}/${basename(archive)}`
+    expect(stage()).toContain(url)
+    expect(readdirSync(tap)).toEqual(['Casks'])
+    expect(readdirSync(join(tap, 'Casks'))).toEqual(['irodori-setup.rb'])
+    const cask = readFileSync(join(tap, 'Casks/irodori-setup.rb'), 'utf8')
+    expect(cask).toContain(`url "${url}"`)
+    expect(cask).toContain(original.toString('base64'))
+    expect(cask).toContain(publicKey.toString('base64'))
+    expect(cask).toContain(`version "${version},${record.issuedAt}"`)
+    const os = macOS === '27' ? 'golden_gate' : 'tahoe'
+    expect(cask).toContain(`depends_on macos: :${os}`)
+    expect(cask).toContain(`depends_on maximum_macos: :${os}`)
+    expect(cask).toContain('app "Irodori Setup.app"')
+    expect(cask).not.toMatch(/Irodori\.app|postflight|preflight|installer |sudo|zap |system /)
+    expect(() => stage()).toThrow(/EEXIST/)
     expect(readdirSync(directory).sort()).toEqual([basename(archive), basename(proof)])
   })
 
@@ -717,6 +719,7 @@ test.describe('offline Apple Silicon distribution', () => {
     const from = brewIdentity(prior, 'ab'.repeat(32), 'df'.repeat(20))
     writeFileSync(join(f.tap, `Identities/${prior}.signed`), seal(from.payload))
     const pair = `Upgrades/${prior}-${version}.sig`
+    expect(f.review).toThrow(/Missing upgrade authorization from 1\.2\.3/)
     dir(join(f.tap, 'Upgrades'))
     f.cli(
       'mac-brew-upgrade',

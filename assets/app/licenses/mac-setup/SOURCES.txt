@@ -1,0 +1,40 @@
+Irodori Setup for Apple Silicon | Private update runtime
+
+The original Homebrew LICENSE.txt and portable Ruby COPYING are extracted
+from the pinned inputs during packaging. The other texts accompany them
+in Setup and in the installed runtime under share/irodori-notices.
+
+Homebrew 7.0.18 (Homebrew-LICENSE.txt)
+https://github.com/Homebrew/brew/tree/17fbd1a26be5a232c38ce78383adb3dd67c6eb13
+
+Portable Ruby 4.0.10 (Ruby-COPYING, Ruby-BSDL, Ruby-LEGAL)
+https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.10.tar.gz
+https://github.com/Homebrew/homebrew-core/blob/2c57140dc07ea82ebc00083bcd3300caf337efc5/Formula/p/portable-ruby.rb
+
+JSON 3.1.0 (JSON-COPYING, JSON-BSDL, JSON-LEGAL)
+https://github.com/ruby/json/archive/refs/tags/v3.1.0.tar.gz
+
+Bootsnap 1.26.1 (Bootsnap-LICENSE)
+https://rubygems.org/downloads/bootsnap-1.26.1.gem
+
+elftools 2.2.0 (ELFTools-LICENSE)
+https://github.com/david942j/rbelftools/blob/bb1b17ba7b6d4a2aebf29271a3947787c08dbbac/LICENSE
+
+Sorbet Runtime 0.6.13707 (Sorbet-LICENSE, Sorbet-NOTICE)
+https://github.com/sorbet/sorbet/tree/072d618dae101309a2889b6ecbf4116ff575568e
+
+OpenSSL 4.0.3 (OpenSSL-LICENSE)
+https://github.com/openssl/openssl/tree/openssl-4.0.3
+
+LibYAML 0.2.5 (LibYAML-License)
+https://github.com/yaml/libyaml/tree/0.2.5
+
+Mozilla CA certificates, October 20, 2026 (Mozilla-MPL-2.0)
+https://curl.se/ca/cacert-2026-10-20.pem
+https://www.mozilla.org/MPL/2.0/
+
+prism 1.8.2 (Prism-LICENSE)
+https://rubygems.org/downloads/prism-1.8.2.gem
+
+syntax_suggest 2.0.3 (SyntaxSuggest-LICENSE)
+https://rubygems.org/downloads/syntax_suggest-2.0.3.gem

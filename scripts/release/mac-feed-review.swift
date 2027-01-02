@@ -4,6 +4,10 @@ import AppKit
 import CryptoKit
 
 struct Review: Decodable {
+    struct Pilot: Decodable {
+        let url: String
+        let cdhash: String
+    }
     #if FEED_PRACTICE
     let step: String
     #endif
@@ -14,6 +18,7 @@ struct Review: Decodable {
     let policy: String
     let desktop: String
     let added: [String]
+    let pilots: [Pilot]?
     let previousExpiry: String?
 }
 
@@ -82,11 +87,20 @@ func reviewDialog(_ plan: Review) throws -> NSAlert {
           feed.expiresAt - feed.issuedAt == 2_592_000_000,
           UUID(uuidString: plan.challenge) != nil else { exit(1) }
     let additions = Set(plan.added)
+    let pilots = plan.pilots ?? []
+    guard Set(pilots.map(\.url)).count == pilots.count,
+        pilots.allSatisfy({ pilot in
+            additions.contains(pilot.url) &&
+            feed.builds.contains(where: { $0.platform == "darwin" && $0.url == pilot.url }) &&
+            pilot.cdhash.range(of: "^[a-f0-9]{40}$", options: .regularExpression) != nil
+        }) else { exit(1) }
     let list = feed.builds.sorted { additions.contains($0.url) && !additions.contains($1.url) }.map { build in
         let status = additions.contains(build.url) ? "NEW" : "Retained"
+        let pilot = pilots.first(where: { $0.url == build.url })
+        let identity = pilot.map { "\nMac pilot · Enrollment CDHash: \($0.cdhash)" } ?? ""
         let floors = build.requirements.sorted { $0.key < $1.key }
             .map { "\($0.key): \($0.value)" }.joined(separator: ", ")
-        return "\(status)  \(build.title)  ·  \(build.size) bytes\nFrom \(build.upgradeFrom) · \(floors)\nSHA-256: \(build.sha256)"
+        return "\(status)  \(build.title)  ·  \(build.size) bytes\nFrom \(build.upgradeFrom) · \(floors)\nSHA-256: \(build.sha256)\(identity)"
     }
     let refresh = plan.kind == "Refresh"
     guard refresh == additions.isEmpty, additions.isSubset(of: Set(feed.builds.map(\.url))) else { exit(1) }
@@ -96,11 +110,15 @@ func reviewDialog(_ plan: Review) throws -> NSAlert {
     let dialog = NSAlert()
     dialog.icon = NSImage(systemSymbolName: "signature", accessibilityDescription: "Irodori Release Signer")
     dialog.messageText = refresh ? "Refresh the Irodori update list?" : "Sign the Irodori update list?"
-    dialog.informativeText = [
+    var summary = [
         "Desktop signing key  ·  Revision \(feed.revision)  ·  Manual installation",
         change,
         "Valid for 30 days, until \(date(feed.expiresAt)). Signing does not publish.",
-    ].joined(separator: "\n\n")
+    ]
+    if !pilots.isEmpty {
+        summary.insert("Mac update pilot · Compare each enrollment CDHash with your audit. Setup and upgrades require separate approval.", at: 1)
+    }
+    dialog.informativeText = summary.joined(separator: "\n\n")
     #if FEED_PRACTICE
     guard feed.revision == 270, feed.builds.map(\.version) == ["0.270.1"],
           ["cancel", "sign"].contains(plan.step) else { exit(1) }

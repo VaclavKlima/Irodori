@@ -24,7 +24,7 @@ const version = '9.8.7'
 const local = process.platform === 'darwin' ? 'darwin' : 'linux'
 const name = (platform: 'darwin' | 'linux') => basename(desktopAsset(version, platform).url)
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
-const queue = 'VaclavKlima/fixture-queue'
+const queue = 'IrodoriApp/fixture-queue'
 let root: string, cwd: string, session: string, commit: string
 let env: NodeJS.ProcessEnv
 
@@ -326,7 +326,7 @@ test('an uncertain attempt is not cleared by an empty queue or a changed local r
   expect(refuses('resume', 'queue')).toContain('already attempted')
   const file = join(session, 'queue-attempt.json')
   const attempt = JSON.parse(await readFile(file, 'utf8'))
-  for (const change of [{ repository: 'VaclavKlima/other' }, { requestSha256: sha('other') }]) {
+  for (const change of [{ repository: 'IrodoriApp/other' }, { requestSha256: sha('other') }]) {
     await writeFile(file, JSON.stringify({ ...attempt, ...change }) + '\n')
     expect(refuses('resume', 'queue')).toContain('another request or repository')
   }
@@ -399,15 +399,47 @@ test('a conflicting direct read after a write is never treated as delayed visibi
   expect(calls.match(/releases\/123$/gm)).toHaveLength(4)
 })
 
+test('only the retained pre-transfer draft is listed as history and it cannot be adopted', async () => {
+  ok('start')
+  const file = join(root, 'drafts')
+  const request = await readFile(join(session, 'request.json'), 'utf8')
+  const prior = request.replace('IrodoriApp/Irodori', 'VaclavKlima/Irodori')
+  const legacy = {
+    id: 500836049,
+    draft: true,
+    tag_name: 'irodori-linux-v9.8.6',
+    body: prior.replace(version, '9.8.6'),
+    assets: [{ name: 'Irodori-9.8.6-linux-x64.tar.zst', state: 'uploaded' }],
+  }
+  await writeFile(file, JSON.stringify([{ ...legacy, id: 122 }]))
+  expect(refuses('status', 'queue')).toContain('Invalid private request')
+  const edited = { ...legacy, tag_name: `irodori-linux-v${version}`, body: request }
+  await writeFile(file, JSON.stringify([edited]))
+  expect(refuses('resume', 'queue')).toContain('draft identity')
+  expect(refuses('resume', 'fetch', sha('Linux'))).toContain('draft identity')
+  expect(await readdir(session)).not.toContain('queue-attempt.json')
+  await writeFile(file, JSON.stringify([legacy]))
+  ok('resume', 'queue')
+  const listing = ok('status', 'queue')
+  expect(listing).toContain(`9.8.6 · ${commit} · both · Linux historical (read only)`)
+  expect(listing).toContain(`${version} · ${commit} · both · Linux pending`)
+  ok('resume', 'queue')
+  expect(JSON.parse(await readFile(file, 'utf8'))).toEqual([expect.anything(), legacy])
+})
+
 test('queue rejects public destinations, modified requests and ambiguous drafts before uploading', async () => {
   ok('start')
-  env.IRODORI_RELEASE_QUEUE = 'VaclavKlima/Irodori'
-  expect(refuses('resume', 'queue')).toContain('separate private')
+  for (const repo of ['VaclavKlima/fixture-queue', 'IrodoriApp/Irodori', 'IrodoriApp/irodori']) {
+    env.IRODORI_RELEASE_QUEUE = repo
+    expect(refuses('resume', 'queue')).toContain('separate private')
+  }
   expect(await readdir(root)).not.toContain('calls')
   env.IRODORI_RELEASE_QUEUE = queue
-  env.PUBLIC_REPO = '1'
-  expect(refuses('resume', 'queue')).toContain('non-fork')
-  delete env.PUBLIC_REPO
+  for (const flag of ['PUBLIC_REPO', 'WRONG_QUEUE', 'WRONG_OWNER']) {
+    env[flag] = '1'
+    expect(refuses('resume', 'queue')).toContain('non-fork')
+    delete env[flag]
+  }
   ok('resume', 'queue')
   const file = join(root, 'drafts')
   const [draft] = JSON.parse(await readFile(file, 'utf8'))

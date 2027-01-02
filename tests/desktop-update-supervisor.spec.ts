@@ -1,13 +1,11 @@
 import { expect, test } from '@playwright/test'
-import { build as bundle } from 'esbuild'
+import { buildSupervisor, stageSupervisor } from './desktop-update-supervisor.helpers'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import {
   chmodSync,
   chownSync,
-  constants,
-  copyFileSync,
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -19,14 +17,12 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import {
   DetachedBrewOwner,
   frames,
-  supervisorRoot,
   verifySupervisor,
-  type SupervisorPins,
 } from '../src/main/desktop-updates/homebrew/channel'
 import { BrewInstaller } from '../src/main/desktop-updates/homebrew/installer'
 import { brewFeedName, desktopFeedEndpoint } from '../src/main/desktop-updates/discovery/source'
@@ -75,22 +71,8 @@ type Scenario = {
 }
 
 async function prepare(root: string, f: BrewFixture, scenario: Scenario) {
-  const kit = supervisorRoot(f.profile)
-  dir(kit)
+  const { kit, pins } = stageSupervisor(f, tools)
   if (scenario.fault === 'lost-owner') writeFileSync(join(kit, 'interrupt'), '')
-  dir(join(f.copy.prefix, 'var/homebrew/locks'))
-  writeFileSync(join(kit, 'owner.lock'), '', { mode: 0o600 })
-  const pins = {} as SupervisorPins
-  for (const [file, src] of [
-    ['node', 'node_modules/node-darwin-arm64/bin/node'],
-    ['owner.mjs', join(tools, 'owner.mjs')],
-    ['irodori-brew', binary],
-  ] as const) {
-    const path = join(kit, file)
-    copyFileSync(src, path, constants.COPYFILE_FICLONE)
-    chmodSync(path, file === 'owner.mjs' ? 0o600 : 0o700)
-    pins[file] = sha(readFileSync(path))
-  }
   writeFileSync(join(kit, 'case.json'), JSON.stringify({ ...scenario, key, pid: f.copy.pid }))
   const eventsPath = join(kit, 'events')
   writeFileSync(eventsPath, '')
@@ -217,31 +199,8 @@ test.describe('independent APFS installation and recovery', () => {
   test.skip(process.platform !== 'darwin' || process.arch !== 'arm64', 'Apple Silicon only.')
   test.beforeAll(async () => {
     test.setTimeout(120_000)
-    tools = resolve(process.env.IRODORI_VERIFICATION_DIR!, 'supervisor')
-    execFileSync('cargo', [
-      'build',
-      '--quiet',
-      '--locked',
-      '--offline',
-      '--features',
-      'mac-supervisor',
-      '--manifest-path',
-      'native/irodori-update-helper/Cargo.toml',
-      '--target-dir',
-      tools,
-      '--bin',
-      'irodori-brew',
-      '--example',
-      'brew-rehearsal',
-    ])
+    tools = await buildSupervisor('desktop-update-supervisor')
     binary = join(tools, 'debug/examples/brew-rehearsal')
-    await bundle({
-      entryPoints: ['tests/desktop-update-supervisor.worker.ts'],
-      platform: 'node',
-      bundle: true,
-      format: 'esm',
-      outfile: join(tools, 'owner.mjs'),
-    })
   })
 
   test('a detached owner waits for drain AND native exit, grants data once and retires only on health', async () => {
@@ -258,10 +217,13 @@ test.describe('independent APFS installation and recovery', () => {
 
   test('a definite refusal before data access restores both original trees', async () => {
     await fixture({ launch: 'denied' }, async (f, t) => {
-      if (process.getgroups!().includes(80)) {
-        chownSync(dirname(f.room), process.getuid!(), 80)
-        chmodSync(dirname(f.room), 0o775)
-      }
+      // Even admin-group write access is unsafe for the private Caskroom.
+      const parent = dirname(f.room)
+      if (process.getgroups!().includes(80)) chownSync(parent, process.getuid!(), 80)
+      chmodSync(parent, 0o775)
+      await expect(t.download()).rejects.toThrow(/ownership/)
+      expect(t.events()).toEqual([])
+      chmodSync(parent, 0o700)
       const sourceMark = '0081;6b27b7d4;;12345678-9abc-4def-8123-456789abcdef'
       execFileSync('/usr/bin/xattr', ['-w', 'com.apple.quarantine', sourceMark, f.bundle])
       await t.download()

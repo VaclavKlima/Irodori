@@ -21,6 +21,7 @@ export function fixtureArchive(
   notes: string,
   target: DesktopTarget,
   label = version,
+  pilot?: { readme: string; admission: object; entry: string; bridge?: boolean },
 ): QualifiedArchive {
   const mac = target.platform === 'darwin'
   const name = basename(desktopAsset(version, target.platform).url)
@@ -41,8 +42,15 @@ export function fixtureArchive(
       }),
     )
     execFileSync('/usr/bin/plutil', ['-convert', 'binary1', plist])
-    mkdirSync(join(path, 'out/main'), { recursive: true })
-    writeFileSync(join(path, 'out/main/index.js'), 'throw Error("do not run")')
+    const main = join(path, 'out/main')
+    mkdirSync(main, { recursive: true })
+    const entry = 'throw Error("do not run")' + (pilot ? '\n// ' + pilot.entry : '')
+    writeFileSync(join(main, 'index.js'), entry)
+    if (pilot) {
+      writeFileSync(join(path, '..', 'READ-ME-FIRST.md'), pilot.readme)
+      writeFileSync(join(main, 'homebrew-admission.json'), JSON.stringify(pilot.admission))
+      if (pilot.bridge) writeFileSync(join(main, 'setup-bridge.json'), '{}')
+    }
   }
   writeFileSync(join(path, highlightsFile), notes)
   writeFileSync(

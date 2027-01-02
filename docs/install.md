@@ -8,13 +8,13 @@ Quit Irodori on all devices that share a photo folder. The Mac and Linux downloa
 
 Back up the whole photo folder first, including `Irodori.settings.sqlite` and any `.irodori` directories. Keep the working app until the new copy opens normally. Restoring an older app does not undo a database migration.
 
-Install the download for your platform manually. Both apps check a signed list for compatible updates after startup. To [turn off automatic checks or check manually](using-irodori.md#check-for-updates-and-read-release-notes), click the version in the status bar. Checking never downloads or installs an update.
+**Use [Releases](https://github.com/IrodoriApp/Irodori/releases) to check for updates.** Versions 0.3.15 and 0.3.16 still contact the old update address, which stopped working after the move to IrodoriApp. Download the package for your platform and follow the steps below. You can [turn off automatic checks](using-irodori.md#check-for-updates-and-read-release-notes) in **About Irodori**.
 
 ## macOS download
 
-Use the [Irodori 0.3.16 Apple Silicon app](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.16/Irodori-0.3.16-macos-arm64.zip) on a Mac with an **Apple M-series chip and macOS 26 or later**. Check **Apple menu → About This Mac** if you’re unsure. HEIC uses built-in macOS codecs. There is no Intel Mac download.
+Use the [Irodori 0.3.16 Apple Silicon app](https://github.com/IrodoriApp/Irodori/releases/download/v0.3.16/Irodori-0.3.16-macos-arm64.zip) on a Mac with an **Apple M-series chip and macOS 26 or later**. Check **Apple menu → About This Mac** if you’re unsure. HEIC uses built-in macOS codecs. There is no Intel Mac download.
 
-1. Download the ZIP and its [SHA-256 checksum](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.16/Irodori-0.3.16-macos-arm64.zip.sha256) to the same folder. In Terminal, open that folder (for example `cd ~/Downloads`) and run:
+1. Download the ZIP and its [SHA-256 checksum](https://github.com/IrodoriApp/Irodori/releases/download/v0.3.16/Irodori-0.3.16-macos-arm64.zip.sha256) to the same folder. In Terminal, open that folder (for example `cd ~/Downloads`) and run:
 
    ```sh
    shasum -a 256 -c Irodori-0.3.16-macos-arm64.zip.sha256
@@ -25,17 +25,17 @@ Use the [Irodori 0.3.16 Apple Silicon app](https://github.com/VaclavKlima/Irodor
 2. Quit any running copy of Irodori and [check folder compatibility](#before-upgrading) if you’re upgrading. Double-click the verified ZIP in Finder, then move the entire **Irodori.app** to **Applications** in your home folder (`~/Applications`). Open it from there. No installer, administrator privileges, developer tools or account are needed for manual editing.
 3. This build has an **ad-hoc signature**. It has no Developer ID signature or Apple notarization. If macOS says it cannot verify the developer, and you trust this verified download, try opening it once, then use **System Settings → Privacy & Security → Open Anyway** for **Irodori**. Do not disable Gatekeeper. If the checksum differs or macOS reports damage or malware, stop. Do not override that warning. [Apple’s first-launch guidance](https://support.apple.com/en-us/102445).
 
-When you’re ready, [try your first edit](../README.md#try-your-first-edit). The [release notes](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.16) and `Contents/Resources/READ-ME-FIRST.md` inside the app identify its corresponding sources and third-party notices.
+When you’re ready, [try your first edit](../README.md#try-your-first-edit). The [release notes](https://github.com/IrodoriApp/Irodori/releases/tag/v0.3.16) and `Contents/Resources/READ-ME-FIRST.md` inside the app identify its corresponding sources and third-party notices.
 
 ## Linux download
 
-The [v0.3.16 release](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.16) includes an unsigned, portable **Linux x86-64** app tested on Bazzite 45. It requires GLIBC 2.43, GLIBCXX 3.4.30 and CXXABI 1.3.11 or later. You need `sha256sum`, `tar` and `zstd` to verify and unpack it, but no npm, Rust, `camera-runtime` or source download.
+The [v0.3.16 release](https://github.com/IrodoriApp/Irodori/releases/tag/v0.3.16) includes an unsigned, portable **Linux x86-64** app tested on Bazzite 45. It requires GLIBC 2.43, GLIBCXX 3.4.30 and CXXABI 1.3.11 or later. You need `sha256sum`, `tar` and `zstd` to verify and unpack it, but no npm, Rust, `camera-runtime` or source download.
 
 To open [HEIC photos](using-irodori.md#open-your-photos), you need your system’s `libheif.so.1` and an HEVC decoder. Exporting a HEIC file or previewing the encoded result also requires an HEVC encoder. You can still export JPEGs without these codecs.
 
 If you’re upgrading, quit Irodori and [check folder compatibility](#before-upgrading) first.
 
-1. Download the [app archive](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.16/Irodori-0.3.16-linux-x64.tar.zst) and its [SHA-256 checksum](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.16/Irodori-0.3.16-linux-x64.tar.zst.sha256) into the same folder.
+1. Download the [app archive](https://github.com/IrodoriApp/Irodori/releases/download/v0.3.16/Irodori-0.3.16-linux-x64.tar.zst) and its [SHA-256 checksum](https://github.com/IrodoriApp/Irodori/releases/download/v0.3.16/Irodori-0.3.16-linux-x64.tar.zst.sha256) into the same folder.
 2. Open a terminal there and verify the download:
 
    ```sh
@@ -59,15 +59,15 @@ If you’re upgrading, quit Irodori and [check folder compatibility](#before-upg
 
 ## Model terms for both downloads
 
-Both **0.3.16 downloads** and the **v0.3.16 source archive** use [EoMT-S for Select Sky](licensing.md#select-sky). The model permits commercial use. See the [credits and licenses](https://github.com/VaclavKlima/Irodori/blob/v0.3.16/assets/app/object-selection/automatic/NOTICE).
+Both **0.3.16 downloads** and the **v0.3.16 source archive** use [EoMT-S for Select Sky](licensing.md#select-sky). The model permits commercial use. See the [credits and licenses](https://github.com/IrodoriApp/Irodori/blob/v0.3.16/assets/app/object-selection/automatic/NOTICE).
 
-Versions through **0.3.15** include [Meta’s Mask2Former weights](https://github.com/VaclavKlima/Irodori/blob/v0.3.15/assets/app/object-selection/automatic/NOTICE) for **noncommercial use only**. Older apps may show this warning when offering the upgrade. It applies to their bundled model.
+Versions through **0.3.15** include [Meta’s Mask2Former weights](https://github.com/IrodoriApp/Irodori/blob/v0.3.15/assets/app/object-selection/automatic/NOTICE) for **noncommercial use only**. Older apps may show this warning when offering the upgrade. It applies to their bundled model.
 
 ## Build from source
 
 If you prefer to build locally, use **Apple Silicon macOS** or **Linux x86-64**. Windows packaging is not supported.
 
-Download and extract the [v0.3.16 application source](https://github.com/VaclavKlima/Irodori/archive/refs/tags/v0.3.16.tar.gz), or use a Git clone if contributing. The source archive includes the build inputs but omits test photographs; a clone includes them. Run the following in the extracted `Irodori-0.3.16` directory or the root of your clone.
+Download and extract the [v0.3.16 application source](https://github.com/IrodoriApp/Irodori/archive/refs/tags/v0.3.16.tar.gz), or use a Git clone if contributing. The source archive includes the build inputs but omits test photographs; a clone includes them. Run the following in the extracted `Irodori-0.3.16` directory or the root of your clone.
 
 Install Node.js **24 or newer** (24 LTS recommended), npm, Rust with Cargo, Python 3, a C/C++ toolchain and an archiver. Linux also needs GNU Make, CMake, NASM, `patch`, `curl` and `tar`. Keep npm optional dependencies and install scripts enabled.
 

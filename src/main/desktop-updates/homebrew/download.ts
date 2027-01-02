@@ -4,7 +4,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
 import { link, lstat, open, realpath, statfs, unlink } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { desktopAsset, verifyDesktopArchive, type DesktopBuild } from '../discovery/releases.ts'
+import {
+  currentDesktopAsset,
+  desktopAsset,
+  verifyDesktopArchive,
+  type DesktopBuild,
+} from '../discovery/releases.ts'
 
 // GitHub's temporary asset URLs carry credentials. Follow exactly one hop for
 // this repository, and never surface the Location or a transport exception.
@@ -29,13 +34,15 @@ async function archiveResponse(url: string, signal: AbortSignal, request: typeof
   return request(location, options)
 }
 
-async function* archiveBytes(
-  build: DesktopBuild,
+/** The caller derives the canonical GitHub URL from a reviewed release and fixed asset name. */
+export async function* releaseAssetBytes(
+  url: string,
+  size: number,
   signal: AbortSignal,
-  progress: (received: number) => void,
   request: typeof fetch,
+  progress?: (received: number) => void,
 ) {
-  const response = await archiveResponse(build.url, signal, request).catch(() => {
+  const response = await archiveResponse(url, signal, request).catch(() => {
     signal.throwIfAborted()
     throw new Error('Could not fetch the GitHub release archive.')
   })
@@ -47,7 +54,7 @@ async function* archiveBytes(
       response.redirected ||
       response.headers.has('content-range') ||
       (response.headers.get('content-encoding') ?? 'identity') !== 'identity' ||
-      response.headers.get('content-length') !== String(build.size)
+      response.headers.get('content-length') !== String(size)
     )
       throw new Error('Invalid GitHub release response.')
     let received = 0
@@ -60,14 +67,14 @@ async function* archiveBytes(
       })
       if (done) break
       received += value.byteLength
-      if (received > build.size) throw new Error('Oversized GitHub release archive.')
+      if (received > size) throw new Error('Oversized GitHub release archive.')
       yield value
-      if (received === build.size || received - reported >= 1024 ** 2) {
-        progress(received)
+      if (received === size || received - reported >= 1024 ** 2) {
+        progress?.(received)
         reported = received
       }
     }
-    if (received !== build.size) throw new Error('Incomplete GitHub release archive.')
+    if (received !== size) throw new Error('Incomplete GitHub release archive.')
   } finally {
     void reader?.cancel().catch(() => undefined)
   }
@@ -137,7 +144,8 @@ export async function stageBrewDownload(
   try {
     if (staging) await staging.started(name, await file.stat({ bigint: true }))
     signal.throwIfAborted()
-    await file.writeFile(archiveBytes(build, signal, progress, request), { signal })
+    const { url } = currentDesktopAsset(build.version, build.platform)
+    await file.writeFile(releaseAssetBytes(url, build.size, signal, request, progress), { signal })
     await file.sync()
     const verified = await verifyDesktopArchive(partial, build, signal)
     const current = await file.stat({ bigint: true })

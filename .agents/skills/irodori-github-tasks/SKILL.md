@@ -5,7 +5,7 @@ description: Create, deduplicate, prioritize and maintain GitHub Issues for Irod
 
 # Irodori GitHub tasks
 
-Bind all task operations to **VaclavKlima/Irodori**. Check the repository before
+Bind all task operations to **IrodoriApp/Irodori**. Check the repository before
 writing; a similarly named repository or the current GitHub account is not a
 substitute. Read the repository's `AGENTS.md` and
 [task policy](../../../docs/task-management.md). GitHub owns task scope, priority

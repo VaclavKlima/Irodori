@@ -1,7 +1,7 @@
 import { createPublicKey } from 'node:crypto'
 import { maxDesktopFeedBytes } from './releases.ts'
 
-export const desktopFeedEndpoint = 'https://vaclavklima.github.io/Irodori/updates/desktop-v1.signed'
+export const desktopFeedEndpoint = 'https://irodoriapp.github.io/Irodori/updates/desktop-v1.signed'
 export const brewFeedName = 'homebrew-v1.json'
 
 /** Reviewed, public build input. No URL or trust configuration is read from the profile. */

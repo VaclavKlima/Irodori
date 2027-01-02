@@ -1,6 +1,6 @@
 # Rendering and full HDR roadmap
 
-**Technical roadmap and legacy reference map.** The [experimental Sony RAW HDR milestone](../hdr-processing.md) implements a limited processing, display, tone-mapping and analysis foundation. [GitHub Issues](https://github.com/VaclavKlima/Irodori/issues) owns current scope, priority and completion. The broader workflow retains its explicit acceptance limits. Each feature brief uses the same eleven sections and includes measurable acceptance criteria. Unresolved algorithms, dependencies, and numerical tolerances require recorded research evidence before implementation is accepted.
+**Technical roadmap and legacy reference map.** The [experimental Sony RAW HDR milestone](../hdr-processing.md) implements a limited processing, display, tone-mapping and analysis foundation. [GitHub Issues](https://github.com/IrodoriApp/Irodori/issues) owns current scope, priority and completion. The broader workflow retains its explicit acceptance limits. Each feature brief uses the same eleven sections and includes measurable acceptance criteria. Unresolved algorithms, dependencies, and numerical tolerances require recorded research evidence before implementation is accepted.
 
 The destination is **RAW brackets or HDR files → nondestructive HDR editing → HDR and SDR preview → HDR and SDR export**. A single RAW photograph uses the same foundation without requiring a merge. Natural rendering means believable color, smooth highlights, useful shadow depth, and controlled detail, with explicit creative controls.
 
@@ -26,7 +26,7 @@ Supported Sony RAWs and merge masters use Float32 Rec.2020 working data and the 
 ## Workspace feedback backlog
 
 This is a **static legacy-reference map**, not a live backlog. Select work and
-read current state in [GitHub Issues](https://github.com/VaclavKlima/Irodori/issues).
+read current state in [GitHub Issues](https://github.com/IrodoriApp/Irodori/issues).
 Historical TODO numbers differ from GitHub issue numbers. All complete original
 entries, continuation paragraphs and evidence are preserved in the
 [frozen inventory](../task-migration/source-inventory.json) at source commit

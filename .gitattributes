@@ -12,5 +12,6 @@
 /assets/app/licenses/desktop-runtime/sharp-libvips/** -text -whitespace
 /assets/app/licenses/desktop-runtime/exiftool/** -text -whitespace
 /assets/app/licenses/desktop-runtime/macos-frameworks/** -text -whitespace
+/assets/app/licenses/mac-setup/** -text -whitespace
 /assets/app/object-selection/automatic/LICENSE-DINOv2.txt -text -whitespace
 /assets/app/object-selection/automatic/LICENSE-EoMT.txt -text -whitespace

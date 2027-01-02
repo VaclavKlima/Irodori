@@ -180,8 +180,8 @@ The trained weights are unchanged. Keep the [model notice](../assets/app/object-
 with the model.
 
 **Irodori 0.3.0 through 0.3.15** bundled [Meta’s Mask2Former weights](https://github.com/facebookresearch/Mask2Former/blob/9b0651c6c1d5b3af2e6da0589b719c514ec0d69a/MODEL_ZOO.md#license)
-for **noncommercial use only**. See the [0.3.15 notice](https://github.com/VaclavKlima/Irodori/blob/v0.3.15/assets/app/object-selection/automatic/NOTICE)
-and [CC BY-NC 4.0 license](https://github.com/VaclavKlima/Irodori/blob/v0.3.15/assets/app/object-selection/automatic/LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt).
+for **noncommercial use only**. See the [0.3.15 notice](https://github.com/IrodoriApp/Irodori/blob/v0.3.15/assets/app/object-selection/automatic/NOTICE)
+and [CC BY-NC 4.0 license](https://github.com/IrodoriApp/Irodori/blob/v0.3.15/assets/app/object-selection/automatic/LICENSE-Mask2Former-weights-CC-BY-NC-4.0.txt).
 Older apps require the original warning in signed update metadata and may
 show it while offering an upgrade. Check the notice packaged with each
 download for the model it contains.

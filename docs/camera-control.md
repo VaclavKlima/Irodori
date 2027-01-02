@@ -68,7 +68,7 @@ Supported hosts are **Apple Silicon macOS 14+** and **Linux x64 with glibc 2.35+
 including Bazzite. Intel Macs, Linux arm64, musl Linux and Windows are outside this
 delivery. No camera is required for setup, SDK initialization, tool enumeration or
 read-only discovery. Setup downloads a verified prebuilt archive from the dedicated
-[camera runtime release](https://github.com/VaclavKlima/Irodori/releases/tag/camera-runtime-v1.0.0).
+[camera runtime release](https://github.com/IrodoriApp/Irodori/releases/tag/camera-runtime-v1.0.0).
 It requires neither Homebrew nor a compiler/Xcode. Runtime pins, hashes, platform
 requirements, licenses and provenance are described in the
 [runtime guide](../assets/app/camera-runtime/README.md).
@@ -147,7 +147,7 @@ not commands executed by setup.
 
 A container additionally needs explicit USB device access; host operation avoids
 that extra boundary. Successful archive installation or hardware-free CI does
-not prove camera access on Bazzite. [Issue #73](https://github.com/VaclavKlima/Irodori/issues/73)
+not prove camera access on Bazzite. [Issue #73](https://github.com/IrodoriApp/Irodori/issues/73)
 tracks the physical paired-capture and software-sequence verification, not runtime packaging.
 
 ## MCP workflow
@@ -628,7 +628,7 @@ PC Only session.
 
 ## Bazzite paired capture, 2026-12-06
 
-[Issue #73](https://github.com/VaclavKlima/Irodori/issues/73) passed on a physical
+[Issue #73](https://github.com/IrodoriApp/Irodori/issues/73) passed on a physical
 Sony ZV-1A (USB `054c:0c44`), Bazzite 45.20261205 x64, at source revision
 `22ae6d6`, with Node 24.20.0. The ordinary user installed the pinned Linux camera runtime 1.0.0
 with `npm run camera:setup` (gphoto2 2.5.32 / libgphoto2 2.5.34). No USB rules
@@ -671,12 +671,12 @@ also passed. These tests did not request additional captures.
 The originals and manifests stay private under the checkout's ignored
 `artifacts/camera/` tree. They were not imported, published or used as image
 processing fixtures. The independent card-byte and disconnect checks below belong to
-[#74](https://github.com/VaclavKlima/Irodori/issues/74); camera-native burst and
-bracketing remain [#75](https://github.com/VaclavKlima/Irodori/issues/75).
+[#74](https://github.com/IrodoriApp/Irodori/issues/74); camera-native burst and
+bracketing remain [#75](https://github.com/IrodoriApp/Irodori/issues/75).
 
 ## Bazzite card-original comparison, 2026-12-06
 
-For [#74](https://github.com/VaclavKlima/Irodori/issues/74), the ZV-1A initially
+For [#74](https://github.com/IrodoriApp/Irodori/issues/74), the ZV-1A initially
 reported PC Only. A single remote PC+Camera request did not settle on readback;
 no shutter was requested. After the operator selected PC+Camera on the camera,
 the named capture target (`card+sdram`) and Sony property `0xd222` (`17`) agreed.

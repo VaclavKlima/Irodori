@@ -120,13 +120,19 @@ Dismiss with **Done** or Escape and reopen them from About. A first launch
 without a previous version record (including older apps that never kept one)
 establishes a baseline; it does not report an upgrade.
 
-The [Mac and Linux downloads for 0.3.16](install.md) can check a signed list
-for compatible updates. **Installation is manual.** On Linux, update offers
-require Bazzite x86-64 and `/usr/bin/readelf` to check library compatibility.
+**On 0.3.15 and 0.3.16**, both automatic and manual checks use the previous
+update address. It stopped working when the project moved to IrodoriApp.
+Check [Releases](https://github.com/IrodoriApp/Irodori/releases) for a newer
+version and [install it manually](install.md#before-upgrading). To stop
+background checks, turn off **Check for updates automatically** in About.
+Editing and offline release notes still work.
 
 Versions through 0.3.11 predate in-app notes. The 0.3.13 and 0.3.14 downloads
 include offline notes only. If a build lacks [update checks](desktop-integration.md#optional-update-discovery),
 About explains why it cannot check online.
+
+In builds configured for the new update address, Linux update offers require
+Bazzite x86-64 and `/usr/bin/readelf` to check library compatibility.
 
 - Leave **Check for updates automatically** on for quiet checks after startup,
   normally daily, or turn it off on this device. **Check for updates** still works

@@ -21,6 +21,7 @@ import {
 } from './archive.ts'
 
 export const checkoutRoot = fileURLToPath(new URL('../../', import.meta.url))
+export const cameraReleaseRoot = 'https://github.com/IrodoriApp/Irodori/releases/download'
 export type RuntimePlatform = 'darwin-arm64' | 'linux-x64'
 export interface RuntimeFile {
   path: string
@@ -183,11 +184,7 @@ export async function verifyRuntime(directory: string, distribution: RuntimeDist
 
 export async function downloadRuntime(url: string): Promise<Buffer> {
   const location = new URL(url)
-  if (
-    location.protocol !== 'https:' ||
-    location.hostname !== 'github.com' ||
-    !location.pathname.startsWith('/VaclavKlima/Irodori/releases/download/camera-runtime-v')
-  )
+  if (!location.href.startsWith(`${cameraReleaseRoot}/camera-runtime-v`))
     throw new Error('Camera runtime downloads must use the dedicated GitHub release.')
   const response = await fetch(location, { signal: AbortSignal.timeout(120_000) })
   if (!response.ok || !response.body)

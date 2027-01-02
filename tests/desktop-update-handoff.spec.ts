@@ -200,7 +200,7 @@ function prepare(f: BrewFixture) {
       const args = brewCommand(action, dirname(f.bundle))
       expect(path).toBe(cache)
       return async () => {
-        const item = 'vaclavklima/irodori/irodori'
+        const item = 'irodoriapp/irodori/irodori'
         events.push(args[0])
         if (args[0] === 'fetch') {
           expect(args).toEqual(['fetch', '--cask', item])
@@ -320,8 +320,6 @@ test.describe('registered Apple Silicon handoff', () => {
       const inspect = () => installer.inspect(target, t.discovery)
       await expect(inspect()).rejects.toThrow()
       expect(requests).toEqual([])
-      await t.enroll()
-      const registration = readFileSync(f.marker)
       let view!: UpdateView
       const app = new DesktopUpdates({
         version,
@@ -338,9 +336,17 @@ test.describe('registered Apple Silicon handoff', () => {
           throw Error('Unexpected browser')
         },
       })
+      const review = () =>
+        app.reviewRegistration(() =>
+          f.registration.review(
+            async () => true,
+            () => true,
+          ),
+        )
       try {
-        await app.start()
-        await app.check()
+        expect((await app.start()).view.message).toContain('Register this copy')
+        expect(await review()).toBe(true)
+        const registration = readFileSync(f.marker)
         expect(requests).toEqual([metadata])
         expect(view.offer?.install?.phase).toBe('available')
         expect(readFileSync(f.recipe, 'utf8')).toBe(f.source.cask)
@@ -353,6 +359,7 @@ test.describe('registered Apple Silicon handoff', () => {
         })
         expect(requests).toEqual([metadata, target.url])
         expect(view.offer?.install?.phase).toBe('ready')
+        expect(await review()).toBe(false)
         expect(t.events).toEqual(['fetch'])
         expect(lstatSync(f.tap).ino).toBe(id)
         expect(readFileSync(f.recipe, 'utf8')).toBe(to.cask)
@@ -363,6 +370,10 @@ test.describe('registered Apple Silicon handoff', () => {
         await app.check()
         expect(view).toMatchObject({ status: 'failed', offer: null })
         expect(view.message).toContain('Homebrew')
+        // The persisted ZIP is still bound to the registration even when
+        // a failed check has removed the in-memory offer.
+        await expect(review()).rejects.toThrow()
+        expect(readFileSync(f.marker)).toEqual(registration)
         response = wire
         await app.check()
         expect(view.offer?.install?.phase).toBe('ready')

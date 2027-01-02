@@ -3,7 +3,7 @@
 **Authority:** GitHub Issues owns task scope, priority and completion. The
 [migration audit](task-migration/README.md) records the frozen source and cutover.
 
-Use [GitHub Issues in VaclavKlima/Irodori](https://github.com/VaclavKlima/Irodori/issues)
+Use [GitHub Issues in IrodoriApp/Irodori](https://github.com/IrodoriApp/Irodori/issues)
 for task scope, priority and completion. Keep implementation briefs,
 architectural decisions and verification evidence in the repository. The
 [legacy map](features/README.md#workspace-feedback-backlog) resolves historical

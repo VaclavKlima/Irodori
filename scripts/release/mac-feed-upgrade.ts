@@ -30,7 +30,9 @@ export async function upgradeSigner(
   const directReview = (await readdir(kit)).includes(reviewLauncher)
   const installedDigest = async (directory: string) => {
     await privateDirectory(directory)
-    assert((await readdir(directory)).includes(reviewLauncher) === directReview)
+    const entries = await readdir(directory)
+    assert(!entries.includes('pending-review'), 'Resolve the pending review before upgrading.')
+    assert(entries.includes(reviewLauncher) === directReview)
     return directReview ? kitDigest(directory) : legacyKitDigest(directory)
   }
   assert((await installedDigest(kit)) === original && (await kitDigest(staged)) === replacement)

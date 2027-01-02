@@ -1,18 +1,10 @@
-// The only write before native Setup is a disposable, offline Homebrew
-// prerequisite. This operator cannot trust, install, enroll, launch or upgrade.
+// Read-only until the baseline. Only native Setup can provision Homebrew
+// or install the editor. This operator cannot enroll, launch or upgrade.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import {
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  statfsSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { basename, join } from 'node:path'
+import { lstatSync, readFileSync, readdirSync, statfsSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import {
   desktopAsset,
   maxDesktopFeedBytes,
@@ -38,7 +30,11 @@ import {
   brewQuarantine,
   privateDirectory,
 } from '../../../src/main/desktop-updates/homebrew/installer'
-import { brewLayout, trialVersions } from '../../../src/main/desktop-updates/homebrew/layout'
+import {
+  brewLayout,
+  managedBrewPrefix,
+  trialVersions,
+} from '../../../src/main/desktop-updates/homebrew/layout'
 import {
   brewApp,
   brewAppDirectory,
@@ -60,14 +56,15 @@ import { editorEvidence } from '../../../tests/desktop-update-data.helpers'
 import { firstInstallPreflight } from '../mac-brew-first-install'
 import { inventory, review } from '../mac-brew-review'
 import { setupCatalog } from '../mac-brew-setup'
-import { brewCommit, catalog, hashedInputs, rubyDigest } from './mac-brew-trial-inputs'
+import { inspectRuntimeMedia } from '../mac-brew-runtime-media'
+import { catalog, hashedInputs } from './mac-brew-trial-inputs'
 
 declare const __TRIAL_PINS__: { key: string; hashes: SupervisorPins; trial: true }
 declare const __TRIAL_CONFIG__: DesktopUpdateConfig
 declare const __TRIAL_HASHES__: Record<string, string>
 
 const home = import.meta.dirname
-const prefix = join(home, 'prefix')
+const prefix = managedBrewPrefix(home)
 const profile = join(home, 'Library/Application Support/Irodori')
 const root = supervisorRoot(profile)
 const inputs = join(home, 'inputs')
@@ -95,11 +92,10 @@ const env = {
   GIT_NO_REPLACE_OBJECTS: '1',
   GIT_EDITOR: 'true',
 }
-function run(cmd: string, args: string[], input?: Buffer) {
+function run(cmd: string, args: string[]) {
   return execFileSync(cmd, args, {
     cwd: home,
     env,
-    input,
     encoding: 'utf8',
     timeout: 120_000,
   }).trim()
@@ -121,10 +117,16 @@ async function check() {
     const { bytes } = await readBrewFile(join(home, name), 40_000_000)
     assert.equal(digest(bytes), __TRIAL_HASHES__[name], name)
   }
-  assert.equal(
-    digest((await readBrewFile(join(inputs, 'ruby.tar.gz'), 40_000_000)).bytes),
-    rubyDigest,
+  const catalogKey = await inspectRuntimeMedia(
+    join(media, 'runtime'),
+    __TRIAL_HASHES__['brew.pack'],
   )
+  const catalogFile = await setupCatalog(
+    media,
+    catalogKey,
+    run('/usr/bin/sw_vers', ['-productVersion']),
+  )
+  assert.equal(digest(catalogFile.data), __TRIAL_HASHES__[`inputs/${catalog}`])
   const first = await review(
     join(media, 'trust'),
     media,
@@ -170,40 +172,17 @@ async function check() {
   return first
 }
 
-function installRuntime() {
-  for (const path of [prefix, join(home, 'Applications'), profile, join(home, 'baseline.json')])
+function checkFreshHome() {
+  for (const path of [
+    dirname(prefix),
+    join(home, 'Applications'),
+    profile,
+    join(home, 'baseline.json'),
+  ])
     absent(path)
   assert.deepEqual(readdirSync(join(home, 'Photos')).sort(), ['alpine-lake.jpg', 'sony-zv1.ARW'])
   const free = statfsSync(home)
   assert(free.bsize * free.bavail > 10 * 1024 ** 3, 'Need 10 GiB free after unpacking.')
-  mkdirSync(prefix)
-  git(prefix, 'init', '-q', '--template=', '--initial-branch=main')
-  run(
-    '/usr/bin/git',
-    ['-C', prefix, 'index-pack', '--stdin'],
-    readFileSync(join(inputs, 'brew.pack')),
-  )
-  writeFileSync(join(prefix, '.git/shallow'), `${brewCommit}\n`, { flag: 'wx' })
-  git(prefix, 'update-ref', 'refs/tags/7.0.18', brewCommit)
-  git(prefix, 'fsck', '--full', '--no-dangling', '--no-progress')
-  git(prefix, 'checkout', '-q', '--detach', brewCommit)
-  const vendor = join(prefix, 'Library/Homebrew/vendor')
-  run('/usr/bin/tar', ['-xzf', join(inputs, 'ruby.tar.gz'), '-C', vendor])
-  symlinkSync('4.0.10', join(vendor, 'portable-ruby/current'))
-  for (const dir of [
-    'Cellar',
-    'Caskroom',
-    'var/homebrew/locks',
-    'etc/homebrew',
-    'opt',
-    'sbin',
-    'lib',
-    'share/man',
-    'include',
-    'var/homebrew/linked',
-    'Library/Taps',
-  ])
-    mkdirSync(join(prefix, dir), { recursive: true })
 }
 
 async function inspect(version: string) {
@@ -274,31 +253,19 @@ async function completed(index: number) {
 process.umask(0o077)
 const action = process.argv[2]
 assert.equal(process.argv.length, 3)
-assert(
-  [
-    'check',
-    'prepare-runtime',
-    'before-install',
-    'installed',
-    'baseline',
-    'next',
-    'report',
-  ].includes(action),
-)
+assert(['check', 'before-install', 'installed', 'baseline', 'next', 'report'].includes(action))
 if (action !== 'check') assert.equal(brewLayout().home, home)
 const first = await check()
-if (action === 'prepare-runtime') installRuntime()
-if (action === 'prepare-runtime' || action === 'before-install') {
+if (action === 'before-install') {
+  checkFreshHome()
   const plan = await firstInstallPreflight(
     first.feed,
     first.build,
     first.record.discovery.digest,
     'new',
   )
-  const catalogFile = await setupCatalog(media, prefix, plan.productVersion)
-  assert.equal(digest(catalogFile.data), __TRIAL_HASHES__[`inputs/${catalog}`])
   console.log(
-    `Ready for native Setup: ${plan.version} → ${plan.destination}. No profile, tap or installation.`,
+    `Ready for native Setup: ${plan.version} → ${plan.destination}. No runtime, profile, tap or installation.`,
   )
 }
 if (action === 'installed') {

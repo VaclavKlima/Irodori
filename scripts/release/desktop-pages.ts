@@ -6,7 +6,7 @@ export const pageFiles = {
   '.gitattributes': 'updates/desktop-v1.signed binary\nupdates/homebrew-v1.json binary\n',
   'index.html':
     '<!doctype html><html lang="en"><meta charset="utf-8"><title>Irodori updates</title>' +
-    '<a href="https://github.com/VaclavKlima/Irodori#install-irodori">Download and install Irodori</a></html>\n',
+    '<a href="https://github.com/IrodoriApp/Irodori#install-irodori">Download and install Irodori</a></html>\n',
 }
 
 // The archive directory also contains private qualification inputs. Never publish

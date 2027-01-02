@@ -31,11 +31,9 @@ def runtime_inventory(prefix, ruby):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     device = prefix.lstat().st_dev
 
-    def check(info, admin_bin=False):
-        # The default prefix permits admin group writes to bin, not its files.
-        unsafe = 0o7002 if admin_bin and info.st_gid == 80 else 0o7022
+    def check(info):
         if (info.st_uid != os.getuid() or info.st_dev != device or
-                not stat.S_ISLNK(info.st_mode) and info.st_mode & unsafe):
+                not stat.S_ISLNK(info.st_mode) and info.st_mode & 0o7022):
             raise ValueError("Unsafe Homebrew runtime ownership or permissions.")
 
     def unchanged(before, after):
@@ -48,7 +46,9 @@ def runtime_inventory(prefix, ruby):
     def visit(parent, name, path):
         nonlocal count, total
         count += 1
-        if count > 6000 or len(path) > 512 or path.count("/") > 32:
+        # Homebrew 7.0.22 with portable Ruby 4.0.10 has 6,010 entries.
+        # Bound the full walk separately from the per-directory listing below.
+        if count > 8192 or len(path) > 512 or path.count("/") > 32:
             raise ValueError("Oversized Homebrew runtime.")
         info = os.stat(name, dir_fd=parent, follow_symlinks=False)
         check(info)
@@ -106,7 +106,7 @@ def runtime_inventory(prefix, ruby):
     for container, name in (("bin", "brew"), ("Library", "Homebrew")):
         path = prefix / container
         info = path.lstat()
-        check(info, admin_bin=container == "bin")
+        check(info)
         fd = os.open(path, flags | os.O_DIRECTORY)
         try:
             unchanged(info, os.fstat(fd))

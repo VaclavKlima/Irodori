@@ -24,7 +24,7 @@ export async function privateDirectory(path: string) {
   requireMatch(
     info.isDirectory() &&
       info.uid === BigInt(process.getuid!()) &&
-      (info.mode & 0o777n) === 0o700n &&
+      (info.mode & 0o7777n) === 0o700n &&
       (await realpath(path)) === path,
   )
   return brewFileIdentity(info)

@@ -22,8 +22,11 @@ import {
 } from '../scripts/camera/archive'
 import {
   assertRuntimeBinary,
+  cameraReleaseRoot,
+  downloadRuntime,
   installRuntime,
   installationPath,
+  readRuntimeManifest,
   resolveRuntime,
   runtimePlatform,
   verifyRuntime,
@@ -67,7 +70,7 @@ function candidate(version = '1.0.0') {
   const distribution: RuntimeDistribution = {
     version,
     platform,
-    url: 'https://github.com/VaclavKlima/Irodori/releases/download/camera-runtime-v1.0.0/test.tar.gz',
+    url: `${cameraReleaseRoot}/camera-runtime-v${version}/test.tar.gz`,
     archive: 'test.tar.gz',
     bytes: archive.length,
     sha256: sha256(archive),
@@ -91,6 +94,20 @@ function candidate(version = '1.0.0') {
 async function temporary() {
   return mkdtemp(join(tmpdir(), 'irodori runtime test '))
 }
+
+test('both camera runtimes use the dedicated IrodoriApp release', async () => {
+  const { platforms, release } = await readRuntimeManifest()
+  expect(cameraReleaseRoot).toBe('https://github.com/IrodoriApp/Irodori/releases/download')
+  for (const platform of ['darwin-arm64', 'linux-x64'] as const) {
+    const { archive, url, version } = platforms[platform]
+    expect(release).toBe(`camera-runtime-v${version}`)
+    expect(archive).toBe(`irodori-camera-${version}-${platform}.tar.gz`)
+    expect(url).toBe(`${cameraReleaseRoot}/${release}/${archive}`)
+    await expect(downloadRuntime(url.replace('/IrodoriApp/', '/VaclavKlima/'))).rejects.toThrow(
+      'dedicated GitHub release',
+    )
+  }
+})
 
 test('setup verifies every file, publishes atomically, reuses offline and preserves capture artifacts', async () => {
   const root = await temporary(),

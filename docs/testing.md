@@ -54,7 +54,7 @@ must pin the same draft before upload and refuse a replacement on retry. The man
 never contact GitHub, build a real package or sign anything. `desktop-releases`
 does sign synthetic feeds with disposable test keys and checks trial rejection
 at ordinary signing and Pages staging. Real Bazzite packaging
-and hosted exchange require [separate verification](https://github.com/VaclavKlima/Irodori/issues/265).
+and hosted exchange require [separate verification](https://github.com/IrodoriApp/Irodori/issues/265).
 
 The explicit Node target `desktop-update-helper` builds the [offline Rust
 prototype](../native/irodori-update-helper/README.md) with locked, cached Cargo
@@ -125,6 +125,41 @@ from the real changelog. The editor fixture edits the Sony RAW and checks
 the 0.3.13 and 0.3.14 notes, saved history, checkpoint and Redo on restart.
 It still simulates the installer. Do not run `desktop-package` on a trial:
 that target supplies an isolated profile switch, which these builds must refuse.
+
+### Private Homebrew integration
+
+```sh
+npm run verify -- --target desktop-update-brew-private
+```
+
+In addition to the [supervisor prerequisites](#homebrew-supervisor), use
+the local Homebrew Git tags 7.0.18 and 7.0.22 in `/opt/homebrew`. Supply
+the following read-only inputs under `~/Library/Caches/Homebrew` or set
+`IRODORI_BREW_INPUTS` to another directory with the same structure.
+
+- `portable-ruby-4.0.10.arm64_big_sur.bottle.tar.gz` matching the pinned SHA-256
+- `api/internal/packages.arm64_golden_gate.jws.json` for macOS 27, or
+  `api/internal/packages.arm64_tahoe.jws.json` for macOS 26, with a valid
+  Homebrew signature and generation time less than seven days old
+
+The Setup case packages the regular Mac installer with a signed non-GUI
+fixture and disposable keys. A separate disposable Homebrew installs only
+the [Setup cask](../scripts/release/MACOS-BREW-DISTRIBUTION.md#stage-the-one-command-setup-pilot)
+from a local tap and offline cache. The test checks a tampered proof,
+expiry, single-item trust, quarantine and the installed seal. It exercises
+cancellation and an occupied destination, then installs into a fresh home
+and one with only the previous editor's preferences. Removing the Setup
+cask must leave the private editor and update settings intact. The test
+calls the worker directly without opening the native confirmation dialog.
+
+The recovery case reconstructs two independent checkouts and runs only
+the pinned private Homebrew offline. It checks refusal before shutdown,
+changes the other checkout during the upgrade, interrupts the native
+watcher and resumes a partially completed rollback. The source receipt,
+feed transport and launch refusal are fixtures. The target receipt, app
+inventory, quarantine, process exit and APFS exchanges are real. No
+installed editor, real library or host Homebrew command is used. See the
+[recorded limits](macos-update-rollout.md#supervised-private-upgrade-and-recovery).
 
 ### Homebrew distribution staging
 
@@ -274,7 +309,7 @@ references, experiment code and toolchains stay outside production bundles.
 
 ## Native RAW startup and retirement
 
-For [issue #94](https://github.com/VaclavKlima/Irodori/issues/94), select
+For [issue #94](https://github.com/IrodoriApp/Irodori/issues/94), select
 `native-raw-retirement`, `native-raw-source`, `native-raw-owner-lifecycle`,
 `native-raw-pipe`, `native-raw-executable`, `native-raw-preparation` and
 `desktop-package --foreground`. The explicit-only retirement target compiles

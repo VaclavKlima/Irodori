@@ -14,9 +14,17 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { App } from 'electron'
 import { APP_NAME } from '../../../shared/app-identity.ts'
-import { brewFile, brewFileIdentity, brewLock, privateDirectory, readBrewFile } from './files.ts'
+import {
+  brewCache,
+  brewFile,
+  brewFileIdentity,
+  brewLock,
+  privateDirectory,
+  readBrewFile,
+} from './files.ts'
 import { verifyBrewRefresh } from './feed.ts'
 import { brewLayout } from './layout.ts'
+import { privateBrewRoots } from './runtime.ts'
 import {
   compareStableVersions,
   desktopAsset,
@@ -114,15 +122,13 @@ function requireMatch(condition: unknown): asserts condition {
 
 export { brewFile, brewFileIdentity, readBrewFile }
 
-// Check every component of the two owned trees. The standard Apple Silicon
-// prefix uses admin-writable shared containers, but not shared app/receipt files.
-async function directory(path: string, shared = false) {
+// A private installation has no group-writable shared containers.
+async function directory(path: string) {
   const info = await lstat(path, { bigint: true })
-  const admin = shared && info.gid === 80n // macOS admin group, not the user's primary group
   requireMatch(
     info.isDirectory() &&
       info.uid === BigInt(process.getuid!()) &&
-      !(info.mode & (admin ? 0o002n : 0o022n)) &&
+      !(info.mode & 0o022n) &&
       (info.mode & 0o700n) === 0o700n &&
       (await realpath(path)) === path,
   )
@@ -193,18 +199,19 @@ async function inspectTap(copy: InstalledCopy) {
 }
 
 export async function checkPrefix(prefix: string) {
-  await directory(prefix)
-  await directory(join(prefix, 'bin'), true)
+  const roots = await privateBrewRoots(prefix)
+  await directory(join(prefix, 'bin'))
   const brew = await brewFile(join(prefix, 'bin/brew'), 1024 * 1024)
   requireMatch(brew.mode & 0o100n)
-  await directory(join(prefix, 'var'), true)
-  await directory(join(prefix, 'var/homebrew'), true)
+  await directory(join(prefix, 'var'))
+  await directory(join(prefix, 'var/homebrew'))
   const pins = join(prefix, 'var/homebrew/pinned_casks')
   if (!(await absent(pins))) {
-    await directory(pins, true)
+    await directory(pins)
     requireMatch(await absent(join(pins, brewToken)))
   }
-  await directory(join(prefix, 'Caskroom'), true)
+  await directory(join(prefix, 'Caskroom'))
+  return roots
 }
 
 async function receipt(copy: InstalledCopy) {
@@ -212,7 +219,7 @@ async function receipt(copy: InstalledCopy) {
   const room = join(prefix, 'Caskroom', brewToken)
   const metadata = join(room, '.metadata')
   const slot = join(room, version)
-  await checkPrefix(prefix)
+  const roots = await checkPrefix(prefix)
   const { tapId, tap, cask, recipeId, release, target } = await inspectTap(copy)
   const roomId = await directory(room)
   await contents(room, ['.metadata', version])
@@ -276,6 +283,7 @@ async function receipt(copy: InstalledCopy) {
     release,
     target,
     binding: JSON.stringify([
+      roots,
       tapId,
       roomId,
       brewFileIdentity(info),
@@ -487,6 +495,11 @@ export class BrewEnrollment {
     return (await this.inspect()).marker !== null
   }
 
+  // Absence pauses discovery. Presence never authorizes an offer.
+  needsRegistration() {
+    return absent(this.marker)
+  }
+
   // The check is read-only. Reconstruct the recipe from signed data; never
   // pull a Git remote or evaluate downloaded Ruby. Keep the tap inode stable
   // and publish the recipe last, only after a consented, verified transfer.
@@ -498,7 +511,7 @@ export class BrewEnrollment {
     request: typeof fetch,
   ) {
     const { profile, key } = this.copy
-    requireMatch(!(await absent(this.marker)) && (await absent(brewLock(profile))))
+    requireMatch(!(await this.needsRegistration()) && (await absent(brewLock(profile))))
     const { installation, marker, installed } = await this.inspect()
     const { release, tap } = installed
     requireMatch(marker && compareStableVersions(installed.target.version, build.version) <= 0)
@@ -651,6 +664,9 @@ export class BrewEnrollment {
     const before = await this.inspect()
     if (!current() || !(await confirm(before.marker !== null)) || !current()) return
     const after = await this.inspect()
+    // An earlier session may have a staged ZIP bound to this exact marker.
+    if (before.marker)
+      requireMatch(await absent(join(brewCache(this.copy.profile), 'downloads', 'pending.json')))
     requireMatch(
       (await absent(brewLock(this.copy.profile))) &&
         current() &&
@@ -660,5 +676,6 @@ export class BrewEnrollment {
     )
     if (before.marker) await settingsFiles.remove(this.marker)
     else await settingsFiles.writeExclusive(this.marker, before.record)
+    return !before.marker
   }
 }

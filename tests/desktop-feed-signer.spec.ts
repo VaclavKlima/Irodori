@@ -28,10 +28,17 @@ import {
 } from '../scripts/release/mac-feed-kit'
 import { claimSelection, withSelection } from '../scripts/release/mac-feed-handoff'
 import { openReview } from '../scripts/release/mac-feed-open'
-import { provisionSigner, signFeed, type FeedReview } from '../scripts/release/mac-feed-signer'
+import {
+  provisionSigner,
+  signFeed,
+  type FeedPilot,
+  type FeedReview,
+} from '../scripts/release/mac-feed-signer'
 import type { practice as practiceRun } from '../scripts/release/rehearsal/mac-feed-practice'
 import { backupKeys, createKeys, signWithVault } from '../scripts/release/mac-release-vault'
 import { readReleasePolicy } from '../scripts/release/mac-release-policy'
+import { desktopFeedEndpoint } from '../src/main/desktop-updates/discovery/source'
+import { brewIdentity, enrollmentKey } from '../src/main/desktop-updates/homebrew/proof'
 import {
   desktopAsset,
   desktopFeedLifetime,
@@ -81,12 +88,102 @@ async function setup() {
     writeFileSync(request, feedRequest(feed), { mode: 0o600 })
     return feed
   }
-  const sign = (file = request, approve = () => true) =>
-    signFeed(keys, trust, file, f.provider, async (plan) => {
-      reviews.push(plan)
-      return approve()
-    })
+  const sign = (file = request, approve = () => true, pilot?: FeedPilot) =>
+    signFeed(
+      keys,
+      trust,
+      file,
+      f.provider,
+      async (plan) => {
+        reviews.push(plan)
+        return approve()
+      },
+      undefined,
+      pilot,
+    )
   return { ...f, keys, trust, owner, state, inventory, request, output, reviews, prepare, sign }
+}
+
+const pilotFailures = {
+  'no opt-in': /approved Mac pilot/,
+  'different policy': /approved Mac pilot/,
+  'different embedded pins': /admission policy/,
+  'missing compiled pin': /compiled pilot policy/,
+  'different endpoint': /compiled pilot policy/,
+  'bridge marker': /public editor/,
+  'bridge file': /public editor/,
+  'private wrapper': /pilot notice/,
+  'missing identity': /ENOENT/,
+  'different ZIP': /identity does not match/,
+  'invalid signature': /enrollment signature/,
+}
+
+async function pilotRequest(fault?: keyof typeof pilotFailures) {
+  const f = await setup()
+  const { trust, policy, keys } = await readReleasePolicy(f.trust)
+  const { enrollment: key, config: discovery } = trust
+  const hashes = {
+    node: '11'.repeat(32),
+    'owner.mjs': '22'.repeat(32),
+    'irodori-brew': '33'.repeat(32),
+  }
+  const first = await f.prepare([archive('0.3.15')])
+  const version = '1.0.0'
+  const history = [
+    ...first.history,
+    { ...first.history.at(-1)!, version, title: 'Mac update pilot' },
+  ]
+  const notes = JSON.stringify({ schema: 1, notice: skyModelCredit, history })
+  const entry = ['homebrew-supervisor', key, discovery.publicKeys[0], ...Object.values(hashes)]
+  if (fault === 'missing compiled pin') entry.pop()
+  if (fault === 'bridge marker') entry.push('verify-irodori-setup')
+  entry.push(
+    fault === 'different endpoint'
+      ? 'https://other.invalid/desktop-v1.signed'
+      : desktopFeedEndpoint,
+  )
+  const candidate = fixtureArchive(root, version, notes, fixtureMac, version, {
+    readme:
+      fault === 'private wrapper'
+        ? `# Private shared candidate ${version} — never distribute\n\n`
+        : `# Irodori ${version} · Mac update pilot\n\nFor designated pilot testing only.\n`,
+    admission: {
+      protocol: 1,
+      key,
+      hashes: fault === 'different embedded pins' ? { ...hashes, node: '44'.repeat(32) } : hashes,
+      discovery,
+    },
+    entry: entry.join(' '),
+    bridge: fault === 'bridge file',
+  })
+  const asset = desktopAsset(version, 'darwin')
+  const size = readFileSync(join(root, basename(asset.url))).length
+  const build = { ...candidate, ...asset, installation: 'manual' as const, size }
+  const builds = [...first.builds, build]
+  writeFileSync(f.request, feedRequest({ ...first, history, builds }))
+
+  const cdhash = '55'.repeat(20)
+  const sha256 = fault === 'different ZIP' ? '00'.repeat(32) : build.sha256
+  const { payload } = brewIdentity(version, sha256, cdhash)
+  const signature = await signWithVault(
+    f.keys,
+    f.provider,
+    policy,
+    'enrollment',
+    payload,
+    enrollmentKey(key, discovery),
+    'test identity',
+    { config: discovery },
+  )
+  f.calls.length = 0
+  const directory = join(root, 'tap/Identities')
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const identity = join(directory, version + '.signed')
+  if (fault === 'invalid signature') signature.fill(0)
+  if (fault !== 'missing identity')
+    writeFileSync(identity, Buffer.concat([signature, payload]), { mode: 0o600 })
+  const pilot = { policy: fault === 'different policy' ? '00'.repeat(32) : policy, hashes }
+  return { ...f, pilot, keys, builds, identity, url: asset.url, cdhash }
 }
 
 test('one-time configuration preserves key custody and rejects a conflicting setup', async () => {
@@ -149,6 +246,51 @@ test('the native response must match a fresh challenge and the full payload dige
 
 test.describe('Apple Silicon feed handoff', () => {
   test.skip(!apple, 'Native signer and system archive reader require Apple Silicon.')
+
+  for (const fault of Object.keys(pilotFailures) as (keyof typeof pilotFailures)[]) {
+    test(`Mac pilot rejects ${fault} before owner review`, async () => {
+      const f = await pilotRequest(fault)
+      const pilot = fault === 'no opt-in' ? undefined : f.pilot
+      await expect(f.sign(f.request, undefined, pilot)).rejects.toThrow(pilotFailures[fault])
+      expect(f.reviews).toEqual([])
+      expect(f.calls).toEqual([])
+      expect(existsSync(join(f.state, 'reserved-7'))).toBe(false)
+    })
+  }
+
+  test('Mac pilot review binds only the new managed ZIP and cancellation preserves the revision', async () => {
+    const f = await pilotRequest()
+    await expect(f.sign(f.request, () => false, f.pilot)).rejects.toThrow(/Canceled/)
+    expect(f.reviews[0].pilots).toEqual([{ url: f.url, cdhash: f.cdhash }])
+    expect(f.calls).toEqual([])
+    expect(existsSync(join(f.state, 'reserved-7'))).toBe(false)
+    expect(existsSync(f.output)).toBe(false)
+    await f.sign(f.request, undefined, f.pilot)
+    const signed = readFileSync(f.output)
+    expect(f.reviews[1].pilots).toEqual(f.reviews[0].pilots)
+    expect(hash('sha256', signed.subarray(64))).toBe(f.reviews[1].sha256)
+    expect(verifyDesktopFeed(signed, f.keys, 7).builds).toEqual(f.builds)
+    rmSync(f.identity)
+    await f.sign(f.output)
+    expect(f.reviews[2].pilots).toBeUndefined()
+    expect(f.reviews[2].kind).toBe('Refresh')
+  })
+
+  test('Mac pilot checks the identity again after owner approval', async () => {
+    const f = await pilotRequest()
+    await expect(
+      f.sign(
+        f.request,
+        () => {
+          rmSync(f.identity)
+          return true
+        },
+        f.pilot,
+      ),
+    ).rejects.toThrow(/ENOENT/)
+    expect(f.calls).toEqual([])
+    expect(existsSync(join(f.state, 'reserved-7'))).toBe(false)
+  })
 
   for (const mismatch of ['neither', 'legacy', 'current']) {
     test(`mixed v1 downloads check each archive's Select Sky credit (incorrect credit on ${mismatch})`, async () => {

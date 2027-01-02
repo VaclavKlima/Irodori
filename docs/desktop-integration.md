@@ -32,7 +32,7 @@ renderer bridge are preserved. The temporary packaging stage is removed afterwar
 
 ## Optional update discovery
 
-[Discovery #222](https://github.com/VaclavKlima/Irodori/issues/222) consumes the
+[Discovery #222](https://github.com/IrodoriApp/Irodori/issues/222) consumes the
 [signed v1 contract](../scripts/release/README.md#signed-desktop-metadata-v1).
 See [About and Update](using-irodori.md#check-for-updates-and-read-release-notes)
 for the manual workflow. No production pin or Pages deployment is supplied here.
@@ -74,7 +74,7 @@ requires readable `/proc/self/maps`, providers under `/usr/lib64` or `/lib64` an
 a kernel number or tested distro version never supplies an ABI floor. Measure
 the actual package requirements separately as described in the release contract.
 
-Manual-install checks fetch only `https://vaclavklima.github.io/Irodori/updates/desktop-v1.signed`
+Manual-install checks fetch only `https://irodoriapp.github.io/Irodori/updates/desktop-v1.signed`
 without redirects, cookies or personalization (ordinary network addressing still
 applies). Only a registered private shared Mac candidate with an eligible offer
 also checks [signed Homebrew evidence](../scripts/release/MACOS-BREW-DISTRIBUTION.md#authenticated-tap-refresh)
@@ -136,7 +136,7 @@ use a different library, or change exported pixels.
 
 Fully quit before switching back to the normal HDR-capable launcher: both
 commands share one profile and a second invocation focuses its existing window.
-The [v0.3.1 download](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.1)
+The [v0.3.1 download](https://github.com/IrodoriApp/Irodori/releases/tag/v0.3.1)
 predates the named option. For that older executable, use
 `./irodori --force-color-profile=srgb --disable-features=WaylandWpColorManagerV1`
 instead. v0.3.2 recognizes that exact pair as the same display policy: existing
@@ -144,7 +144,7 @@ shortcuts do not need new arguments when pointed at the updated executable.
 
 ## Focused acceptance
 
-For [#180](https://github.com/VaclavKlima/Irodori/issues/180), set
+For [#180](https://github.com/IrodoriApp/Irodori/issues/180), set
 `IRODORI_PACKAGED_EXECUTABLE` to the new Linux executable and run
 `npm run verify -- --target desktop-integration --target mutter-output-mode --target desktop-sdr-compatibility --foreground`
 on a hardware-accelerated Wayland display. The packaged test reopens the same
@@ -164,7 +164,7 @@ uses the shared launch/cleanup module with explicit isolated profiles and offlin
 networking. The original packaged main entry requires a foreground launch; it is
 never silently substituted into a hidden test or added to routine fast checks.
 
-For [maximized startup](https://github.com/VaclavKlima/Irodori/issues/169), the
+For [maximized startup](https://github.com/IrodoriApp/Irodori/issues/169), the
 unsigned app and `npm run dev` both opened at the full 1800 × 1063 work area on
 an M4 Pro Mac without entering full screen. The packaged window could be restored
 and resized to 1100 × 700 content, then reopened maximized on the next launch.
@@ -178,7 +178,7 @@ preserved that window and size; quitting and reopening the same profile
 maximized it again. The two background-testing targets passed 1,144 cases
 with no skips in 103.36 s; six hidden launches recorded no show/focus events.
 This tests native window management, not HDR display behavior. Windows remains
-unverified in [#170](https://github.com/VaclavKlima/Irodori/issues/170).
+unverified in [#170](https://github.com/IrodoriApp/Irodori/issues/170).
 
 ```sh
 npm run verify -- --target desktop-package --foreground
@@ -198,7 +198,7 @@ See [Sunflower acceptance](design/sunflower-acceptance.md) for this migration's 
 
 ## Dependency refresh candidate — December 7, 2026
 
-[Draft PR #167](https://github.com/VaclavKlima/Irodori/pull/167) pairs the
+[Draft PR #167](https://github.com/IrodoriApp/Irodori/pull/167) pairs the
 [qualified Mac v3 encoder](../native/irodori-codec/README.md#apple-silicon-v3-qualification--december-7-2026)
 with Electron 44.12.1, MCP SDK 1.32.2 and sharp 0.35.6. The separately shipped
 worker is **Node 24.23.0** on all six optional package targets. Application
@@ -207,7 +207,7 @@ Dawn `webgpu` 0.6.2, React/DOM 19.3.1 and Lucide 1.88.0. Build/test updates
 stay on Vite 7 and ESLint 10; Playwright Test 1.65.2 and Playwright MCP 0.0.86
 keep their own declared Playwright versions. TypeScript, electron-vite and
 the pinned RAW, JPEG, merge and camera toolchains are not major-migrated.
-[LibRaw 0.22.3 input hardening](https://github.com/VaclavKlima/Irodori/issues/174)
+[LibRaw 0.22.3 input hardening](https://github.com/IrodoriApp/Irodori/issues/174)
 is a separate native/WASM review before public distribution, not something an
 npm audit can clear.
 
@@ -265,7 +265,7 @@ Wayland session on the Radeon workstation and the independent libjpeg-turbo
 **3.2.0** test reader. From the PR checkout:
 
 ```sh
-gh pr checkout 167 --repo VaclavKlima/Irodori
+gh pr checkout 167 --repo IrodoriApp/Irodori
 git rev-parse HEAD # Compare with the candidate SHA in the PR.
 npm ci --include=optional
 npm run setup:electron
@@ -294,7 +294,7 @@ copies of the current application as an upgrade.
 
 Post the commit, worker and installed Codex versions, actual GPU/driver/compositor, monitor mode,
 test counts/skips and packaged export result in
-[#173](https://github.com/VaclavKlima/Irodori/issues/173) / the PR. In the
+[#173](https://github.com/IrodoriApp/Irodori/issues/173) / the PR. In the
 visible package, verify the real zoom and crop pickers (choose, Escape,
 outside dismissal) with the old 44.3.0-only workaround **off**. With the
 owner present and a suitable HDR monitor, hold the source/edits fixed through
@@ -305,7 +305,7 @@ evidence. Do not merge or deploy as part of this verification.
 
 ### Bazzite after integrating current main — December 7, 2026
 
-The [integrated candidate](https://github.com/VaclavKlima/Irodori/commit/cc6bcf3911b8bccde3d25317a1e2caa6622cacf2)
+The [integrated candidate](https://github.com/IrodoriApp/Irodori/commit/cc6bcf3911b8bccde3d25317a1e2caa6622cacf2)
 includes the working-resolution migration from `main`. On Bazzite 45.20261205,
 GNOME 51.1 Wayland, RX 7900 XTX / RADV Mesa 26.3.1, the 18 background targets
 above passed: **1,256 passed, 0 failed or skipped in 476.18 s**, including
@@ -321,7 +321,7 @@ opened it. The original check incorrectly required the old settings version.
 Across v20 → v21, only the version and the new native-size (1×) upscaling
 setting may differ. The corrected check compares every setting and snapshot,
 the cursor and revision, the original's bytes, and the settings after Undo and Redo.
-On [`540e440`](https://github.com/VaclavKlima/Irodori/commit/540e4402109c1e35836ce80ad949d4f8bc14e0f4),
+On [`540e440`](https://github.com/IrodoriApp/Irodori/commit/540e4402109c1e35836ce80ad949d4f8bc14e0f4),
 `desktop-package` and `desktop-worker-upgrade --foreground` passed:
 **1,150 passed, 0 failed or skipped in 127.26 s**. Counts overlap the background run.
 
@@ -345,7 +345,7 @@ maximized window had a 3440-pixel-wide content area. Earlier placement
 attempts relied on Electron's `ScreenDetails.currentScreen`; its LG label
 was **not** evidence that the window was on the LG.
 
-On the [tested revision](https://github.com/VaclavKlima/Irodori/commit/cd054886db1cdd66039765e75202cc77e837d020),
+On the [tested revision](https://github.com/IrodoriApp/Irodori/commit/cd054886db1cdd66039765e75202cc77e837d020),
 an owner-authorized, temporary Mutter configuration switched only the MSI
 (3440 × 1440 at 144 Hz). A read-only DRM connector check confirmed actual
 HDR output metadata, not simulated headroom. The LG stayed in SDR throughout.
@@ -364,7 +364,7 @@ resource preferences survived the test. The complete original display
 configuration was restored, the rollback timer was disarmed, and the test
 window closed. No absolute luminance was measured.
 
-At this revision [#173](https://github.com/VaclavKlima/Irodori/issues/173)
+At this revision [#173](https://github.com/IrodoriApp/Irodori/issues/173)
 was blocked on identifying the active Wayland output, not on finding HDR
 hardware or moving the window. The [corrective result](#physical-mixed-monitor-acceptance--december-8-2026)
 below verifies actual presented frames rather than selecting whichever
@@ -372,7 +372,7 @@ monitor reports the most headroom.
 
 #### Wayland current-output fix
 
-[#173](https://github.com/VaclavKlima/Irodori/issues/173) reuses the guarded
+[#173](https://github.com/IrodoriApp/Irodori/issues/173) reuses the guarded
 native screen refresh on **Electron 44.12.1**, in addition to the prior
 44.3.0 pin. On 44.12.1, [same-owner `SetEmbedder`](https://github.com/electron/electron/blob/v44.12.1/shell/browser/api/electron_api_web_contents.cc#L4551-L4565)
 refreshes the mapped view's [Chromium ScreenInfos](https://github.com/chromium/chromium/blob/152.0.7977.169/content/browser/renderer_host/render_widget_host_view_aura.cc#L1060-L1065).
@@ -468,8 +468,8 @@ independent rollback armed before changing the MSI's physical color mode.
 #### Physical mixed-monitor acceptance — December 8, 2026
 
 **All five stages passed without human input.** The exact `desktop-wayland-hdr`
-case ran against the [unchanged `ac0940b` package](https://github.com/VaclavKlima/Irodori/commit/ac0940bc127d5ffe5faae949d0fff445bc80eae7)
-with the [idle placement harness](https://github.com/VaclavKlima/Irodori/commit/7c0f3265fe9d213627e87f2710ae94f8951cf9d7):
+case ran against the [unchanged `ac0940b` package](https://github.com/IrodoriApp/Irodori/commit/ac0940bc127d5ffe5faae949d0fff445bc80eae7)
+with the [idle placement harness](https://github.com/IrodoriApp/Irodori/commit/7c0f3265fe9d213627e87f2710ae94f8951cf9d7):
 one passed, zero failed or skipped, 14.25 s including Playwright startup.
 The separate background `desktop-integration` verification passed 1,154
 checks with zero failures or skips in 60.94 s, including typecheck, lint,
@@ -503,9 +503,9 @@ check; it does not certify luminance, Windows, signing or deployment.
 
 ## Electron 44.12.1 on Bazzite — December 6, 2026
 
-**Candidate only; physical SDR → HDR → SDR is still unverified.** [PR #167](https://github.com/VaclavKlima/Irodori/pull/167)
+**Candidate only; physical SDR → HDR → SDR is still unverified.** [PR #167](https://github.com/IrodoriApp/Irodori/pull/167)
 incorporates `main` at `6dd9aba` and its v3 codec. The original Apple Silicon
-package used v2; this Linux result does not qualify the Mac rebuild ([#171](https://github.com/VaclavKlima/Irodori/issues/171)).
+package used v2; this Linux result does not qualify the Mac rebuild ([#171](https://github.com/IrodoriApp/Irodori/issues/171)).
 
 The unsigned package ran on Bazzite 45.20261205 x64, GNOME 51.1 Wayland,
 RX 7900 XTX / RADV (Mesa 26.3.1). It contains Electron 44.12.1, Chromium
@@ -516,13 +516,13 @@ were rebuilt; their staged and packaged SHA-256 values matched. Only the
 selected Linux native codec is copied alongside the shared WASM and notices.
 No encoder or display fallback was enabled.
 
-| Check                        | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Exact native mask            | All 24 synthetic combinations matched. Both committed Sony RAWs (`sony-zv1.ARW`, `DSC03243.ARW`) matched the actual Electron oracle at all 14 mip levels, with zero differing bytes and no primitive-control failures. The tested helper and Electron framework matched the package.                                                                                                                                                                                                                                     |
-| Full-size Q100               | The packaged Linux v3 codec and its WASM reference returned the same 43,843,820-byte, 5422 × 3622 JPEG (`c8a523a6…`). Every reconstructed binary16 word matched at headrooms 1, 2 and 4; maximum sampled independent error 0.003601, limit 0.02. Native peak RSS was 839,929,856 bytes; WASM heap capacity was 842,203,136 bytes.                                                                                                                                                                                        |
-| Packaged workflow            | Maximum and explicit Custom HDR Q100 produced identical 42,759,077-byte files (`cb235aaa…`) with the separately exported SDR primary intact. The original and saved edit history survived restart; the reopened JPEG contained authored highlights above white. The packaged MCP server read the same saved revision/settings.                                                                                                                                                                                           |
-| Native pickers               | In the visible, isolated packaged Editor, zoom and crop aspect each held an actual Wayland popup for over 3.3 s. Mouse-open/choice emitted one trusted input/change pair; keyboard-open/Escape and outside dismissal did not change the value or photo history. Wayland `xdg_popup` creation, configure and destruction were observed for all six cases. The 44.3.0 refresh workaround stayed **off**.                                                                                                                   |
-| Physical monitor transitions | Both monitors stayed in GNOME color mode 0 (SDR); the packaged window on the LG reported zero headroom stops. The MSI advertises an HDR mode, but support is not a transition. No desktop settings were changed. Resume [#173](https://github.com/VaclavKlima/Irodori/issues/173) in an attended session: keep the photo and edits fixed; observe updated display generations and matching frames on real SDR, HDR with positive headroom, then SDR again. File reconstruction is not evidence of physical presentation. |
+| Check                        | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Exact native mask            | All 24 synthetic combinations matched. Both committed Sony RAWs (`sony-zv1.ARW`, `DSC03243.ARW`) matched the actual Electron oracle at all 14 mip levels, with zero differing bytes and no primitive-control failures. The tested helper and Electron framework matched the package.                                                                                                                                                                                                                                    |
+| Full-size Q100               | The packaged Linux v3 codec and its WASM reference returned the same 43,843,820-byte, 5422 × 3622 JPEG (`c8a523a6…`). Every reconstructed binary16 word matched at headrooms 1, 2 and 4; maximum sampled independent error 0.003601, limit 0.02. Native peak RSS was 839,929,856 bytes; WASM heap capacity was 842,203,136 bytes.                                                                                                                                                                                       |
+| Packaged workflow            | Maximum and explicit Custom HDR Q100 produced identical 42,759,077-byte files (`cb235aaa…`) with the separately exported SDR primary intact. The original and saved edit history survived restart; the reopened JPEG contained authored highlights above white. The packaged MCP server read the same saved revision/settings.                                                                                                                                                                                          |
+| Native pickers               | In the visible, isolated packaged Editor, zoom and crop aspect each held an actual Wayland popup for over 3.3 s. Mouse-open/choice emitted one trusted input/change pair; keyboard-open/Escape and outside dismissal did not change the value or photo history. Wayland `xdg_popup` creation, configure and destruction were observed for all six cases. The 44.3.0 refresh workaround stayed **off**.                                                                                                                  |
+| Physical monitor transitions | Both monitors stayed in GNOME color mode 0 (SDR); the packaged window on the LG reported zero headroom stops. The MSI advertises an HDR mode, but support is not a transition. No desktop settings were changed. Resume [#173](https://github.com/IrodoriApp/Irodori/issues/173) in an attended session: keep the photo and edits fixed; observe updated display generations and matching frames on real SDR, HDR with positive headroom, then SDR again. File reconstruction is not evidence of physical presentation. |
 
 On `b2018fb`, the 13 background targets (`native-mask-portability`,
 `native-hdr-mask-capability`, `native-hdr-mask-lifecycle`, `export-gain-map-quality`,

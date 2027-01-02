@@ -9,16 +9,16 @@ Irodori (彩り, Japanese for “an arrangement of colors”) is a desktop photo
 
 ## Install Irodori
 
-- **[Download for Mac (Apple Silicon)](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.16/Irodori-0.3.16-macos-arm64.zip)** — [0.3.16](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.16) for macOS 26 or later, M-series chip. [Verify, install and open](docs/install.md#macos-download). This build has an ad-hoc signature. Apple has not notarized it.
-- **[Download for Linux x86-64](https://github.com/VaclavKlima/Irodori/releases/download/v0.3.16/Irodori-0.3.16-linux-x64.tar.zst)** — [0.3.16](https://github.com/VaclavKlima/Irodori/releases/tag/v0.3.16), an unsigned portable app tested on Bazzite 45. [Verify, unpack and launch](docs/install.md#linux-download).
+- **[Download for Mac (Apple Silicon)](https://github.com/IrodoriApp/Irodori/releases/download/v0.3.16/Irodori-0.3.16-macos-arm64.zip)** — [0.3.16](https://github.com/IrodoriApp/Irodori/releases/tag/v0.3.16) for macOS 26 or later, M-series chip. [Verify, install and open](docs/install.md#macos-download). This build has an ad-hoc signature. Apple has not notarized it.
+- **[Download for Linux x86-64](https://github.com/IrodoriApp/Irodori/releases/download/v0.3.16/Irodori-0.3.16-linux-x64.tar.zst)** — [0.3.16](https://github.com/IrodoriApp/Irodori/releases/tag/v0.3.16), an unsigned portable app tested on Bazzite 45. [Verify, unpack and launch](docs/install.md#linux-download).
 
-Both apps can [check a signed list for updates](docs/using-irodori.md#check-for-updates-and-read-release-notes). You download and install updates manually.
+**Updating from 0.3.15 or 0.3.16?** These versions still check the old update address. Find new downloads on [Releases](https://github.com/IrodoriApp/Irodori/releases) and [install them manually](docs/install.md#before-upgrading).
 
 **Sharing edits between devices?** Mac and Linux use the same folder settings. Versions before 0.3.9 cannot read upgraded edits. [Check folder compatibility](docs/install.md#before-upgrading) before opening shared folders in a newer version.
 
 No developer tools or account are needed for manual editing. There is no Intel Mac or Windows download.
 
-**Select Sky** in both 0.3.16 downloads uses [EoMT-S](docs/licensing.md#select-sky), which permits commercial use. Downloads through 0.3.15 include the [previous model for noncommercial use only](https://github.com/VaclavKlima/Irodori/blob/v0.3.15/assets/app/object-selection/automatic/NOTICE).
+**Select Sky** in both 0.3.16 downloads uses [EoMT-S](docs/licensing.md#select-sky), which permits commercial use. Downloads through 0.3.15 include the [previous model for noncommercial use only](https://github.com/IrodoriApp/Irodori/blob/v0.3.15/assets/app/object-selection/automatic/NOTICE).
 
 ## Try your first edit
 
@@ -141,7 +141,7 @@ See the [photo guide](docs/using-irodori.md) for browsing, comparing, moving edi
 
 ## Contribute
 
-[Report a bug or suggest a feature](https://github.com/VaclavKlima/Irodori/issues). To work on the editor, start with the [contributor guide](CONTRIBUTING.md) or go straight to [adding a camera, lens or image processor](src/main/processing/README.md).
+[Report a bug or suggest a feature](https://github.com/IrodoriApp/Irodori/issues). To work on the editor, start with the [contributor guide](CONTRIBUTING.md) or go straight to [adding a camera, lens or image processor](src/main/processing/README.md).
 
 Irodori’s original code and documentation are [Apache-2.0](LICENSE). Third-party software, models and photos keep their own terms; see [NOTICE](NOTICE) and the [licensing guide](docs/licensing.md).
 

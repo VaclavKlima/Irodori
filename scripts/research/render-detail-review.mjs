@@ -245,7 +245,7 @@ async function gallery(boards, protocol, index) {
     requireValue(sha256(bytes) === board.sha256, 'Board changed before HTML embedding')
     const image = `data:image/png;base64,${bytes.toString('base64')}`
     const imageId = `native-board-${position}`
-    const noticeUrl = `https://github.com/VaclavKlima/Irodori/blob/main/${board.notice}`
+    const noticeUrl = `https://github.com/IrodoriApp/Irodori/blob/main/${board.notice}`
     sections.push(
       `<section><h2>${escape(board.caseId)} / ${escape(board.region.name)}</h2>
 <p>${escape(board.credit)}. ${externalLink(board.sourceUrl ?? noticeUrl, 'Source / notice')}. ${externalLink(board.licenseUrl, board.license)}. Changes: native crop, saved-detail sharpening variants and labeled montage. Noise reduction remains neutral.</p>

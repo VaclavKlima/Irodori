@@ -2,6 +2,9 @@
 
 ## Choose a workflow
 
+- **Prepare the next Mac update pilot** with [one local command](#prepare-the-mac-pilot).
+  It builds and checks the editor and source downloads. The owner can then
+  [review and publish the pilot](#review-and-publish-the-mac-pilot) in Terminal.
 - **Prepare a normal download:** [start or resume](#start-or-resume), then
   [build on each selected host](#prepare-a-candidate-on-its-own-host).
   The [private queue](#optional-private-github-exchange) is optional. Stop
@@ -20,6 +23,114 @@
 See the [updater architecture](../../docs/desktop-update-research.md),
 [historical evidence](../../docs/desktop-update-research.md#evidence-and-limits)
 and [outstanding public release requirements](MACOS-BREW-DISTRIBUTION.md#public-release-gates).
+
+## Prepare the Mac pilot
+
+From a clean checkout on the configured Apple Silicon Mac, run:
+
+```sh
+npm run release:mac -- 0.3.17
+```
+
+Choose the next unused stable version. Add `--plan` to preview the notes and
+check the proposed version without building or accessing the release folder.
+The first bullet under `## Unreleased` in [the changelog](../../CHANGELOG.md)
+becomes the short highlight. An optional heading such as
+`## Unreleased — Review a photo` supplies the title. Keep all applicable
+[format warnings](#prepare-and-qualify). The command checks local tags only.
+
+The command exports the commit and changes versions, source links and notes
+inside that copy. It runs the release and distribution tests there, rebuilds
+the supervisor against the reviewed pins, verifies locked sources offline,
+prepares both source downloads, builds the native CPU helper and editor, and
+compares the sealed app with its ZIP. It does not open the editor. A failure
+leaves no completed candidate. Running the same command again checks the
+saved assets and records against that source without overwriting them.
+
+The private output is under
+`~/Library/Application Support/Irodori Releases/VERSION/`. Only
+`downloads/` contains potential release assets. Review `candidate.json`,
+`release-notes.md`, the local `github-draft.json` preview and `release.patch`.
+The patch must be reviewed and applied to the recorded base before selecting
+a release commit. Keep the displayed review digest separately. It detects
+changes against that record and does not authorize distribution. Never tag the unmodified base or submit the draft preview
+as an API request. Keep the separately verified supervisor in `kit/` private.
+There is no remote draft, signing request, tag, enrollment or publication.
+Follow [pilot qualification and signing](MACOS-BREW-DISTRIBUTION.md#sign-and-stage)
+and the [public rollout checks](MACOS-BREW-DISTRIBUTION.md#public-release-gates)
+before any distribution. The manual and Linux workflows below stay separate.
+
+### Review and publish the Mac pilot
+
+On the configured Mac, check the saved build without accessing signing keys.
+
+```sh
+npm run release:pilot -- 0.3.17
+```
+
+The check reconstructs the exact version commit in a temporary Git repository,
+checks the local ZIP and its extracted app, and compares the live update feed
+with the saved receipt. The first run may download several GB of previously
+published archives. Keep the verified cache for later runs. Nothing is launched,
+signed or published by this check.
+
+After [qualifying the exact build and its source downloads](#prepare-and-qualify),
+the owner can start the attended run in a private Terminal. Use a clean,
+reviewed checkout and the configured signer. Keep passwords in 1Password.
+
+```sh
+npm run release:pilot -- 0.3.17 --approve
+```
+
+1. Compare the version, commit, ZIP digest and CDHash with the qualification
+   record. Approve the enrollment signature only if they match.
+2. **PUBLISH** makes the version tag public, then uploads and verifies the five
+   downloads in a draft. It publishes a prerelease without changing Latest or
+   the update feeds. The tag remains public if an upload fails.
+3. The tool downloads all five assets anonymously and verifies their hashes.
+   The installed signer then opens the desktop review. Approve the exact new
+   revision. The tool requests enrollment signatures for supported transitions
+   and the first-install record. The first managed version has no transitions.
+4. **ACTIVATE** offers this version to **every eligible client**. Withhold
+   approval to leave the downloads available without changing discovery.
+   After approval the tool publishes both signed files in one Pages commit,
+   verifies both over HTTPS and schedules the renewal reminder.
+
+Return cancels a typed challenge. Rerun the same command after an interruption.
+The tool checks completed signatures and the saved GitHub release ID before
+reusing them. If GitHub still shows the exact complete draft after a failed
+publication attempt, **RETRY** approves another attempt on that same draft.
+If creation or a signer reservation is uncertain, inspect the existing state
+first. Never delete receipts to retry. The tag points
+to the reviewed source plus the version patch. Carry those changes into the
+development branch separately before preparing the following version.
+
+This workflow does not publish Setup, a tap or an installer. The
+[public rollout requirements](MACOS-BREW-DISTRIBUTION.md#public-release-gates)
+still apply. Existing manual copies still require manual installation.
+
+### Provision the build Mac once
+
+Use the [Mac prerequisites](#apple-silicon-download), including the accepted
+native HDR codec, local dependencies, cached Electron ZIP and offline Cargo
+inputs. Install `zstd`. Under `~/Library/Application Support/Irodori Releases`
+use owner-only directories (mode `0700`) for the root, `public-policy` and
+`cache`. Place only the four reviewed public trust files and the independently
+reviewed supervisor [pins](MACOS-BREW-DISTRIBUTION.md#prepare-one-shared-candidate)
+in `public-policy`. Populate `cache` with
+`python3.12 scripts/release/linux-sources.py "$HOME/Library/Application Support/Irodori Releases/cache"`.
+Refresh it if the source lock changes. No signing key or password belongs here.
+
+For the first attended pilot, use the [configured pilot signer](MACOS-FEED-SIGNER.md#upgrade-a-configured-kit)
+and a signed-in GitHub CLI with write access to IrodoriApp/Irodori. In the
+same release root, create private `pilot/VERSION/` directories (0700).
+Save the previous independently approved desktop receipt as `previous.signed`.
+Save `review.json` with three lowercase SHA-256 strings. Use `candidate` from the
+build review, `signer` from the installed kit review, and `previous` from the
+previous release record. Keep both files owner-only (0600). Never learn these
+values from a public download. After a confirmed publication, `release:mac`
+carries the verified receipt and signer pin into the next version automatically.
+Keep earlier private identity records for skipped-version upgrades.
 
 ## Resumable release preparation
 
@@ -94,10 +205,16 @@ separate reviewed session.
 
 Use only after owner approval. On each host use an authenticated `gh` CLI
 with write access to **a separate, owner-only, initialized private repository**
-on GitHub.com. Set `IRODORI_RELEASE_QUEUE=VaclavKlima/REPO` with its exact
-name and export it. Keep Actions, collaborators and public access off. Never
+on GitHub.com. Set `IRODORI_RELEASE_QUEUE=IrodoriApp/REPO` with its exact
+name and export it. The CLI checks the organization and queue repository IDs.
+Keep Actions, collaborators and public access off. Never
 use the application repository or a fork. The tool does not provision this
 repository or install a worker. Only explicit exchange commands contact it.
+
+Use the organization-aware CLI on both hosts and start a fresh session for
+the next release. The retained pre-transfer draft appears as read-only history.
+Leave its original request, asset and local receipts unchanged. An older
+session cannot resume a new request under the organization name.
 
 1. **Mac:** `npm run release:resume -- queue` records the Linux request as
    a private draft. Keep a separate copy of the approved commit and request
@@ -273,14 +390,14 @@ Both download audits verify the pinned manifest, parts and notices and reject
 extra files, including obsolete sky chunks. Review any new model before changing
 these pins.
 
-Published downloads through 0.3.15 retain [Meta’s noncommercial terms](https://github.com/VaclavKlima/Irodori/blob/v0.3.15/assets/app/object-selection/automatic/NOTICE).
+Published downloads through 0.3.15 retain [Meta’s noncommercial terms](https://github.com/IrodoriApp/Irodori/blob/v0.3.15/assets/app/object-selection/automatic/NOTICE).
 Use each release’s tagged tools and notices for historical package audits. Leave existing
 downloads and tags unchanged. In the first EoMT release, mention the model change in
 the first changelog bullet so users checking from an older app see it before upgrading.
 
 ## Signed desktop metadata (v1)
 
-[Release metadata #221](https://github.com/VaclavKlima/Irodori/issues/221) is local tooling,
+[Release metadata #221](https://github.com/IrodoriApp/Irodori/issues/221) is local tooling,
 not an updater or permission to publish. Existing downloads require a manual upgrade.
 The [verification contract](../../src/main/desktop-updates/discovery/releases.ts) needs no Electron, network,
 user profile or library. Run `npm run verify -- --target desktop-releases` for disposable-key,
@@ -467,7 +584,7 @@ verified against the original build pins, may request `./node owner.mjs --recove
 from the kit in a clean environment. This may reopen an already installed
 candidate. It never issues another upgrade. Preserve uncertain state for
 review; see [recovery](../../docs/desktop-update-research.md#private-homebrew-supervisor).
-The [public release gate](https://github.com/VaclavKlima/Irodori/issues/224)
+The [public release gate](https://github.com/IrodoriApp/Irodori/issues/224)
 remains closed. This staging recipe is not authorization for an attended run.
 
 For the [isolated packaged editor trial](rehearsal/README.md), use the
@@ -508,7 +625,7 @@ after rollout and retire the old pin in a subsequent trusted build. Old-only cli
 manual upgrade after cutover. On compromise stop publishing and distribute a trusted replacement
 with the compromised pin removed out of band; never accept feed-directed key replacement.
 
-### Consumer contract for [#222](https://github.com/VaclavKlima/Irodori/issues/222)
+### Consumer contract for [#222](https://github.com/IrodoriApp/Irodori/issues/222)
 
 - Cap the entire response at 256 KiB. The first 64 bytes are the Ed25519 signature over the
   remaining exact UTF-8 JSON bytes (`schema: "irodori-desktop-v1"`); no reserialization.
@@ -540,15 +657,29 @@ with the compromised pin removed out of band; never accept feed-directed key rep
 
 ### GitHub distribution
 
-The project site serves only the small signed feed and a link to the installation guide.
+Use `IrodoriApp/Irodori` and the organization Pages address below. Before
+the next signing, [upgrade the existing signer](MACOS-FEED-SIGNER.md#upgrade-a-configured-kit)
+with the reviewed organization-aware code. Preserve the previous receipt,
+revision reservations and keys. The five builds in signed revision 4 keep
+their exact original URLs in signed history. New entries use the organization.
+The current reader opens the corresponding organization URLs directly so
+the downloader still allows just one redirect to the release asset service.
+Older clients do not follow the move. No transition release is planned.
+
+The current project site serves only the small signed feed and a link to the installation guide.
 Keep builds, checksums, notices and corresponding source files on their versioned
-[GitHub Releases](https://github.com/VaclavKlima/Irodori/releases), not on Pages. Never
+[GitHub Releases](https://github.com/IrodoriApp/Irodori/releases), not on Pages. Never
 select a package via `releases/latest`. No store, paid Apple account or end-user GitHub
 login is required for this distribution path.
 
 For an approved release, [provision the main-process verification keys](../../docs/desktop-integration.md#optional-update-discovery)
 at build time. The app expects the exact project URL below. A staged feed, a
 local key or a Pages deployment alone does not enable discovery.
+
+The following single-file procedure applies to manual releases. For a managed
+Mac pilot, [stage and verify both files](MACOS-BREW-DISTRIBUTION.md#authenticated-tap-refresh)
+together, including on renewals and Linux additions. The desktop-only command
+refuses local directories containing a managed review or refresh file.
 
 After signing, stage the public site **locally** in a new directory outside the private
 archive directory. This uses the same verification as `verify` above, including every
@@ -574,7 +705,7 @@ node scripts/release/desktop-feed.ts stage-pages /private/desktop-v1.signed /tru
 
    ```sh
    curl --fail --silent --show-error --proto '=https' --location --max-redirs 0 \
-     https://vaclavklima.github.io/Irodori/updates/desktop-v1.signed -o /staging/served.signed &&
+     https://irodoriapp.github.io/Irodori/updates/desktop-v1.signed -o /staging/served.signed &&
      cmp /private/desktop-v1.signed /staging/served.signed &&
      node scripts/release/desktop-feed.ts verify /staging/served.signed /trusted/desktop.json /private
    ```
@@ -593,7 +724,7 @@ node scripts/release/desktop-feed.ts stage-pages /private/desktop-v1.signed /tru
    qualified inventory. Do not roll back the revision or replace an existing release tag.
 
 V1 offers **manual installation only**. Existing Mac downloads are ad-hoc signed;
-macOS may require user approval. [Mac qualification #224](https://github.com/VaclavKlima/Irodori/issues/224)
+macOS may require user approval. [Mac qualification #224](https://github.com/IrodoriApp/Irodori/issues/224)
 now targets [Homebrew-managed copies](../../docs/desktop-update-research.md).
 Use the [fetch-only probe](../../docs/testing.md#homebrew-download-only) to
 compare GitHub bytes with reviewed signed metadata in a disposable cache.

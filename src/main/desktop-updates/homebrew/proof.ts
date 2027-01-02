@@ -12,7 +12,7 @@ import { checkBrewArchive } from './download.ts'
 import type { Discovery } from '../install.ts'
 import { desktopPublicKey, type DesktopUpdateConfig } from '../discovery/source.ts'
 
-export const brewTap = 'vaclavklima/irodori'
+export const brewTap = 'irodoriapp/irodori'
 export const brewToken = 'irodori'
 export const brewApp = 'Irodori.app'
 export const brewAppDirectory = 'Irodori (Homebrew)'
@@ -78,7 +78,7 @@ export function brewIdentity(version: string, sha256: string, cdhash: string) {
   url "${desktopAsset(version, 'darwin').url}"
   name "Irodori"
   desc "Personal photo editing"
-  homepage "https://github.com/VaclavKlima/Irodori"
+  homepage "https://github.com/IrodoriApp/Irodori"
   depends_on arch: :arm64
   depends_on macos: :tahoe
   app "${brewApp}"

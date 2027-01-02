@@ -165,7 +165,11 @@ export async function addSetupVerification(
 
 // Only an explicit native menu command can start registration. No renderer
 // channel, startup scan, automatic check or launch argument can request it.
-export function addBrewEnrollment(menu: Menu, available: () => BrowserWindow | null) {
+export function addBrewEnrollment(
+  menu: Menu,
+  service: DesktopUpdates,
+  available: () => BrowserWindow | null,
+) {
   if (!__IRODORI_HOMEBREW_PUBLIC_KEY__) return
   const enrollment = appEnrollment(__IRODORI_HOMEBREW_PUBLIC_KEY__)
   const submenu = menu.items[0]?.submenu
@@ -180,7 +184,7 @@ export function addBrewEnrollment(menu: Menu, available: () => BrowserWindow | n
       const frame = window.webContents.mainFrame
       const current = () => window === available() && window.webContents.mainFrame === frame
       try {
-        await enrollment.review(async (registered) => {
+        const confirm = async (registered: boolean) => {
           const { response } = await dialog.showMessageBox(window, {
             type: 'question',
             message: registered
@@ -197,7 +201,14 @@ export function addBrewEnrollment(menu: Menu, available: () => BrowserWindow | n
             noLink: true,
           })
           return response === 0
-        }, current)
+        }
+        const reviewed = await service.reviewRegistration(() => enrollment.review(confirm, current))
+        if (!reviewed && current())
+          await dialog.showMessageBox(window, {
+            type: 'info',
+            message: 'An update check or download is pending.',
+            detail: 'Wait for the check to finish or review the pending download first.',
+          })
       } catch {
         if (current())
           await dialog.showMessageBox(window, {

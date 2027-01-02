@@ -75,8 +75,25 @@ export function compareStableVersions(left: string, right: string) {
   return a - x || b - y || c - z
 }
 
-/** Match only the app archives, never a source companion, mutable latest URL or arbitrary host. */
+/** Only these records already appeared in signed revision 4. The signer
+ * checks every prior entry byte for byte, including both GitHub URLs. */
 export function desktopAsset(version: string, platform: QualifiedArchive['platform']) {
+  const historical =
+    version === '0.3.15' || version === '0.3.16' || (version === '0.3.14' && platform === 'darwin')
+  return releaseAsset(version, platform, historical ? 'VaclavKlima' : 'IrodoriApp')
+}
+
+// Use the canonical address even for an authenticated historical record.
+// The old address now adds a 301 before the one permitted CDN redirect.
+export function currentDesktopAsset(version: string, platform: QualifiedArchive['platform']) {
+  return releaseAsset(version, platform, 'IrodoriApp')
+}
+
+function releaseAsset(
+  version: string,
+  platform: QualifiedArchive['platform'],
+  owner: 'VaclavKlima' | 'IrodoriApp',
+) {
   stableParts(version)
   if (platform !== 'darwin' && platform !== 'linux')
     throw new Error('Unsupported desktop platform.')
@@ -84,7 +101,7 @@ export function desktopAsset(version: string, platform: QualifiedArchive['platfo
   const arch = mac ? 'arm64' : 'x64'
   const packageType = mac ? 'zip' : 'tar.zst'
   const name = `Irodori-${version}-${mac ? 'macos' : 'linux'}-${arch}.${packageType}`
-  const releases = 'https://github.com/VaclavKlima/Irodori/releases'
+  const releases = `https://github.com/${owner}/Irodori/releases`
   return {
     arch,
     packageType,

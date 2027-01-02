@@ -30,6 +30,10 @@ interface Candidate {
   sha256: string
 }
 
+export const releaseRepository = 'IrodoriApp/Irodori'
+// Retained across the organization transfer. Never adopt it for a new job,
+// even if someone changes its tag and body to match a current request.
+const historicalDraftId = 500836049
 const prefix = 'irodori-linux-v'
 const tag = (plan: Request) => prefix + plan.version
 
@@ -37,6 +41,7 @@ function checkDraft(plan: Request, draft: Draft, expectedId?: number) {
   assert(
     Number.isSafeInteger(draft.id) &&
       draft.id > 0 &&
+      draft.id !== historicalDraftId &&
       draft.draft === true &&
       draft.tag_name === tag(plan),
     'Invalid private draft identity.',
@@ -92,16 +97,20 @@ export function privateQueue(root: string) {
   const repo = process.env.IRODORI_RELEASE_QUEUE
   assert(
     repo &&
-      /^VaclavKlima\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repo) &&
-      repo.toLowerCase() !== 'vaclavklima/irodori',
-    'Set IRODORI_RELEASE_QUEUE to a separate private VaclavKlima/REPO.',
+      /^IrodoriApp\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repo) &&
+      repo.toLowerCase() !== releaseRepository.toLowerCase(),
+    'Set IRODORI_RELEASE_QUEUE to the separate private IrodoriApp/REPO.',
   )
   const path = `repos/${repo}`
   const repository = ['--repo', `github.com/${repo}`]
   const api = ['api', '--hostname', 'github.com']
   const info = JSON.parse(gh([...api, path]))
+  // Pin both identities independently of the operator-supplied name. A
+  // different private repository must never receive an unpublished build.
   assert(
-    info.full_name === repo &&
+    info.id === 1515078832 &&
+      info.owner?.id === 376478603 &&
+      info.full_name === repo &&
       info.private === true &&
       info.visibility === 'private' &&
       info.fork === false &&
@@ -256,14 +265,19 @@ export function privateQueue(root: string) {
       for (const draft of entries) {
         const { version, commit, selection, schema, repository } = JSON.parse(draft.body)
         const name = basename(desktopAsset(version, 'linux').url)
+        const historical = draft.id === historicalDraftId
         assert(
           schema === 'irodori-release-request-v1' &&
-            repository === 'VaclavKlima/Irodori' &&
+            repository === (historical ? 'VaclavKlima/Irodori' : releaseRepository) &&
             draft.tag_name === prefix + version &&
             /^[a-f0-9]{40}$/.test(commit) &&
             ['linux', 'both'].includes(selection),
           'Invalid private request.',
         )
+        if (historical) {
+          console.log(`${version} · ${commit} · ${selection} · Linux historical (read only)`)
+          continue
+        }
         const [asset] = draft.assets
         const uploaded =
           draft.assets.length === 1 && asset.name === name && asset.state === 'uploaded'

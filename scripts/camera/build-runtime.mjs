@@ -12,7 +12,7 @@ import {
 } from 'node:fs/promises'
 import { cpus, release } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { assertRuntimeBinary, checkoutRoot, runtimePlatform } from './runtime.ts'
+import { assertRuntimeBinary, cameraReleaseRoot, checkoutRoot, runtimePlatform } from './runtime.ts'
 import { packRuntimeArchive, sha256 } from './archive.ts'
 
 if (process.argv.length !== 2)
@@ -307,7 +307,7 @@ try {
     version: lock.version,
     platform,
     archive,
-    url: `https://github.com/VaclavKlima/Irodori/releases/download/camera-runtime-v${lock.version}/${archive}`,
+    url: `${cameraReleaseRoot}/camera-runtime-v${lock.version}/${archive}`,
     bytes: bytes.length,
     sha256: sha256(bytes),
     executable,

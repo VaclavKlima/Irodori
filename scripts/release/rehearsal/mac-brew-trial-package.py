@@ -9,7 +9,12 @@ import sys
 
 def package(dist, cache, destination, version, pins, config):
     tools = Path(__file__).resolve().parents[1]
-    wrapper = runpy.run_path(str(tools / "package-macos.py"))
+    # The public wrapper imports the adjacent download_checks module.
+    sys.path.insert(0, str(tools))
+    try:
+        wrapper = runpy.run_path(str(tools / "package-macos.py"))
+    finally:
+        sys.path.pop(0)
     bundle = dist / "Irodori.app"
     module = bundle / "Contents/Resources/app"
     info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())

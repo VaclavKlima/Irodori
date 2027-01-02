@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, realpath } from 'node:fs/promises'
 import { userInfo } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { APP_NAME } from '../../../shared/app-identity.ts'
 import {
@@ -45,12 +45,21 @@ const gitEnvironment = {
   GIT_TERMINAL_PROMPT: '0',
 }
 
+// Bind both directories so replacing the parent and moving the original
+// checkout into it cannot carry registration or a runtime check forward.
+export async function privateBrewRoots(prefix: string) {
+  const parent = await privateDirectory(dirname(prefix))
+  const checkout = await privateDirectory(prefix)
+  return `${parent}:${checkout}`
+}
+
 export async function verifyBrewRuntime(
   prefix: string,
   inventory: Inventory,
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted()
+  const roots = await privateBrewRoots(prefix)
   // This Homebrew version probes these tools even when PATH is system-only.
   // Neither is covered by the pinned checkout or the portable Ruby bottle.
   for (const tool of ['git', 'curl']) {
@@ -72,11 +81,23 @@ export async function verifyBrewRuntime(
     const { bytes } = await readBrewFile(file, 16 * 1024 ** 2)
     requireMatch(createHash('sha256').update(bytes).digest('hex') === hash)
   }
-  // Git status is not an integrity check: ignored files can be loaded by Ruby.
-  // Check the revision separately for Homebrew's versioned receipt.
+  // Two checkouts can have the same HEAD. Reject a redirected Git directory,
+  // linked worktree or parent repository even when the code inventory matches.
+  const metadata = join(prefix, '.git')
+  requireMatch((await lstat(metadata)).isDirectory() && (await realpath(metadata)) === metadata)
   const { stdout } = await run(
     '/usr/bin/git',
-    ['--no-optional-locks', '-C', prefix, 'rev-parse', 'HEAD'],
+    [
+      '--no-optional-locks',
+      '-C',
+      prefix,
+      'rev-parse',
+      '--path-format=absolute',
+      '--show-toplevel',
+      '--absolute-git-dir',
+      '--git-common-dir',
+      'HEAD',
+    ],
     {
       env: { ...supervisorEnvironment, ...gitEnvironment },
       signal,
@@ -84,7 +105,8 @@ export async function verifyBrewRuntime(
       maxBuffer: 4096,
     },
   )
-  requireMatch(stdout.trim() === brewCommit)
+  requireMatch(stdout === [prefix, metadata, metadata, brewCommit, ''].join('\n'))
+  requireMatch((await privateBrewRoots(prefix)) === roots)
 }
 
 export async function prepareBrew(

@@ -74,6 +74,29 @@ or you are restoring a different machine. Never initialize over prior state.
 
 ## Upgrade a configured kit
 
+After the repository transfer, use a kit built from the reviewed
+[organization-aware release tools](README.md#github-distribution). Check the
+last signed receipt and reservations in place. Never reset them to change
+the GitHub owner. The new reader preserves the five original build records
+and requires organization URLs for new downloads.
+
+For the [Homebrew pilot](MACOS-BREW-DISTRIBUTION.md#prepare-one-shared-candidate),
+use the optional build below in place of the ordinary kit build. First
+compare the three supervisor hashes with an independent non-trial build.
+Use the public owner trust folder and the reviewed supervisor directory
+including its original `pins.json`. Keep both separate from release requests.
+
+```sh
+node scripts/release/mac-feed-package.ts "$NEW_DIRECTORY" --pilot \
+  "$HOME/Irodori Feed Trust" "$REVIEWED_SUPERVISOR"
+```
+
+The kit embeds the public policy fingerprint and the three supervisor
+hashes. Only this build can review a new shared editor. It also handles
+ordinary downloads and refreshes. Changing those pins requires a new
+reviewed kit. Installing the kit does not enroll a Mac, open 1Password or
+approve a release.
+
 Before adding the first EoMT-S download, use a signer built with the
 version-aware archive check. It requires the original Select Sky notice
 through version 0.3.15 and the EoMT-S credit in later downloads. Older
@@ -110,7 +133,9 @@ stops, preserve the files and inspect the state before any retry.
 
    This writes `desktop.irodorifeed` once, with only the proposed revision,
    builds and notes. If transferring to another Mac, send just this data
-   file (`0600`) and the archives. Do not send scripts or signing settings.
+   file (`0600`) and the archives. For each new pilot download, also include
+   the signed enrollment identity at `tap/Identities/VERSION.signed` beside
+   the request. Do not send scripts, casks, supervisor binaries or signing settings.
 
 2. **Operator or agent on the signing Mac.** After verifying the request
    against the qualification records, [open the native review](mac-feed-open.ts)
@@ -131,7 +156,12 @@ stops, preserve the files and inspect the state before any retry.
    a second review while the first is active. The original Finder launcher
    `Irodori Release Signer.command` still offers manual file selection.
 
-3. **Owner.** Check **Revision**, new versus retained downloads, versions, upgrade
+3. **Owner.** For a new shared editor, expect **Mac update pilot** and compare
+   the displayed enrollment CDHash to the independently audited arm64 app.
+   The signer verifies the enrollment signature, ZIP digest, pilot notice,
+   compiled pins and admission policy. It never executes the app or measures
+   its CDHash. Stop if the pilot label is absent for a shared editor.
+   Check **Revision**, new versus retained downloads, versions, upgrade
    floors and expiry. Compare new hashes and runtime requirements with your
    independent qualification record. **View Details** shows the feed contents,
    including URLs, skipped releases and migration warnings. Cancel on any
@@ -154,8 +184,12 @@ stops, preserve the files and inspect the state before any retry.
      "$HOME/Irodori Feed Trust/desktop.json" "$DIR"
    ```
 
-   With separate publication approval, [stage and verify Pages](README.md#github-distribution)
-   and [set the renewal alert](#seven-day-reminder). Do not publish the kit,
+   For a shared editor, copy the exact signed result as `desktop-v1.signed`
+   and continue with [managed staging](MACOS-BREW-DISTRIBUTION.md#sign-and-stage).
+   With separate publication approval, verify both files using `--managed`
+   before scheduling the renewal alert. For a manual release, [stage and
+   verify Pages](README.md#github-distribution) and [set the renewal alert](#seven-day-reminder).
+   Do not publish the kit,
    request, owner records or archive directory.
 
 ## Seven-day reminder
@@ -183,6 +217,11 @@ alarm cannot be confirmed, check Reminders and set it manually. Do **not**
 sign again just to retry this check. Earlier CLI copies do not set reminders.
 
 ## Refresh without a release
+
+For managed updates, a new revision changes the digest that every forward
+transition authenticates. Retain the immutable enrollment identities and
+[regenerate the transitions and release proof](MACOS-BREW-DISTRIBUTION.md#authenticated-tap-refresh).
+Keep the current pair live until a new pair is verified and approved.
 
 Before **30 days from signing** (allow several days for deployment), open
 the same Finder launcher and select the **last signed `desktop-rN.signed`**

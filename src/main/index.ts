@@ -601,7 +601,7 @@ app
     if (menu) {
       const available = () =>
         !quitPending && !picking && workspaceDocument && mainWindow?.isFocused() ? mainWindow : null
-      addBrewEnrollment(menu, available)
+      addBrewEnrollment(menu, service, available)
       await addSetupVerification(menu, service, available, pickPhotoPaths)
     }
     Menu.setApplicationMenu(menu)

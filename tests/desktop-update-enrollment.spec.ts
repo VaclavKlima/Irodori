@@ -16,9 +16,11 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { BrewEnrollment } from '../src/main/desktop-updates/homebrew/enrollment'
+import { tmpdir, userInfo } from 'node:os'
+import { dirname, join } from 'node:path'
+import { BrewEnrollment, checkPrefix } from '../src/main/desktop-updates/homebrew/enrollment'
+import { managedBrewPrefix } from '../src/main/desktop-updates/homebrew/layout'
+import { verifyBrewRuntime } from '../src/main/desktop-updates/homebrew/runtime'
 import {
   brewIdentity,
   enrollmentKey,
@@ -45,6 +47,59 @@ test.beforeEach(() => {
   root = mkdtempSync(join(realpathSync(tmpdir()), 'irodori-registration-'))
 })
 test.afterEach(() => rmSync(root, { force: true, recursive: true }))
+
+test('the managed checkout follows the system account even with shell overrides', () => {
+  const home = userInfo().homedir
+  const result = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import { brewLayout } from './src/main/desktop-updates/homebrew/layout.ts'
+       console.log(JSON.stringify(brewLayout()))`,
+    ],
+    { env: { HOME: root, HOMEBREW_PREFIX: root, HOMEBREW_REPOSITORY: root }, encoding: 'utf8' },
+  )
+  expect(JSON.parse(result)).toEqual({ home, prefix: join(home, '.irodori-updates/homebrew') })
+  expect(managedBrewPrefix(join(root, 'IrodoriTrial'))).toBe(
+    join(root, 'IrodoriTrial/.irodori-updates/homebrew'),
+  )
+  expect(readdirSync(root)).toEqual([])
+})
+
+test('both private runtime directories must be canonical and owner-only before inspection', async () => {
+  const prefix = managedBrewPrefix(root)
+  const parent = dirname(prefix)
+  for (const path of ['bin', 'Caskroom', 'var/homebrew']) dir(join(prefix, path))
+  writeFileSync(join(prefix, 'bin/brew'), 'never run', { mode: 0o700 })
+  const original = await checkPrefix(prefix)
+  let inventories = 0
+  const refuse = async () => {
+    await expect(checkPrefix(prefix)).rejects.toThrow()
+    await expect(
+      verifyBrewRuntime(prefix, () => {
+        inventories++
+        return ''
+      }),
+    ).rejects.toThrow()
+    expect(inventories).toBe(0)
+  }
+  for (const path of [prefix, parent]) {
+    for (const mode of [0o750, 0o770, 0o1700]) {
+      chmodSync(path, mode)
+      await refuse()
+    }
+    chmodSync(path, 0o700)
+    renameSync(path, join(root, 'moved'))
+    symlinkSync(join(root, 'moved'), path)
+    await refuse()
+    unlinkSync(path)
+    renameSync(join(root, 'moved'), path)
+  }
+  expect(await checkPrefix(prefix)).toBe(original)
+  chmodSync(join(prefix, 'Caskroom'), 0o770)
+  await expect(checkPrefix(prefix)).rejects.toThrow()
+})
 
 test('the offline signer stages only a fixed recipe and an independent enrollment proof', () => {
   const pin = join(root, 'public.der')
@@ -79,7 +134,7 @@ test('the offline signer stages only a fixed recipe and an independent enrollmen
   expect(result.cdhash).toBe(cdhash)
   expect(result.cask).toBe(readFileSync(join(destination, 'Casks/irodori.rb'), 'utf8'))
   expect(result.cask).toContain(
-    'url "https://github.com/VaclavKlima/Irodori/releases/download/v1.2.3/Irodori-1.2.3-macos-arm64.zip"',
+    'url "https://github.com/IrodoriApp/Irodori/releases/download/v1.2.3/Irodori-1.2.3-macos-arm64.zip"',
   )
   expect(result.cask).toContain(`sha256 "${archive}"`)
   expect(result.cask).toContain('app "Irodori.app"')
@@ -113,11 +168,26 @@ test.describe('Apple Silicon installation evidence', () => {
   const current = () => true
   const confirm = async () => true
 
+  test('moving the same receipt and tap to a replacement checkout invalidates registration', async () => {
+    await fixture(async ({ registration, copy, marker }) => {
+      await registration.review(confirm, current)
+      const saved = readFileSync(marker)
+      const original = join(root, 'original')
+      renameSync(copy.prefix, original)
+      dir(copy.prefix)
+      for (const entry of readdirSync(original))
+        renameSync(join(original, entry), join(copy.prefix, entry))
+      await expect(registration.registered()).rejects.toThrow()
+      expect(readFileSync(marker)).toEqual(saved)
+    })
+  })
+
   test('only explicit review binds this copy; an authenticated tap refresh is not an upgrade', async () => {
     await fixture(async ({ registration, copy, marker, profile, publish, receipt }) => {
       const original = readFileSync(receipt)
+      expect(await registration.needsRegistration()).toBe(true)
       expect(await registration.registered()).toBe(false)
-      await registration.review(async () => false, current)
+      expect(await registration.review(async () => false, current)).toBeUndefined()
       let open = true
       await registration.review(
         async () => {
@@ -127,19 +197,21 @@ test.describe('Apple Silicon installation evidence', () => {
         () => open,
       )
       expect(readdirSync(profile)).toEqual([])
-      await registration.review(async (registered) => {
+      const enrolled = await registration.review(async (registered) => {
         expect(registered).toBe(false)
         return true
       }, current)
+      expect(enrolled).toBe(true)
       expect(lstatSync(marker).mode & 0o777).toBe(0o600)
       expect(readFileSync(marker, 'utf8')).not.toContain(root)
       publish('1.2.4', 'f7'.repeat(20))
       const reopened = new BrewEnrollment(copy)
       expect(await reopened.registered()).toBe(true)
-      await reopened.review(async (registered) => {
+      const forgotten = await reopened.review(async (registered) => {
         expect(registered).toBe(true)
         return true
       }, current)
+      expect(forgotten).toBe(false)
       expect(readdirSync(profile)).toEqual([])
       expect(readFileSync(receipt)).toEqual(original)
     })

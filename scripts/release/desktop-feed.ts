@@ -12,6 +12,7 @@ import {
 import { requireReleaseHistory } from './desktop-highlights.ts'
 import { feedRequest, prepareFeed, requestName } from './desktop-inventory.ts'
 import { stagePages } from './desktop-pages.ts'
+import { publishedManagedReminder, requireManualPublication } from './mac-brew-published.ts'
 import { publishedReminder, scheduleReminder } from './mac-feed-reminder.ts'
 import { releaseSignature, signingArguments } from './release-signature.ts'
 
@@ -24,6 +25,7 @@ async function publicConfig(revision: number, paths: string[]): Promise<DesktopU
 
 const { args, attended } = signingArguments(process.argv.slice(2), process.argv[2])
 const [action, input, keyPath, destination, ...extra] = args
+const managed = action === 'verify-published' && extra[0] === '--managed'
 if (action === 'request' && input && args.length === 2) {
   const path = join(dirname(input), requestName)
   await writeFile(path, feedRequest(await prepareFeed(input)), {
@@ -38,16 +40,17 @@ if (action === 'request' && input && args.length === 2) {
   !destination ||
   !['config', 'sign', 'verify', 'stage-pages', 'verify-published'].includes(action) ||
   (action === 'verify-published' && !keyPath.endsWith('.json')) ||
+  (managed && (!extra[1] || !extra[2])) ||
   (action === 'config'
     ? !destination.endsWith('.json') || extra.length > 3
-    : extra.length !== (action === 'stage-pages' ? 1 : 0))
+    : extra.length !== (action === 'stage-pages' ? 1 : managed ? 3 : 0))
 ) {
   throw new Error(
     'Usage: node scripts/release/desktop-feed.ts config MIN_REVISION PUBLIC.der NEW_CONFIG.json [OTHER_PUBLIC.der ...]\n' +
       '       node scripts/release/desktop-feed.ts request INVENTORY\n' +
       '       node scripts/release/desktop-feed.ts sign INVENTORY PUBLIC.der NEW_FEED < PRIVATE.pem\n' +
       '       node scripts/release/desktop-feed.ts verify FEED PUBLIC.der|CONFIG.json ARCHIVE_DIRECTORY\n' +
-      '       node scripts/release/desktop-feed.ts verify-published FEED CONFIG.json ARCHIVE_DIRECTORY  (Mac: schedules renewal in Reminders)\n' +
+      '       node scripts/release/desktop-feed.ts verify-published FEED CONFIG.json ARCHIVE_DIRECTORY [--managed TRUST_DIRECTORY STAGED_DIRECTORY]  (Mac: schedules renewal in Reminders)\n' +
       '       node scripts/release/desktop-feed.ts stage-pages FEED PUBLIC.der|CONFIG.json ARCHIVE_DIRECTORY NEW_PAGES_ROOT',
   )
 } else if (action === 'config') {
@@ -90,13 +93,17 @@ if (action === 'request' && input && args.length === 2) {
   for (const build of feed.builds)
     await verifyDesktopArchive(join(destination, basename(build.url)), build)
   if (action === 'stage-pages') {
+    requireManualPublication(input, destination)
     await stagePages(extra[0], bytes)
     console.log(`Staged desktop revision ${feed.revision} for GitHub Pages. Nothing was published.`)
   } else if (action === 'verify-published') {
-    const plan = await publishedReminder(bytes, config)
+    if (!managed) requireManualPublication(input, destination)
+    const plan = managed
+      ? await publishedManagedReminder(bytes, config, destination, extra[1], extra[2])
+      : await publishedReminder(bytes, config)
     scheduleReminder(plan)
     console.log(
-      `Verified live revision ${plan.revision}. Renewal reminder set for ${new Date(plan.alarm).toISOString()}. Expires ${plan.expires}.`,
+      `Verified live revision ${plan.revision} (${managed ? 'desktop and Homebrew feeds' : 'desktop feed only'}). Renewal reminder set for ${new Date(plan.alarm).toISOString()}. Expires ${plan.expires}.`,
     )
   } else console.log(JSON.stringify(feed, null, 2))
 }

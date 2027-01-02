@@ -5,8 +5,10 @@ import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { claimSelection } from './mac-feed-handoff.ts'
 import { kitDigest, kitName, nativeDialog, requestApproval } from './mac-feed-kit.ts'
-import { provisionSigner, signerOwner, signFeed } from './mac-feed-signer.ts'
+import { provisionSigner, signerOwner, signFeed, type FeedPilot } from './mac-feed-signer.ts'
 import { macVault, requireOwnerTerminal, signingRoot } from './mac-release-vault.ts'
+
+declare const __IRODORI_FEED_PILOT__: FeedPilot | null
 
 async function main() {
   await requireOwnerTerminal()
@@ -58,6 +60,7 @@ async function main() {
         return approved
       },
       selection?.sha256,
+      __IRODORI_FEED_PILOT__ ?? undefined,
     )
     console.log(`Signed desktop revision ${result.revision}. Nothing published.`)
     try {

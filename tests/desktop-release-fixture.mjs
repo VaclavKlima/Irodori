@@ -17,7 +17,7 @@ const file = join(root, 'drafts')
 const stale = join(root, 'stale-list')
 const archive = 'Irodori-9.8.7-linux-x64.tar.zst'
 const tag = 'irodori-linux-v9.8.7'
-const repo = 'VaclavKlima/fixture-queue'
+const repo = 'IrodoriApp/fixture-queue'
 const api = ['api', '--hostname', 'github.com']
 const target = ['--repo', `github.com/${repo}`]
 const json = (value) => console.log(JSON.stringify(value))
@@ -51,6 +51,8 @@ if (command === 'gh') {
     assert.deepEqual(args.slice(0, 3), api)
     if (args[3] === `repos/${repo}`) {
       json({
+        id: process.env.WRONG_QUEUE ? 1515078833 : 1515078832,
+        owner: { id: process.env.WRONG_OWNER ? 376478604 : 376478603 },
         full_name: repo,
         private: !process.env.PUBLIC_REPO,
         visibility: 'private',
@@ -81,6 +83,7 @@ if (command === 'gh') {
       const request = JSON.parse(readFileSync(0, 'utf8'))
       assert.equal(request.draft, true)
       assert.equal(request.tag_name, tag)
+      assert.equal(JSON.parse(request.body).repository, 'IrodoriApp/Irodori')
       assert.equal(JSON.parse(request.body).version, '9.8.7')
       // Check the journal at the point of the write, not just after the CLI exits.
       const session = process.env.IRODORI_RELEASE_DIR || 'artifacts/release'
@@ -95,7 +98,8 @@ if (command === 'gh') {
       if (process.env.REJECT_CREATE) process.exit(1)
       const draft = { ...request, id: 123, assets: [] }
       if (process.env.STALE_LIST) writeFileSync(stale, JSON.stringify(drafts))
-      writeFileSync(file, JSON.stringify([draft]), { flag: 'wx' })
+      assert(!drafts.some((entry) => entry.tag_name === request.tag_name))
+      writeFileSync(file, JSON.stringify([draft, ...drafts]))
       if (process.env.LOST_RESPONSE) process.exit(1)
       json(draft)
     }

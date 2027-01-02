@@ -135,7 +135,10 @@ def fetch(root, env, build):
     assert build["requirements"] == {"minimumMacOS": "26.0"} and build["installation"] == "manual"
     assert 0 < build["size"] <= 1536 * 1024**2
     filename = f"Irodori-{version}-macos-arm64.zip"
-    url = f"https://github.com/VaclavKlima/Irodori/releases/download/v{version}/{filename}"
+    # Homebrew keys its cache by the URL in the signed record. The TypeScript
+    # downloader uses the current organization for the network transfer.
+    owner = "VaclavKlima" if version in ("0.3.14", "0.3.15", "0.3.16") else "IrodoriApp"
+    url = f"https://github.com/{owner}/Irodori/releases/download/v{version}/{filename}"
     assert build["url"] == url
     downloads = root / "cache/downloads"
     archive = downloads / f"{hashlib.sha256(url.encode()).hexdigest()}--{filename}"
@@ -178,7 +181,7 @@ def fetch(root, env, build):
   url "{url}"
   name "Irodori"
   desc "Private release transport check, not for installation"
-  homepage "https://github.com/VaclavKlima/Irodori"
+  homepage "https://github.com/IrodoriApp/Irodori"
   depends_on arch: :arm64
   depends_on macos: :tahoe
   app "Irodori.app"

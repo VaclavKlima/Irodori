@@ -13,7 +13,7 @@ metadata:
 
 1. **Identify the delivery.** An explicit merge request, including `/merge`,
    authorizes delivery of the requested change. Proceed without asking again.
-   Read the selected `VaclavKlima/Irodori` issue, comments, acceptance criteria,
+   Read the selected `IrodoriApp/Irodori` issue, comments, acceptance criteria,
    applicable project instructions and current diff. Use Git and the authenticated
    GitHub client to verify the fetch and push destinations, access, current
    default branch (normally `origin/main`), its live rules and any existing PR.

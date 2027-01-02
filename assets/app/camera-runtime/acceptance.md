@@ -1,7 +1,7 @@
 # Camera runtime v1.0.0 acceptance
 
 Runtime release:
-[camera-runtime-v1.0.0](https://github.com/VaclavKlima/Irodori/releases/tag/camera-runtime-v1.0.0).
+[camera-runtime-v1.0.0](https://github.com/IrodoriApp/Irodori/releases/tag/camera-runtime-v1.0.0).
 The release is dedicated to development camera tools and is marked prerelease,
 with `make_latest=false`, to exclude it from the latest application release
 channel. The committed [manifest](manifest.json) is the install trust
@@ -9,10 +9,10 @@ root. Runtime archives, matching source archives, every indexed file and build
 source hashes were rechecked after downloading the Actions artifacts. Generated
 binaries, logs, camera journals and captures remain outside Git.
 
-| Platform                | Tested runtime archive SHA-256                                     | Matching source archive SHA-256                                    | Build evidence                                                                                                                                                 |
-| ----------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Apple Silicon macOS 14+ | `7db1f0a7b343855c7aa068e57fa16883291d5520ff8cffd68105e141d1de89de` | `5b268b0c2d87971b444ec4d70ea64d0be7ae2a1efe8725d706e5aaffebcd140d` | [macos-14 candidate](https://github.com/VaclavKlima/Irodori/actions/runs/41041800599), source commit `3dfdaa3e0012eca3c775a46e4c908de9e62c7c59`                |
-| Linux x64, glibc 2.35+  | `d73a7739ce92e3d630b1b0ccaf3f917b42a3757c1f4c21ba87acbcc18dd8347c` | `2becebd1f3a9f11a05c96d3450d48968132277bf506644b939394f130ff8f6de` | [ubuntu-22.04 packaging acceptance](https://github.com/VaclavKlima/Irodori/actions/runs/41043531286), source commit `be127680697a28fd855987632f0a606a19e20028` |
+| Platform                | Tested runtime archive SHA-256                                     | Matching source archive SHA-256                                    | Build evidence                                                                                                                                                |
+| ----------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Apple Silicon macOS 14+ | `7db1f0a7b343855c7aa068e57fa16883291d5520ff8cffd68105e141d1de89de` | `5b268b0c2d87971b444ec4d70ea64d0be7ae2a1efe8725d706e5aaffebcd140d` | [macos-14 candidate](https://github.com/IrodoriApp/Irodori/actions/runs/41041800599), source commit `3dfdaa3e0012eca3c775a46e4c908de9e62c7c59`                |
+| Linux x64, glibc 2.35+  | `d73a7739ce92e3d630b1b0ccaf3f917b42a3757c1f4c21ba87acbcc18dd8347c` | `2becebd1f3a9f11a05c96d3450d48968132277bf506644b939394f130ff8f6de` | [ubuntu-22.04 packaging acceptance](https://github.com/IrodoriApp/Irodori/actions/runs/41043531286), source commit `be127680697a28fd855987632f0a606a19e20028` |
 
 The macOS job passed system-only linkage, macOS 14 deployment, relocated setup,
 offline reuse, seven-tool SDK initialization and discovery. The run's earlier
