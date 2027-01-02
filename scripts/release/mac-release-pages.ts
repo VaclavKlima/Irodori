@@ -9,7 +9,13 @@ import { pageFiles } from './desktop-pages.ts'
 const branch = 'refs/heads/gh-pages'
 
 // Low-level Git adapter also used with an isolated, file-only fixture.
-export function pushPagesPair(git: PilotGit, prior: Buffer, wire: Buffer, refresh: Buffer) {
+export function pushPagesPair(
+  git: PilotGit,
+  prior: Buffer,
+  wire: Buffer,
+  refresh: Buffer,
+  priorRefresh?: Buffer,
+) {
   for (const data of [prior, wire, refresh])
     assert(data.length > 0 && data.length <= maxDesktopFeedBytes, 'Invalid Pages file size.')
   assert(!wire.equals(prior), 'Expected a new signed desktop revision.')
@@ -33,8 +39,9 @@ export function pushPagesPair(git: PilotGit, prior: Buffer, wire: Buffer, refres
   const before = readBranch()
   const next = root(wire, blob(refresh))
   if (before.tree === next) return // Includes a lost push response.
-  const old = git(['ls-tree', before.commit, '--', 'updates/' + brewFeedName])
-  const existing = /^100644 blob ([0-9a-f]{40})\t/.exec(old)?.[1]
+  // The first managed deployment expects no Homebrew feed. Later updates
+  // must replace exactly the independently verified previous pair.
+  const existing = priorRefresh && blob(priorRefresh)
   assert(before.tree === root(prior, existing), 'The Pages site or previous revision changed.')
   const commit = git([
     'commit-tree',
@@ -61,7 +68,13 @@ export async function deployPilotPages(
   prior: Buffer,
   wire: Buffer,
   refresh: Buffer,
+  priorRefresh?: Buffer,
 ): Promise<void> {
-  const snapshot = [Buffer.from(prior), Buffer.from(wire), Buffer.from(refresh)] as const
+  const snapshot = [
+    Buffer.from(prior),
+    Buffer.from(wire),
+    Buffer.from(refresh),
+    priorRefresh && Buffer.from(priorRefresh),
+  ] as const
   await pilotGit((git) => pushPagesPair(git, ...snapshot))
 }

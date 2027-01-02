@@ -213,37 +213,71 @@ function sameFile(before: BigIntStats, after: BigIntStats) {
   return brewFileIdentity(before) === brewFileIdentity(after) && before.ctimeNs === after.ctimeNs
 }
 
+function receipts(plan: GitHubPilot, state: string) {
+  const sha256 = hash('sha256', JSON.stringify(plan))
+  const attempt = join(state, 'github-create.json')
+  const receipt = join(state, 'github-release.json')
+  const publishing = join(state, 'github-publish.json')
+  const record = (id?: number, pid?: number) =>
+    JSON.stringify({ repository: releaseRepository, sha256, id, pid }) + '\n'
+  const save = async (path: string, id?: number, pid?: number) => {
+    await writeFile(path, record(id, pid), { flag: 'wx', mode: 0o600, flush: true })
+    await syncFile(state)
+  }
+  const read = async (path: string) => (await readBrewFile(path, 1024, true)).bytes.toString()
+  const releaseId = async () => {
+    const saved = await read(receipt)
+    const { id } = JSON.parse(saved)
+    assert(
+      validId(id) && saved === record(id) && (await read(attempt)) === record(),
+      'GitHub receipt belongs to a different publication.',
+    )
+    return Number(id)
+  }
+  const processId = async (path: string, id: number) => {
+    const bytes = await read(path)
+    const { pid } = JSON.parse(bytes)
+    assert(validId(pid) && bytes === record(id, pid), 'Conflicting publication receipt.')
+    return Number(pid)
+  }
+  return { attempt, receipt, publishing, save, releaseId, processId }
+}
+
+// Always read the current public state again after an owner review. This
+// path must never create a draft, upload a file or send another PATCH.
+export async function verifyPublicPilot(plan: GitHubPilot, state: string) {
+  await privateDirectory(state)
+  const { publishing, releaseId, processId } = receipts(plan, state)
+  const id = await releaseId()
+  await processId(publishing, id)
+  const tag = 'v' + plan.version
+  checkTarget(plan.commit, tag)
+  const path = releases + '/' + id
+  const url = `https://github.com/${releaseRepository}/releases/tag/${tag}`
+  const published = api<Release & { html_url: string }>(releases + '/tags/' + tag)
+  for (const entry of [listed(tag), api<Release>(path), published]) {
+    assert(!inspect(plan, entry, id, false).length, 'Missing GitHub release assets.')
+  }
+  assert(published.html_url === url, 'Public release URL mismatch.')
+  return url
+}
+
 export async function publishGitHubPilot(
   plan: GitHubPilot,
   downloads: string,
   state: string,
+  retry?: (summary: string, challenge: string) => Promise<boolean>,
 ): Promise<string> {
   plan = structuredClone(plan)
   await privateDirectory(state)
   const files = await verifyLocal(plan, downloads)
   const tag = 'v' + plan.version
-  const sha256 = hash('sha256', JSON.stringify(plan))
-  const attempt = join(state, 'github-create.json')
-  const receipt = join(state, 'github-release.json')
-  const publishing = join(state, 'github-publish.json')
-  const record = (id?: number) =>
-    JSON.stringify({ repository: releaseRepository, sha256, id }) + '\n'
-  const save = async (path: string, id?: number) => {
-    await writeFile(path, record(id), { flag: 'wx', mode: 0o600, flush: true })
-    await syncFile(state)
-  }
-  const read = async (path: string) => (await readBrewFile(path, 1024, true)).bytes.toString()
-
+  const { attempt, receipt, publishing, save, releaseId, processId } = receipts(plan, state)
   checkTarget(plan.commit, tag)
   const found = listed(tag)
   let id: number
   if (await present(receipt)) {
-    const saved = await read(receipt)
-    id = JSON.parse(saved).id
-    assert(
-      validId(id) && saved === record(id) && (await read(attempt)) === record(),
-      'GitHub receipt belongs to a different publication.',
-    )
+    id = await releaseId()
     assert(found?.id === id, 'Missing or replaced GitHub release.')
   } else {
     // A lost creation response has no trusted ID. Never adopt a similar draft.
@@ -275,8 +309,32 @@ export async function publishGitHubPilot(
       'Missing GitHub release assets.',
     )
   }
+  let marker = publishing
   if (await present(publishing)) {
-    assert((await read(publishing)) === record(id), 'Conflicting publication receipt.')
+    if (!found?.draft) return verifyPublicPilot(plan, state)
+    // An interrupted PATCH can leave an intact draft. Only the original Mac
+    // may retry, after the last publisher exits and a fresh owner decision.
+    let attempt = 0
+    do {
+      const pid = await processId(marker, id)
+      try {
+        process.kill(pid, 0)
+        throw Error('A publisher is still running.')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      }
+      marker = join(state, 'github-retry-' + ++attempt + '.json')
+    } while (await present(marker))
+    complete(true)
+    assert(
+      await retry?.(
+        'The previous attempt left the exact verified draft unpublished. Retry publishing draft ' +
+          id +
+          '?',
+        'RETRY ' + plan.version,
+      ),
+      'Publication retry requires owner approval.',
+    )
   } else {
     const pending = byId(true)
     assert.deepEqual(inspect(plan, listed(tag), id, true), pending, 'Conflicting release listings.')
@@ -299,24 +357,16 @@ export async function publishGitHubPilot(
         await file.close()
       }
     }
-    checkTarget(plan.commit, tag)
-    complete(true)
-    // Only the process winning this exclusive marker may make the draft public.
-    await save(publishing, id)
-    const published = api<Release>(path, 'PATCH', {
-      draft: false,
-      prerelease: true,
-      make_latest: 'false',
-    })
-    assert(!inspect(plan, published, id, false).length)
   }
   checkTarget(plan.commit, tag)
-  complete(false)
-  const url = `https://github.com/${releaseRepository}/releases/tag/${tag}`
-  const published = api<Release & { html_url: string }>(releases + '/tags/' + tag)
-  assert(
-    !inspect(plan, published, id, false).length && published.html_url === url,
-    'Public release URL mismatch.',
-  )
-  return url
+  complete(true)
+  // Two owners racing the same attempt cannot both win this marker.
+  await save(marker, id, process.pid)
+  const published = api<Release>(path, 'PATCH', {
+    draft: false,
+    prerelease: true,
+    make_latest: 'false',
+  })
+  assert(!inspect(plan, published, id, false).length)
+  return verifyPublicPilot(plan, state)
 }

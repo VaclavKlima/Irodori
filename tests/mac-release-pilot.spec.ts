@@ -5,7 +5,6 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { datedFeed, feedRequest } from '../scripts/release/desktop-inventory.ts'
-import { publishedManagedReminder } from '../scripts/release/mac-brew-published.ts'
 import {
   authorizeUpgrades,
   desktopApproval,
@@ -21,7 +20,7 @@ import {
   remote,
   type PilotGit,
 } from '../scripts/release/mac-release-git.ts'
-import { runPilot } from '../scripts/release/mac-release-pilot.ts'
+import { runPilot, waitForPublished } from '../scripts/release/mac-release-pilot.ts'
 import { nextPilotReview } from '../scripts/release/mac-release.ts'
 import { releasePolicy } from '../scripts/release/mac-release-policy.ts'
 import { digest, keep, type PilotSession } from '../scripts/release/mac-release-session.ts'
@@ -252,15 +251,23 @@ test('an attended pilot stages and rechecks both signed feeds with disposable ke
         },
         async confirm(pair) {
           expect(active).toBe(true)
-          const reminder = await publishedManagedReminder(
-            wire,
-            config,
-            input,
-            trust,
-            pair.staged,
-            async (url) =>
-              new Response(new Uint8Array(String(url).endsWith('.json') ? pair.refresh : wire)),
+          let tries = 0
+          let pauses = 0
+          const reminder = await waitForPublished(
+            session,
+            pair,
+            async (url) => {
+              if (++tries === 1) return new Response('missing', { status: 404 })
+              if (tries === 2) return new Response('previous')
+              return new Response(
+                new Uint8Array(String(url).endsWith('.json') ? pair.refresh : wire),
+              )
+            },
+            async () => {
+              pauses++
+            },
           )
+          expect(pauses).toBe(2)
           expect(reminder.revision).toBe(5)
           verified = true
         },

@@ -98,8 +98,10 @@ npm run release:pilot -- 0.3.17 --approve
 
 Return cancels a typed challenge. Rerun the same command after an interruption.
 The tool checks completed signatures and the saved GitHub release ID before
-reusing them. If creation, publication or a signer reservation is uncertain,
-inspect the existing state first. Never delete receipts to retry. The tag points
+reusing them. If GitHub still shows the exact complete draft after a failed
+publication attempt, **RETRY** approves another attempt on that same draft.
+If creation or a signer reservation is uncertain, inspect the existing state
+first. Never delete receipts to retry. The tag points
 to the reviewed source plus the version patch. Carry those changes into the
 development branch separately before preparing the following version.
 

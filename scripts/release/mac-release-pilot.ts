@@ -18,8 +18,13 @@ import {
 } from './mac-release-approval.ts'
 import { checkPublishedAssets } from './mac-release-downloads.ts'
 import { pilotGit, pushPilotTag } from './mac-release-git.ts'
-import { checkPilotRepository, publishGitHubPilot } from './mac-release-github.ts'
+import {
+  checkPilotRepository,
+  publishGitHubPilot,
+  verifyPublicPilot,
+} from './mac-release-github.ts'
 import { deployPilotPages } from './mac-release-pages.ts'
+import { verifyPilotFeed } from './mac-release-history.ts'
 import {
   digest,
   folder,
@@ -70,41 +75,61 @@ export async function runPilot(version: string, commit: string, revision: number
   await steps.confirm(pair)
 }
 
-async function confirmLive(
-  { policy, trust, input, session }: PilotSession,
-  { wire, staged }: Pair,
+export async function waitForPublished(
+  { policy, trust, input }: PilotSession,
+  { wire, staged }: Pick<Pair, 'wire' | 'staged'>,
+  request = fetch,
+  pause: () => Promise<void> = () => wait(15_000),
 ) {
   // Pages deployment and its two HTTP caches can finish at different times.
   // Never push again or postpone the renewal deadline on a partial response.
   for (let attempt = 0; ; attempt++) {
+    let propagating = false
     try {
-      const reminder = await publishedManagedReminder(
+      return await publishedManagedReminder(
         wire,
         policy.trust.config,
         input,
         trust,
         staged,
+        async (url, options) => {
+          const response = await request(url, options)
+          propagating = response.status === 404 || response.status >= 500
+          return response
+        },
       )
-      await keep(join(session, 'published.signed'), wire)
-      console.log('Both feeds verified over HTTPS. Refresh before ' + reminder.expires + '.')
-      scheduleReminder(reminder)
-      return
     } catch (error) {
       if (
         attempt === 5 ||
-        !(error instanceof Error && error.message.startsWith('Pages does not serve'))
+        (!propagating &&
+          !(error instanceof Error && error.message.startsWith('Pages does not serve')))
       )
         throw error
       console.log('Waiting for both public feeds to reach GitHub Pages…')
-      await wait(15_000)
+      await pause()
     }
   }
+}
+
+async function confirmLive(session: PilotSession, pair: Pick<Pair, 'wire' | 'staged'>) {
+  const reminder = await waitForPublished(session, pair)
+  await keep(join(session.session, 'published.signed'), pair.wire)
+  console.log('Both feeds verified over HTTPS. Refresh before ' + reminder.expires + '.')
+  scheduleReminder(reminder)
 }
 
 async function release(session: PilotSession, source: string) {
   const { plan, github, proposed, downloads, prior, reply } = session
   const { version, commit } = github
   cleanSource(source)
+  const state = join(session.session, 'github')
+  if (session.live) {
+    // A previous push may already be visible. Only verify and finish the
+    // reminder. Do not request further signatures or publication approval.
+    await verifyPublicPilot(github, state)
+    const staged = join(session.session, 'verified/release')
+    return confirmLive(session, { wire: session.live, staged })
+  }
   checkPilotRepository(plan.commit)
   const { approve, sign } = await ownerSession(session)
   let target: Awaited<ReturnType<typeof enroll>>
@@ -117,11 +142,7 @@ async function release(session: PilotSession, source: string) {
       cleanSource(source)
       checkPilotRepository(plan.commit)
       await pilotGit((git) => pushPilotTag(git, plan, commit), plan.commit)
-      const url = await publishGitHubPilot(
-        github,
-        downloads,
-        await folder(join(session.session, 'github')),
-      )
+      const url = await publishGitHubPilot(github, downloads, await folder(state), approve)
       console.log('Public pilot downloads: ' + url)
     },
     async download() {
@@ -140,8 +161,18 @@ async function release(session: PilotSession, source: string) {
     },
     async activate({ wire, refresh }) {
       cleanSource(source)
-      checkPilotRepository(commit)
-      await deployPilotPages(prior, wire, refresh)
+      await verifyPublicPilot(github, state)
+      const { expiresAt } = verifyPilotFeed(
+        wire,
+        proposed.request,
+        session.policy.keys,
+        proposed.feed.revision,
+      )
+      assert(
+        expiresAt > Date.now() + 7 * 86400_000,
+        'Insufficient time to schedule renewal. Review the feed before activating.',
+      )
+      await deployPilotPages(prior, wire, refresh, session.priorRefresh)
     },
     confirm: (pair) => confirmLive(session, pair),
   })

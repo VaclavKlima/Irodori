@@ -64,6 +64,7 @@ if(method==='GET' && url===repo){
  if(mode==='corruptUpload')response.digest='sha256:'+'1'.repeat(64)
  if(mode==='extraAsset'&&release.assets.length===5)release.assets.push({...response,name:'wrong'})
 }else if(method==='PATCH'&&url===releases+'/35'){
+ if(mode==='unsent')throw Error('interrupted before PATCH')
  assert.equal(release.assets.length,5)
  assert.deepEqual(json(),{draft:false,prerelease:true,make_latest:'false'})
  release.draft=false
@@ -116,20 +117,22 @@ test.beforeEach(() => {
 test.afterEach(() => rmSync(root, { recursive: true, force: true }))
 
 const server = () => JSON.parse(readFileSync(remote, 'utf8'))
-function run(mode = '') {
+function run(mode = '', operation: 'publish' | 'retry' | 'verify' = 'publish') {
   writeFileSync(remote, JSON.stringify({ ...server(), mode }))
   const child = spawnSync(
     process.execPath,
     [
       '--input-type=module',
       '-e',
-      `import {publishGitHubPilot} from ${JSON.stringify(script)}
+      `import {publishGitHubPilot,verifyPublicPilot} from ${JSON.stringify(script)}
  const plan=JSON.parse(process.argv[1])
- try { console.log(await publishGitHubPilot(plan,process.argv[2],process.argv[3])) }
+ const approve=async (_,word)=>process.argv[4]==='retry'&&word==='RETRY '+plan.version
+ try { console.log(process.argv[4]==='verify' ? await verifyPublicPilot(plan,process.argv[3]) : await publishGitHubPilot(plan,process.argv[2],process.argv[3],approve)) }
  catch(error){console.error(error.message);process.exitCode=1}`,
       JSON.stringify(plan),
       downloads,
       state,
+      operation,
     ],
     {
       cwd: root,
@@ -162,6 +165,27 @@ test('retries use the pinned draft, skip confirmed bytes and recover a lost publ
   expect(server().writes.filter((item: string) => item.startsWith('PATCH '))).toHaveLength(1)
   expect(server().release).toMatchObject({ draft: false, prerelease: true, make_latest: 'false' })
   expect(run('wrongURL')).toContain('URL mismatch')
+  expect(server().writes).toHaveLength(7)
+})
+
+test('a pinned unpublished draft requires fresh approval to retry a lost PATCH', () => {
+  expect(run('unsent')).toContain('GitHub request failed')
+  expect(server().release.draft).toBe(true)
+  expect(run('declined')).toContain('requires owner approval')
+  expect(server().writes).toHaveLength(6)
+  run('', 'retry')
+  expect(server().writes).toHaveLength(7)
+  expect(server().release.draft).toBe(false)
+})
+
+test('the final public check is read-only and rejects moved tags and replaced assets', () => {
+  run()
+  run('', 'verify')
+  expect(run('lateMove', 'verify')).toContain('release tag')
+  const data = server()
+  data.release.assets[0].digest = 'sha256:' + 'cd'.repeat(32)
+  writeFileSync(remote, JSON.stringify(data))
+  expect(run('changed', 'verify')).toContain('incomplete GitHub asset')
   expect(server().writes).toHaveLength(7)
 })
 

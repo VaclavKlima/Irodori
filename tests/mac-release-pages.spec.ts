@@ -103,7 +103,11 @@ test('deploys a single fast-forward commit with the exact two feeds and safely r
   expect(f.pushes()).toBe(1)
   expect(f.head()).toBe(published)
   const later = Buffer.from('next release')
-  pushPagesPair(f.transport, wire, later, Buffer.from('later update'))
+  expect(() => pushPagesPair(f.transport, wire, later, refresh)).toThrow(/changed/)
+  expect(() => pushPagesPair(f.transport, wire, later, refresh, Buffer.from('wrong'))).toThrow(
+    /changed/,
+  )
+  pushPagesPair(f.transport, wire, later, Buffer.from('later update'), refresh)
   expect(f.show(desktop)).toEqual(later)
   expect(f.remote('rev-parse', f.head() + '^')).toBe(published)
 })
@@ -111,6 +115,9 @@ test('deploys a single fast-forward commit with the exact two feeds and safely r
 test('rejects stale approvals, a mismatched retry, changed site files, symlinks and unexpected content', () => {
   expect(() => pushPagesPair(f.transport, Buffer.from('older'), wire, refresh)).toThrow(/changed/)
   expect(() => pushPagesPair(f.transport, prior, prior, refresh)).toThrow(/new signed/)
+  expect(() => pushPagesPair(f.transport, prior, wire, refresh, Buffer.from('missing'))).toThrow(
+    /changed/,
+  )
   f.stage(desktop, wire)
   f.stage(managed, Buffer.from('wrong'))
   f.advance()

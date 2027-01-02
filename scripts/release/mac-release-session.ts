@@ -21,7 +21,7 @@ import {
 } from '../../src/main/desktop-updates/homebrew/files.ts'
 import { eligibleBrewVersion } from '../../src/main/desktop-updates/homebrew/proof.ts'
 import { present, stageDirectory } from './desktop-release-workspace.ts'
-import { inventory } from './mac-brew-review.ts'
+import { inventory, review } from './mac-brew-review.ts'
 import { kitDigest, kitName } from './mac-feed-kit.ts'
 import { auditPilot } from './mac-pilot-audit.ts'
 import { reviewMacCandidate } from './mac-release.ts'
@@ -65,6 +65,24 @@ export async function prepareSession(root: string, version: string) {
   const prior = await read(join(session, 'previous.signed'))
   assert(digest(prior) === previous, 'The previous receipt changed.')
   const before = verifyDesktopFeed(prior, policy.keys, policy.minimumRevision)
+  let priorRefresh: Buffer | undefined
+  if (
+    before.builds.some((build) => build.platform === 'darwin' && eligibleBrewVersion(build.version))
+  ) {
+    const previousVersion = before.history.at(-1)!.version
+    const old = join(pilot, previousVersion)
+    const verified = await review(
+      trust,
+      join(old, 'input'),
+      previousVersion,
+      join(old, 'verified/release'),
+    )
+    assert(
+      verified.wire.equals(prior) && verified.refresh,
+      'Missing the verified previous feed pair.',
+    )
+    priorRefresh = verified.refresh
+  }
   const { plan, receipt, draft, assets, downloads } = await reviewMacCandidate(
     root,
     version,
@@ -128,6 +146,8 @@ export async function prepareSession(root: string, version: string) {
     audit,
     downloads,
     prior,
+    priorRefresh,
+    live: live.equals(prior) ? undefined : live,
     kit,
     signer: String(signer),
     proposed,
